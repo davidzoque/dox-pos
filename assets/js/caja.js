@@ -1623,12 +1623,25 @@
 	// ---------- pedidos ----------
 	// Los de la caja y, si el ajuste lo dice, los de la página web (etiqueta "Página web" y de
 	// dónde llegó el cliente) y los hechos a mano en WooCommerce ("Manual").
+	// Con algo en la lupa, solo los que coinciden (de cualquier fecha); sin nada, los últimos.
+	let pedTurno = 0;
 	async function cargarPedidos() {
+		const q = $("#ped-q") ? $("#ped-q").value.trim() : "";
+		const turno = ++pedTurno;
 		try {
-			const d = await api("orders");
+			const d = await api("orders" + (q ? "?q=" + encodeURIComponent(q) : ""));
+			if (turno !== pedTurno) return; // Llegó tarde: ya se pidió otra búsqueda.
 			st.pedidos = d.items || [];
+			st.pedQ = q;
 			pintarPedidos();
 		} catch (e) { /* se queda lo que había */ }
+	}
+	if ($("#ped-q")) {
+		let pedEspera = 0;
+		$("#ped-q").addEventListener("input", () => {
+			clearTimeout(pedEspera);
+			pedEspera = setTimeout(cargarPedidos, 350);
+		});
 	}
 	const SIN_PAGAR = ["sin_pagar", "por_confirmar", "fallido"]; // Estados de un pedido web que aún no pagó.
 	// Los botones de un pedido según su estado; los mismos en la lista y en el detalle (ahí cierran el detalle antes).
@@ -1773,7 +1786,7 @@
 				'<div class="pd-pi"><b>' + esc(it.name) + "</b>" +
 				'<span class="sub">' + (it.sku ? '<span class="sku">' + esc(it.sku) + "</span> · " : "") + it.qty + " × " + dinero(it.price) + (it.stock !== null && it.stock !== undefined ? " · " + esc(it.shared && it.pool_name ? sprintf(__("%1$d left for all %2$s sizes", "dox-pos"), it.stock, it.pool_name) : sprintf(it.shared ? __("%d left for all sizes", "dox-pos") : __("%d left", "dox-pos"), it.stock)) : "") + (it.unit_cost !== null && it.unit_cost !== undefined ? " · " + esc(sprintf(__("cost %s", "dox-pos"), dinero(it.unit_cost))) : "") + "</span>" +
 				(it.real_size ? '<span class="rs">' + esc(sprintf(__("Actual size: %s", "dox-pos"), it.real_size)) + "</span>" : "") +
-				'<span class="odlinks">' + (it.url ? '<a href="' + esc(it.url) + '" target="_blank" rel="noopener">' + esc(__("View in the store", "dox-pos")) + "</a>" : '<span class="sub">' + (it.free ? __("Without a product", "dox-pos") : it.exists ? __("Hidden in the store", "dox-pos") : __("It no longer exists", "dox-pos")) + "</span>") + (it.editable && hayProducto() ? ' · <button type="button" class="lnk" data-edit="' + it.product_id + '">' + esc(__("Edit", "dox-pos")) + "</button>" : "") + "</span>" +
+				'<span class="odlinks">' + (it.url ? '<a href="' + esc(it.url) + '" target="_blank" rel="noopener">' + esc(__("View in the store", "dox-pos")) + "</a>" : '<span class="sub">' + (it.free ? __("Without a product", "dox-pos") : it.exists ? __("Hidden in the store", "dox-pos") : __("It no longer exists", "dox-pos")) + "</span>") + (it.editable && hayProducto() ? ' · <button type="button" class="lnk" data-edit="' + it.product_id + '">' + esc(__("Edit", "dox-pos")) + "</button>" : "") + (it.free && it.line ? ' · <button type="button" class="lnk" data-foto="' + it.line + '">' + esc(it.image ? __("Change the photo", "dox-pos") : __("Add a photo", "dox-pos")) + "</button>" : "") + "</span>" +
 				'</div><span class="num">' + dinero(it.total) + "</span></li>").join("") + "</ul>";
 			const filas = [[__("Subtotal", "dox-pos"), dinero(d.subtotal)]];
 			if (d.discount) filas.push([__("Discount", "dox-pos"), "−" + dinero(d.discount)]);
@@ -1838,6 +1851,42 @@
 		if ($("#m-loss")) $("#m-loss").onclick = () => modalPerdida(d);
 		if ($("#pd-saldo")) $("#pd-saldo").onclick = () => verClienta(d.credit_key);
 		$("#modal-card").querySelectorAll("[data-edit]").forEach((b) => { b.onclick = () => { cerrarModal(); editarDesdeLista(+b.dataset.edit); }; });
+		$("#modal-card").querySelectorAll("[data-foto]").forEach((b) => { b.onclick = () => fotoDeLinea(d, +b.dataset.foto, b); });
+	}
+	// La foto de lo que se vendió sin producto (un personalizado), puesta o cambiada después de la venta:
+	// se sube como en "Sin producto" y luego se le pega a la línea del pedido.
+	function fotoDeLinea(d, line, boton) {
+		const inp = document.createElement("input");
+		inp.type = "file";
+		inp.accept = "image/*";
+		inp.onchange = async () => {
+			const file = inp.files && inp.files[0];
+			if (!file) return;
+			const it = (d.items_list || []).find((x) => x.line === line) || {};
+			const antes = boton.textContent;
+			boton.disabled = true;
+			boton.textContent = __("Uploading…", "dox-pos");
+			let id = 0;
+			try {
+				const lista = (await reducirFoto(file, cfg.max_px)) || file;
+				if (cfg.max_upload && lista.size > cfg.max_upload) throw new Error(sprintf(__("%s is larger than the server allows.", "dox-pos"), file.name || ""));
+				const fd = new FormData();
+				fd.append("file", lista, lista.name || "foto");
+				fd.append("name", it.name || "");
+				id = (await api("sale/image", { method: "POST", body: fd })).id;
+				await post("orders/" + d.id + "/photo", { line: line, image: id });
+				id = 0; // Ya es de la línea.
+				toast(__("Photo saved.", "dox-pos"));
+				cargarPedidos();
+				verPedido(d.id); // El detalle otra vez, ya con la foto.
+			} catch (e) {
+				if (id) soltarFotoLibre(id); // Subió pero no se pegó: que no quede suelta.
+				boton.disabled = false;
+				boton.textContent = antes;
+				if (e.message !== "sesion") toast(e.red ? __("No signal", "dox-pos") : e.message);
+			}
+		};
+		inp.click();
 	}
 	// ----- la tarjeta de un producto: se abre tocando su nombre en el asistente, el historial o las entradas, sin salir de ahí -----
 	async function verProducto(id) {
@@ -1890,8 +1939,11 @@
 		const tb = $("#tped");
 		tb.innerHTML = "";
 		const pend = st.pedidos.filter((p) => p.status === "apartado" || p.status === "por_enviar" || p.status === "por_confirmar").length;
-		$("#npend").textContent = pend ? "· " + pend : "";
-		$("#ped-empty").hidden = !!st.pedidos.length;
+		if (!st.pedQ) $("#npend").textContent = pend ? "· " + pend : ""; // El número de la pestaña cuenta la lista entera, no lo buscado.
+		const vacio = $("#ped-empty");
+		if (!vacio.dataset.base) vacio.dataset.base = vacio.textContent;
+		vacio.textContent = st.pedQ ? sprintf(__("No order matches “%s”.", "dox-pos"), st.pedQ) : vacio.dataset.base;
+		vacio.hidden = !!st.pedidos.length;
 		st.pedidos.forEach((p) => {
 			const tr = document.createElement("tr");
 			if (p.status === "anulado" || p.status === "reembolsado") tr.className = "off";

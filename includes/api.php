@@ -82,7 +82,7 @@ function dox_pos_register_routes() {
 	// La foto de una línea sin producto (un diseño por encargo): la sube quien vende, aunque no pueda crear productos.
 	register_rest_route( $ns, '/sale/image', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_upload_line_image', 'permission_callback' => $perm ) );
 	register_rest_route( $ns, '/sale/image/(?P<id>\d+)', array( 'methods' => WP_REST_Server::DELETABLE, 'callback' => 'dox_pos_rest_delete_line_image', 'permission_callback' => $perm ) );
-	register_rest_route( $ns, '/orders/(?P<id>\d+)/(?P<action>paid|release|shipped|delivered|cancel|loss|deposit|deadline)', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_order_action', 'permission_callback' => $perm ) );
+	register_rest_route( $ns, '/orders/(?P<id>\d+)/(?P<action>paid|release|shipped|delivered|cancel|loss|deposit|deadline|photo)', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_order_action', 'permission_callback' => $perm ) );
 	register_rest_route(
 		$ns,
 		'/entries',
@@ -323,8 +323,9 @@ function dox_pos_rest_shipping_delete_rate( WP_REST_Request $request ) {
 	return dox_pos_rest_out( dox_pos_shipping_delete_rate( (int) $request['zone'], (int) $request['rate'] ) );
 }
 
-function dox_pos_rest_orders() {
-	return rest_ensure_response( array( 'items' => dox_pos_is_counter_only() ? array() : dox_pos_list_orders() ) ); // El cajero de mostrador no ve los pedidos.
+function dox_pos_rest_orders( WP_REST_Request $request ) {
+	$q = sanitize_text_field( (string) $request->get_param( 'q' ) ); // La lupa de Pedidos: nombre, teléfono, correo, producto o número.
+	return rest_ensure_response( array( 'items' => dox_pos_is_counter_only() ? array() : dox_pos_list_orders( 80, $q ) ) ); // El cajero de mostrador no ve los pedidos.
 }
 
 function dox_pos_rest_order_detail( WP_REST_Request $request ) {

@@ -888,9 +888,10 @@ function dox_pos_get_own_order( $id ) {
  * Cambios de estado desde la lista de pedidos.
  *
  * @param int    $id     Pedido.
- * @param string $action paid | release | shipped | delivered | cancel | loss | deposit | deadline.
+ * @param string $action paid | release | shipped | delivered | cancel | loss | deposit | deadline | photo.
  * @param array  $extra  carrier, tracking (shipped); amount, note (loss); payment (paid: con qué se pagó el resto de un
- *                       apartado); amount, payment, ref (deposit); hours (deadline: 0 = sin vencer); refund y
+ *                       apartado); amount, payment, ref (deposit); hours (deadline: 0 = sin vencer); line, image (photo:
+ *                       la foto de una línea vendida sin producto, ya subida por sale/image); refund y
  *                       refund_payment (release, cancel: devolver en dinero los abonos de un apartado en vez de dejarlos en su saldo).
  * @return array|WP_Error
  */
@@ -1060,6 +1061,25 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 			}
 			$order->save();
 			break;
+		case 'photo':
+			// Poner o cambiar la foto de lo que se vendió sin producto (un personalizado) después de la venta.
+			// La foto ya subió por sale/image y sigue pendiente; aquí pasa a ser de la línea. La anterior se
+			// queda en la biblioteca de medios: no se borra nada.
+			$item = $order->get_item( (int) ( $extra['line'] ?? 0 ) );
+			if ( ! $item instanceof WC_Order_Item_Product || ! $item->get_meta( '_dox_pos_free' ) ) {
+				return new WP_Error( 'dox_pos_foto', __( 'Only what was sold without a product takes a photo here.', 'dox-pos' ) );
+			}
+			$image = (int) ( $extra['image'] ?? 0 );
+			if ( ! dox_pos_line_image_ok( $image ) ) {
+				return new WP_Error( 'dox_pos_foto', __( 'That photo is not pending.', 'dox-pos' ) );
+			}
+			$item->update_meta_data( '_dox_pos_image', $image );
+			$item->save();
+			delete_post_meta( $image, '_dox_pos_pending' ); // Ya es de la venta: la limpieza diaria no la borra.
+			/* translators: 1: line name, 2: who changed it */
+			$order->add_order_note( sprintf( __( 'Photo of “%1$s” added from the register by %2$s.', 'dox-pos' ), $item->get_name(), $who ) );
+			$order->save();
+			break;
 		default:
 			return new WP_Error( 'dox_pos_accion', __( 'Unknown action.', 'dox-pos' ) );
 	}
@@ -1076,8 +1096,12 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 /**
  * Los pedidos, los más recientes primero: los de la caja y, si el ajuste lo dice
  * (de fábrica sí), también los de la página web y los hechos a mano en WooCommerce.
+ * Con $q, solo los que coinciden (de cualquier fecha, no solo los últimos).
+ *
+ * @param int    $limit Cuántos como mucho.
+ * @param string $q     Lo que se busca: nombre, teléfono, correo, dirección, producto o número de pedido.
  */
-function dox_pos_list_orders( $limit = 80 ) {
+function dox_pos_list_orders( $limit = 80, $q = '' ) {
 	$args = array(
 		'limit'   => $limit,
 		'type'    => 'shop_order', // Sin esto entran también los reembolsos, que no son pedidos.
@@ -1087,6 +1111,24 @@ function dox_pos_list_orders( $limit = 80 ) {
 	);
 	if ( ! dox_pos_show_web_orders() ) {
 		$args['created_via'] = DOX_POS_VIA;
+	}
+	$q = trim( ltrim( trim( $q ), '#' ) );
+	if ( '' !== $q ) {
+		$out = array();
+		foreach ( dox_pos_search_order_ids( $q ) as $id ) {
+			$o = wc_get_order( $id );
+			if ( ! $o instanceof WC_Order || 'shop_order' !== $o->get_type() || ! in_array( 'wc-' . $o->get_status(), $args['status'], true ) || $o->get_meta( '_dox_pos_layaway_of' ) ) {
+				continue;
+			}
+			if ( isset( $args['created_via'] ) && DOX_POS_VIA !== $o->get_created_via() ) {
+				continue;
+			}
+			$out[] = $o;
+			if ( count( $out ) >= $limit ) {
+				break;
+			}
+		}
+		return array_map( 'dox_pos_format_order', $out );
 	}
 	// Los abonos de un apartado no son ventas aparte: se quitan en PHP, porque con los pedidos guardados como
 	// entradas (sin HPOS) WooCommerce ignora meta_query. Se piden por páginas hasta juntar el límite.
@@ -1124,6 +1166,46 @@ function dox_pos_list_orders( $limit = 80 ) {
 	};
 	usort( $out, fn( $a, $b ) => $sort( $b ) <=> $sort( $a ) );
 	return array_map( 'dox_pos_format_order', $out );
+}
+
+/**
+ * Los pedidos que coinciden con lo buscado, los más nuevos primero. Usa la búsqueda de WooCommerce (la
+ * misma del panel: nombre, teléfono, dirección, productos y número), con o sin HPOS. Un teléfono se
+ * encuentra aunque se haya guardado con espacios, guiones o el +57 y se busque de otra forma, y un
+ * correo completo, por su correo.
+ *
+ * @param string $q Lo que se busca.
+ * @return int[]
+ */
+function dox_pos_search_order_ids( $q ) {
+	$terms  = array( $q );
+	$digits = preg_replace( '/\D+/', '', $q );
+	if ( strlen( $digits ) >= 6 && $digits !== $q ) {
+		$terms[] = $digits;
+	}
+	$ids   = ctype_digit( $q ) ? array( (int) $q ) : array(); // El número del pedido.
+	$store = WC_Data_Store::load( 'order' );
+	foreach ( $terms as $t ) {
+		$ids = array_merge( $ids, array_map( 'intval', (array) $store->search_orders( $t ) ) );
+	}
+	// Un teléfono guardado como "305 111 2233" o "+57 305-111-2233" no lo encuentra "3051112233": se buscan
+	// sus 4 últimos dígitos y se queda solo con los pedidos cuyo teléfono, sin signos, lleva todo lo escrito
+	// (o al revés: lo escrito con el +57 delante y el teléfono guardado sin él).
+	if ( strlen( $digits ) >= 7 && strlen( $digits ) >= strlen( preg_replace( '/[\s\-+().]/', '', $q ) ) ) {
+		foreach ( array_slice( array_map( 'intval', (array) $store->search_orders( substr( $digits, -4 ) ) ), 0, 400 ) as $id ) {
+			$o    = wc_get_order( $id );
+			$have = $o ? preg_replace( '/\D+/', '', (string) $o->get_billing_phone() ) : '';
+			if ( strlen( $have ) >= 7 && ( false !== strpos( $have, $digits ) || substr( $digits, -strlen( $have ) ) === $have ) ) {
+				$ids[] = $id;
+			}
+		}
+	}
+	if ( is_email( $q ) ) {
+		$ids = array_merge( $ids, array_map( 'intval', wc_get_orders( array( 'billing_email' => $q, 'limit' => 400, 'return' => 'ids', 'type' => 'shop_order' ) ) ) );
+	}
+	$ids = array_values( array_unique( array_filter( $ids ) ) );
+	rsort( $ids );
+	return array_slice( $ids, 0, 400 ); // Tope: con más, que afine la búsqueda.
 }
 
 /**
