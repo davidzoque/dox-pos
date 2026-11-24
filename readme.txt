@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.62.0
+Stable tag: 0.62.1
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -110,6 +110,10 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 9. The receipt editor, with its live preview.
 
 == Changelog ==
+
+= 0.62.1 =
+* New: in Orders, an order that is already shipped now has a Cancel button, only for administrators and shop managers. Before, a shipped order could only be marked as delivered. The confirmation says it was already shipped; the stock goes back, and what the customer paid is not refunded from here. The register role does not see the button, and the server still refuses it for them.
+* Technical: in assets/js/caja.js, botonesPedido() adds the Cancel button to the "enviado" status when cfg.credit.manage (manage_woocommerce) is true; it reuses the cancel action of POST /orders/{id}, whose permission rule is unchanged. Two new strings, translated in the three .po files.
 
 = 0.62.0 =
 * New: a search box at the top of Orders. It finds an order by the customer's name, phone, address, the product, the order number or the email, among all the orders and not only the latest 80. A phone is found however it was written: with spaces, dashes or the country code (+57) in front, or without them.

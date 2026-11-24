@@ -234,6 +234,8 @@ return array(
 		'Camera' => 'Cámara',
 		'Cancel' => 'Cancelar',
 		'Cancel order #%s?' => '¿Anular el pedido #%s?',
+		'Cancel order #%s? It was already shipped. The stock goes back.' => '¿Anular el pedido #%s? Ya se envió. El inventario vuelve.',
+		'Cancel order #%s? It was already shipped. The stock goes back. What they paid is not refunded here: give it back yourself if needed.' => '¿Anular el pedido #%s? Ya se envió. El inventario vuelve. Lo que pagó no se devuelve desde aquí: si hace falta, devuélveselo tú.',
 		'Cancel order #%s? The stock goes back.' => '¿Anular el pedido #%s? El inventario vuelve.',
 		'Cancel order #%s? The stock goes back. What they paid is not refunded here: give it back yourself if needed.' => '¿Anular el pedido #%s? El inventario vuelve. Lo que pagó no se devuelve desde aquí: si hace falta, devuélveselo tú.',
 		'Cancelled' => 'Anulado',

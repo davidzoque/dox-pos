@@ -1700,6 +1700,8 @@
 			wa();
 		} else if (p.status === "enviado") {
 			btn(__("Mark as delivered", "dox-pos"), false, () => confirmar(sprintf(__("Mark order #%s as delivered? The order is closed.", "dox-pos"), p.number), () => accion(p, "delivered")));
+			// Anular algo ya enviado solo lo puede quien administra (el servidor lo exige igual); el dinero no se devuelve desde aquí.
+			if (cfg.credit && cfg.credit.manage) btn(__("Cancel", "dox-pos"), true, () => confirmar(sprintf(p.paid && !p.cod ? __("Cancel order #%s? It was already shipped. The stock goes back. What they paid is not refunded here: give it back yourself if needed.", "dox-pos") : __("Cancel order #%s? It was already shipped. The stock goes back.", "dox-pos"), p.number), () => accion(p, "cancel")));
 			wa();
 		}
 	}

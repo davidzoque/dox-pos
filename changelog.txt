@@ -2,6 +2,10 @@
 
 Every version, newest first. The readme on WordPress.org shows only the recent ones.
 
+= 0.62.1 =
+* New: in Orders, an order that is already shipped now has a Cancel button, only for administrators and shop managers. Before, a shipped order could only be marked as delivered. The confirmation says it was already shipped; the stock goes back, and what the customer paid is not refunded from here. The register role does not see the button, and the server still refuses it for them.
+* Technical: in assets/js/caja.js, botonesPedido() adds the Cancel button to the "enviado" status when cfg.credit.manage (manage_woocommerce) is true; it reuses the cancel action of POST /orders/{id}, whose permission rule is unchanged. Two new strings, translated in the three .po files.
+
 = 0.62.0 =
 * New: a search box at the top of Orders. It finds an order by the customer's name, phone, address, the product, the order number or the email, among all the orders and not only the latest 80. A phone is found however it was written: with spaces, dashes or the country code (+57) in front, or without them.
 * New: a line sold without a product (a custom design, a repair) can get its photo after the sale. In the order detail it has "Add a photo" (or "Change the photo" if it already has one); the photo shows in the order and the order gets a note with who added it. The earlier photo stays in the media library.

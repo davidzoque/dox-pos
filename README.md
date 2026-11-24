@@ -384,6 +384,10 @@ Quien administra (`manage_woocommerce`) puede registrar en Vender una venta hech
 - **Las fechas** (`dox_pos_apply_backdate()`): `date_created` y `date_paid` pasan al día elegido a la hora local de ahora. Se ponen al final, después de `payment_complete()`, que fija la fecha de pago en el momento. Se guarda `_dox_pos_backdated {entered, user, reason}` y una nota del pedido. `dox_pos_order_late()` lo expone como `late` en cada pedido (insignia "Registrada tarde" en la lista y el detalle).
 - **Informes**: el historial, la caja del día y el Panel cuentan por `date_created` (`dox_pos_order_sale_date()`), así que la venta cae en su día. El kardex conserva el momento real del movimiento de stock. Los turnos del Mostrador se leen por el meta `_dox_pos_shift`, no por fecha: una venta de otro día nunca lo lleva.
 
+## Anular un pedido enviado (0.62.1)
+
+En Pedidos, un pedido `enviado` tiene el botón "Cancel" solo para quien administra: `botonesPedido()` de `caja.js` lo pinta si `cfg.credit.manage` (`manage_woocommerce`, el mismo indicador del saldo a favor). La acción es la `cancel` de siempre; la regla del servidor (`case 'cancel'` de `includes/orders.php`: el rol Caja solo anula pending, on-hold, failed y processing) no cambió. El aviso dice que ya se envió, que el inventario vuelve y, si estaba pagado y no es contra entrega, que el dinero no se devuelve desde ahí.
+
 ## Lupa de Pedidos y foto después de la venta (0.62.0)
 
 - **La lupa** (`#ped-q` en `templates/caja.php`) pide `GET /orders?q=` a los 350 ms de dejar de escribir; sin texto vuelven los 80 últimos. `dox_pos_search_order_ids()` junta el número del pedido, `search_orders()` de WooCommerce (con o sin HPOS) con lo escrito y con solo sus dígitos, los teléfonos que coinciden sin signos (buscados por sus 4 últimos dígitos, también con el +57 delante en uno solo de los dos lados) y el correo exacto (`billing_email`); `dox_pos_list_orders()` filtra estados, tipo, abonos de apartado y `created_via` como siempre. Tope de 400 candidatos. Las ventas de la caja no guardan correo.
