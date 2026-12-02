@@ -128,6 +128,39 @@
 		sincronizando: false,                     // mientras se vacía la cola sin señal
 		flash: null,                              // la línea recién agregada, para iluminarla
 	};
+	// Si hay red de verdad, según la última petición real (no navigator.onLine: en algunos Chrome de Windows dice
+	// false con la red funcionando). Solo pasa a false cuando una petición falla por la red, y vuelve a true con
+	// cualquier respuesta del servidor.
+	let conectado = true;
+	function marcarRed(ok) {
+		if (conectado === ok) return;
+		conectado = ok;
+		if (typeof pintarCola === "function") pintarCola();
+	}
+	// Los avisos de "necesita conexión": solo cuando una petición real acaba de fallar por la red. Mientras tanto
+	// se comprueba la red por detrás, para que el siguiente toque ya encuentre el estado al día.
+	function sinRed() {
+		if (conectado) return false;
+		ping();
+		return true;
+	}
+	// Una comprobación barata y real de la red: pide /ping con un tope de 5 segundos y sin caché. Cualquier
+	// respuesta del servidor (aunque sea un error) prueba que hay red; solo un fallo de red o el tope dicen que no.
+	async function ping() {
+		const ctrl = new AbortController();
+		const t = setTimeout(() => ctrl.abort(), 5000);
+		const extra = window.DoxPOS && typeof window.DoxPOS.cabeceras === "function" ? window.DoxPOS.cabeceras() : {};
+		try {
+			await fetch(cfg.rest + "ping", { credentials: "same-origin", cache: "no-store", signal: ctrl.signal, headers: Object.assign({ "X-WP-Nonce": cfg.nonce, Accept: "application/json" }, extra) });
+			marcarRed(true);
+			return true;
+		} catch (e) {
+			marcarRed(false);
+			return false;
+		} finally {
+			clearTimeout(t);
+		}
+	}
 	// El canal elegido se entrega en mano: sin ciudad ni envío.
 	function sinEnvio() {
 		const c = CANALES.find((x) => x.name === st.canal);
@@ -135,7 +168,20 @@
 	}
 
 	// ---------- API ----------
+	// Sin tope, una petición colgada dejaría la caja ocupada para siempre: las que no traen su propia señal de
+	// aborto (la búsqueda sí la trae) se cortan a los 40 segundos y cuentan como fallo de red (err.red).
 	async function api(path, opts) {
+		if (opts && opts.signal) return apiCall(path, opts, null);
+		const ctrl = new AbortController();
+		let vencio = false;
+		const t = setTimeout(() => { vencio = true; ctrl.abort(); }, 40000);
+		try {
+			return await apiCall(path, Object.assign({}, opts, { signal: ctrl.signal }), () => vencio);
+		} finally {
+			clearTimeout(t);
+		}
+	}
+	async function apiCall(path, opts, vencio) {
 		const o = Object.assign({ credentials: "same-origin" }, opts || {});
 		// Los añadidos pueden mandar sus cabeceras en cada llamada (el Pro: la caja del equipo y el cajero del PIN).
 		const extra = window.DoxPOS && typeof window.DoxPOS.cabeceras === "function" ? window.DoxPOS.cabeceras() : {};
@@ -144,18 +190,20 @@
 		try {
 			r = await fetch(cfg.rest + path, o);
 		} catch (e) {
-			if (e.name === "AbortError") throw e;
+			if (e.name === "AbortError" && !(vencio && vencio())) throw e; // el aborto de quien lo pidió (la búsqueda) pasa tal cual
+			marcarRed(false);
 			const err = new Error(__("No signal", "dox-pos")); // fetch solo falla así cuando no hay red
 			err.red = true;
 			throw err;
 		}
+		marcarRed(true); // Cualquier respuesta, aunque sea un error, prueba que hay red.
 		if (r.status === 401 || r.status === 403) {
 			let j = null;
 			try { j = await r.clone().json(); } catch (e) { /* sin cuerpo */ }
 			// Un cajero de mostrador que pide algo de fuera del Mostrador: se le dice, sin cerrar la sesión.
 			// Con la sesión viva pero sin permiso para eso (el cajero que pide algo de quien administra, el de
 			// mostrador fuera del Mostrador): se dice, y la caja sigue como estaba, sin recargar ni perder la venta a medias.
-			if (r.status === 403 && j && j.message && (/^dox_pos_/.test(j.code || "") || j.code === "rest_forbidden")) throw new Error(j.message);
+			if (r.status === 403 && j && j.message && (/^dox_pos_/.test(j.code || "") || j.code === "rest_forbidden")) { const err = new Error(j.message); err.status = r.status; throw err; }
 			sesionCaducada();
 			throw new Error("sesion");
 		}
@@ -163,11 +211,23 @@
 			let j = null;
 			try { j = await r.json(); } catch (e) { /* sin cuerpo */ }
 			const err = new Error(j && j.message ? j.message : sprintf(__("Could not reach the store (%s).", "dox-pos"), r.status));
+			err.status = r.status;
+			if (!j) err.sinJson = true; // un 502/52x de Cloudflare o del servidor: HTML, no una respuesta de la tienda
 			if (j && j.code) err.code = j.code; // por ejemplo dox_pos_factura_repetida
 			if (j && j.data) err.data = j.data; // lo que acompaña al error (el atributo parecido, por ejemplo)
 			throw err;
 		}
-		return r.json();
+		// Con la red probada y algo guardado en el teléfono, se aprovecha para mandarlo.
+		if (!st.sincronizando && leerCola().length) setTimeout(vaciarCola, 0);
+		try {
+			return await r.json();
+		} catch (e) {
+			// Un 200 que no es JSON (una página intermedia): no es una respuesta de la tienda.
+			const err = new Error(sprintf(__("Could not reach the store (%s).", "dox-pos"), r.status));
+			err.status = r.status;
+			err.sinJson = true;
+			throw err;
+		}
 	}
 	const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
 	function sesionCaducada() {
@@ -1204,7 +1264,7 @@
 		return a === b ? dineroCorto(a) : sprintf(__("%1$s to %2$s", "dox-pos"), dineroCorto(a), dineroCorto(b));
 	}
 	async function abrirCostos() {
-		if (!navigator.onLine) { toast(__("Setting the shipping costs needs a connection.", "dox-pos")); return; }
+		if (sinRed()) { toast(__("Setting the shipping costs needs a connection.", "dox-pos")); return; }
 		// Siempre se pide de nuevo (pudo cambiar en WooCommerce o en otra pestaña), y mientras llega la lista dice que
 		// está cargando: con los datos de la vez anterior a la vista, la respuesta repintaba la pantalla en la que ya se
 		// estaba escribiendo y se llevaba lo escrito.
@@ -1502,7 +1562,7 @@
 			if (hold) { toast(__("A layaway cannot be from another day. Close \u201cSale from another day\u201d first.", "dox-pos")); return; }
 			if (!otroDia.date) { toast(__("Choose the day the sale was made.", "dox-pos")); $("#f-od-fecha").focus(); return; }
 			if (!otroDia.reason) { toast(__("Write why the sale is recorded late.", "dox-pos")); $("#f-od-motivo").focus(); return; }
-			if (!navigator.onLine) { toast(__("A sale from another day needs a connection.", "dox-pos")); return; }
+			if (sinRed()) { toast(__("A sale from another day needs a connection.", "dox-pos")); return; }
 		}
 		if (hold && !$("#f-tel").value.trim()) {
 			toast(__("A layaway needs the customer\u2019s phone number.", "dox-pos"));
@@ -1516,7 +1576,7 @@
 			return;
 		}
 		// El saldo se mira y se gasta en la tienda en ese momento: sin señal no se puede.
-		if (tt.cred && !navigator.onLine) {
+		if (tt.cred && sinRed()) {
 			toast(__("Paying with store credit needs a connection.", "dox-pos"));
 			return;
 		}
@@ -1548,10 +1608,8 @@
 		else st.refVenta = [huella, payload.ref];
 		const tipo = hold ? "apartado" : "venta";
 		const resumen = [resumenLineas(st.lineas)].concat(st.libres.map((l) => l.name + (l.n > 1 ? " ×" + l.n : "")), st.abono ? [st.abono.name || __("Deposit", "dox-pos")] : []).filter(Boolean).join(" + ");
-		if (!navigator.onLine) {
-			encolar(tipo, "orders", payload, resumen);
-			limpiarPedido();
-		} else {
+		// Siempre se intenta mandar de verdad; solo si la petición falla por la red se guarda en el teléfono.
+		{
 			try {
 				const data = await post("orders", payload);
 				limpiarPedido();
@@ -1563,7 +1621,11 @@
 				else if (data.credit) modalSaldoVenta(data);
 				else toast(sprintf(__("Sale recorded: order #%s. The stock has already gone down.", "dox-pos"), data.order.number));
 			} catch (e) {
-				if (e.red && payload.backdate) {
+				if (e.red && tt.cred) {
+					// Con saldo a favor no se encola: el saldo se gasta en la tienda en ese momento. Se queda en pantalla
+					// con la misma referencia, así que si el corte llegó después de crearse, la tienda devuelve el mismo pedido.
+					toast(__("Paying with store credit needs a connection.", "dox-pos"));
+				} else if (e.red && payload.backdate) {
 					// Una venta de otro día no se encola: al reenviarla más tarde el día puede haber salido del rango. Se queda en pantalla
 					// con la misma referencia, así que si el corte llegó después de crearse, la tienda devuelve el mismo pedido.
 					toast(__("The connection failed and the sale from another day was not sent. It stays on screen: check the connection and try again.", "dox-pos"));
@@ -2036,10 +2098,8 @@
 			pintarTodo();
 			verPane("#paneseg2", "buscar");
 		};
-		if (!navigator.onLine) {
-			encolar("entrada", "entries", payload, resumen);
-			limpiar();
-		} else {
+		// Siempre se intenta mandar de verdad; solo si la petición falla por la red se guarda en el teléfono.
+		{
 			try {
 				const d = await registrarEntrada(payload);
 				if (d) {
@@ -2065,7 +2125,7 @@
 	// y la pérdida queda al costo de cada unidad. Pide conexión: no se encola como las entradas.
 	function modalBaja() {
 		if (st.ocupado || !st.entrada.length) return;
-		if (!navigator.onLine) { toast(__("You need a connection to write stock off.", "dox-pos")); return; }
+		if (sinRed()) { toast(__("You need a connection to write stock off.", "dox-pos")); return; }
 		const motivos = cfg.writeoff || {};
 		const uds = st.entrada.reduce((a, l) => a + l.n, 0);
 		const sinCosto = cfg.costs ? st.entrada.filter((l) => !l.c && !costoConocido(l.vid)).length : 0;
@@ -2180,13 +2240,14 @@
 	function pintarCola() {
 		const c = leerCola();
 		const bar = $("#cola");
-		if (!c.length && navigator.onLine) { bar.hidden = true; return; }
+		if (!bar) return;
+		if (!c.length && conectado) { bar.hidden = true; return; }
 		bar.hidden = false;
 		const n = c.length;
-		let txt = "<b>" + esc(navigator.onLine ? __("Waiting to be sent.", "dox-pos") : __("No signal.", "dox-pos")) + "</b> ";
+		let txt = "<b>" + esc(conectado ? __("Waiting to be sent.", "dox-pos") : __("No signal.", "dox-pos")) + "</b> ";
 		if (n) {
-			txt += esc(sprintf(_n("%d record kept on this phone", "%d records kept on this phone", n, "dox-pos"), n)) + esc(navigator.onLine ? __(", sending\u2026", "dox-pos") : __("; they go in on their own when the connection is back.", "dox-pos"));
-			if (navigator.onLine) txt += ' <button type="button" class="mini" id="cola-reintentar">' + esc(__("Send now", "dox-pos")) + "</button>";
+			txt += esc(sprintf(_n("%d record kept on this phone", "%d records kept on this phone", n, "dox-pos"), n)) + esc(conectado ? __(", sending\u2026", "dox-pos") : __("; they go in on their own when the connection is back.", "dox-pos"));
+			if (conectado) txt += ' <button type="button" class="mini" id="cola-reintentar">' + esc(__("Send now", "dox-pos")) + "</button>";
 		} else {
 			txt += esc(__("Whatever you record is kept on this phone and goes in on its own when the connection is back.", "dox-pos"));
 		}
@@ -2195,10 +2256,12 @@
 		if (b) b.onclick = vaciarCola;
 	}
 	async function vaciarCola() {
-		if (st.sincronizando || !navigator.onLine) { pintarCola(); return; }
-		const c = leerCola();
-		if (!c.length) { pintarCola(); return; }
+		if (st.sincronizando) { pintarCola(); return; }
+		if (!leerCola().length) { pintarCola(); return; }
 		st.sincronizando = true;
+		// Se manda cuando la red responde de verdad, no cuando navigator.onLine lo dice.
+		if (!(await ping())) { st.sincronizando = false; pintarCola(); return; }
+		const c = leerCola(); // Se vuelve a leer: mientras se comprobaba la red pudo cambiar. Mismo orden y formato de siempre.
 		let hechos = 0;
 		for (const item of c) {
 			try {
@@ -2224,7 +2287,10 @@
 				else toast(sprintf(__("Sale recorded: order #%s.", "dox-pos"), d.order.number));
 			} catch (e) {
 				if (e.red || e.message === "sesion") break; // sigue sin señal: se espera
-				quitarDeCola(item.id);                        // la tienda lo rechazó (por ejemplo, ya no queda stock)
+				// Un fallo del servidor o de lo que hay en medio (5xx, 429, HTML de Cloudflare, un error sin código HTTP):
+				// no es que la tienda lo rechazara, así que se conserva y se reintenta (la ref evita duplicados).
+				if (e.sinJson || e.status === undefined || e.status >= 500 || e.status === 429) break;
+				quitarDeCola(item.id);                        // la tienda lo rechazó de verdad (4xx, por ejemplo, ya no queda stock)
 				toast(sprintf(__("%1$s could not be recorded: %2$s", "dox-pos"), item.resumen, e.message));
 			}
 		}
@@ -2672,6 +2738,7 @@
 		dup: null,          // un producto que ya se llama así: {id, sku, name}
 		restaurando: false, // mientras se vuelve a cargar el borrador no se guarda otra vez
 		paquete0: null,     // el peso y las medidas con que llegó el producto que se edita: si no cambian, no se mandan
+		tallaOcupada: false, // mientras se cambia o se quita una talla del producto abierto
 		adopt: { size: 0, color: "" }, // al editar, el primer valor de la opción que el producto no tenía: sus unidades de hoy pasan ahí
 	};
 	const hayProducto = () => !!$("#t-producto");
@@ -2981,7 +3048,7 @@
 		const name = $("#p-cat-nom").value.trim();
 		if (!name) { $("#p-cat-nom").focus(); return; }
 		const parent = parseInt($("#p-cat-padre").value, 10) || 0;
-		if (!navigator.onLine) { toast(__("Creating a category needs a connection.", "dox-pos")); return; }
+		if (sinRed()) { toast(__("Creating a category needs a connection.", "dox-pos")); return; }
 		const btn = $("#p-cat-add");
 		if (btn.getAttribute("aria-busy") === "true") return;
 		const soltar = ocupar(btn, __("Creating\u2026", "dox-pos"));
@@ -3527,7 +3594,7 @@
 		return h;
 	}
 	async function guardarVaria(c, set) {
-		if (!navigator.onLine) { toast(__("Changing it needs a connection.", "dox-pos")); return; }
+		if (sinRed()) { toast(__("Changing it needs a connection.", "dox-pos")); return; }
 		const btn = $("#p-v-ok");
 		if (btn.getAttribute("aria-busy") === "true") return;
 		const soltar = ocupar(btn, __("Saving…", "dox-pos"));
@@ -3562,7 +3629,7 @@
 	async function crearAtributo(c, forzar) {
 		const name = $("#p-v-nom").value.trim();
 		if (!name) { $("#p-v-nom").focus(); return; }
-		if (!navigator.onLine) { toast(__("Creating an attribute needs a connection.", "dox-pos")); return; }
+		if (sinRed()) { toast(__("Creating an attribute needs a connection.", "dox-pos")); return; }
 		const btn = $("#p-v-crear");
 		if (btn.getAttribute("aria-busy") === "true") return;
 		const elegido = [$("#p-v1").value, $("#p-v2").disabled ? "" : $("#p-v2").value];
@@ -3694,7 +3761,7 @@
 		}
 	}
 	async function guardarTono(tax, c, hex, fin) {
-		if (!navigator.onLine) { toast(__("Saving the shade needs a connection.", "dox-pos")); return; }
+		if (sinRed()) { toast(__("Saving the shade needs a connection.", "dox-pos")); return; }
 		try {
 			const d = await post("products/swatch", { attr: tax, id: c.id, hex: hex });
 			ponerTono(tax, d.value.id, d.value.hex);
@@ -3769,7 +3836,7 @@
 		let c = ya ? { key: String(ya.id), id: ya.id, name: ya.name, hex: ya.hex || "", img: !!ya.img } : { key: "n:" + name.toLowerCase(), id: 0, name: name, hex: colEsColor() ? $("#p-color-hex").value : "", attr: tax };
 		if (!ya && sinColumnas() && !pr.colores.length) {
 			// El primero que se le añade a un producto que no tenía la opción se crea ya: sus variaciones de hoy lo toman.
-			if (!navigator.onLine) { toast(__("Creating it needs a connection.", "dox-pos")); return; }
+			if (sinRed()) { toast(__("Creating it needs a connection.", "dox-pos")); return; }
 			try {
 				const d = await post("products/sizes", { name: name, attr: tax, hex: c.hex });
 				const a = attrInfo(d.attr);
@@ -3843,7 +3910,9 @@
 		const deCat = tallasDeCategoria();
 		const ver = pr.masTallas || (pr.edit && !deCat.length) ? all : all.filter((t) => deCat.includes(t.id) || pr.tallas.includes(t.id));
 		ver.forEach((t) => {
+			const yaLa = !!(pr.edit && pr.edit.sizes.includes(t.id)); // Una que el producto ya tiene: se cambia por otra o se quita (menuTalla).
 			const ch = chip(t.label || t.name, pr.tallas.includes(t.id), () => {
+				if (yaLa) { menuTalla(t); return; }
 				pr.tallasTocadas = true;
 				const i = pr.tallas.indexOf(t.id);
 				if (i >= 0 && pr.adopt.size === t.id) soltarFila(t.id);
@@ -3854,7 +3923,8 @@
 			});
 			ch.title = t.name;
 			if (t.hex) { const i = document.createElement("i"); i.className = "dot"; i.style.background = t.hex; ch.prepend(i); }
-			if (pr.edit && (pr.edit.sizes.includes(t.id) || (pr.adopt.size === t.id && pr.tallas.length > 1))) ch.disabled = true; // Las que ya tiene no se quitan desde aquí.
+			if (yaLa) { ch.classList.add("ya"); ch.title = t.name + " · " + __("Tap to change or remove", "dox-pos"); }
+			else if (pr.edit && pr.adopt.size === t.id && pr.tallas.length > 1) ch.disabled = true; // La que se estrena al añadirle esta opción no se suelta mientras haya otras.
 			box.appendChild(ch);
 		});
 		if (ver.length < all.length) {
@@ -3874,11 +3944,24 @@
 		const n = pr.tallas.length;
 		$("#p-ntal").textContent = talla ? (n ? sprintf(_n("%d size", "%d sizes", n, "dox-pos"), n) : __("one size", "dox-pos")) : (n ? sprintf(_n("%d value", "%d values", n, "dox-pos"), n) : "");
 		if (sinFilas()) hint.textContent = n ? sprintf(__("The units it already has are now %s.", "dox-pos"), (all.find((t) => t.id === pr.tallas[0]) || {}).name || "") : __("It has none today. The first one you choose takes the units it already has.", "dox-pos");
-		else if (pr.edit) hint.textContent = "";
+		else if (pr.edit) hint.textContent = pr.edit.sizes.length ? (talla ? __("Tap a size the product has to change it to another or to remove it.", "dox-pos") : __("Tap a value the product has to change it to another or to remove it.", "dox-pos")) : "";
 		else if (!pr.cats.length && !n && !pr.masTallas) hint.textContent = talla ? __("Choose the category and its sizes appear.", "dox-pos") : __("Choose the category and its options appear.", "dox-pos");
 		else if (!n) hint.textContent = talla ? __("No sizes: one size.", "dox-pos") : sprintf(__("None marked: it does not vary by %s.", "dox-pos"), tit);
 		else if (!pr.tallasTocadas) hint.textContent = __("Marked by the category. If the product does not come in all of them, tap the extra ones to remove them.", "dox-pos");
 		else hint.textContent = "";
+	}
+	// Crea el valor en la tienda (products/sizes) y lo mete en las listas del formulario, para que salga ya en las fichas.
+	async function crearValorTalla(name, tax) {
+		const d = await post("products/sizes", { name: name, attr: tax });
+		const meter = (lista) => {
+			if (!lista || lista.some((t) => t.id === d.size.id)) return;
+			lista.push(d.size);
+			if (d.size.key !== undefined) lista.sort((a, b) => (a.key - b.key) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+		};
+		if (attrInfo(d.attr)) meter(attrInfo(d.attr).values);
+		if (pr.form.size_attrs && pr.form.size_attrs[d.attr]) meter(pr.form.size_attrs[d.attr].sizes);
+		if (d.attr === pr.form.size_attr) meter(pr.form.sizes);
+		return d;
 	}
 	async function añadirTallaNueva() {
 		const name = $("#p-talla-nom").value.trim();
@@ -3896,20 +3979,12 @@
 		};
 		const ya = tallasDisponibles().find((t) => t.name.toLowerCase() === name.toLowerCase());
 		if (ya) { listo(ya.id); return; } // Ya existía: se marca y no se repite.
-		if (!navigator.onLine) { toast(__("Creating a size needs a connection.", "dox-pos")); return; }
+		if (sinRed()) { toast(__("Creating a size needs a connection.", "dox-pos")); return; }
 		const btn = $("#p-talla-add");
 		if (btn.getAttribute("aria-busy") === "true") return;
 		const soltar = ocupar(btn, __("Creating…", "dox-pos"));
 		try {
-			const d = await post("products/sizes", { name: name, attr: tax });
-			const meter = (lista) => {
-				if (!lista || lista.some((t) => t.id === d.size.id)) return;
-				lista.push(d.size);
-				if (d.size.key !== undefined) lista.sort((a, b) => (a.key - b.key) || a.name.localeCompare(b.name, undefined, { numeric: true }));
-			};
-			if (attrInfo(d.attr)) meter(attrInfo(d.attr).values);
-			if (pr.form.size_attrs && pr.form.size_attrs[d.attr]) meter(pr.form.size_attrs[d.attr].sizes);
-			if (d.attr === pr.form.size_attr) meter(pr.form.sizes);
+			const d = await crearValorTalla(name, tax);
 			listo(d.size.id);
 		} catch (e) {
 			if (e.red) toast(__("No signal. Try again when the connection is back.", "dox-pos"));
@@ -3918,6 +3993,117 @@
 		soltar();
 	}
 	const tallasOrdenadas = () => tallasDisponibles().filter((t) => pr.tallas.includes(t.id));
+
+	// Una talla que el producto ya tiene (toque en su chip): cambiarla por otra o quitarla. El servidor mueve o borra
+	// las variaciones al momento (products/{id}/size) y después se vuelve a cargar la ficha con lo que quedó. Por eso no
+	// se hace con cambios sin guardar: se perderían al recargar.
+	async function menuTalla(t) {
+		if (!pr.edit || pr.tallaOcupada) return;
+		const talla = filaEsTalla();
+		if (sinRed()) { toast(talla ? __("Changing a size needs a connection.", "dox-pos") : __("Changing a value needs a connection.", "dox-pos")); return; }
+		if (fichaConCambios()) { toast(talla ? __("Save the changes you made first. Then you can change or remove a size.", "dox-pos") : __("Save the changes you made first. Then you can change or remove a value.", "dox-pos")); return; }
+		pr.tallaOcupada = true; // Un segundo toque mientras se elige no abre otro menú.
+		let r = -1;
+		try {
+			r = await elegir(t.name, talla ? __("What do you want to do with this size?", "dox-pos") : __("What do you want to do with this value?", "dox-pos"), [
+				[talla ? __("Change to another size", "dox-pos") : __("Change to another value", "dox-pos"), ""],
+				[talla ? __("Remove this size", "dox-pos") : __("Remove this value", "dox-pos"), "alt peligro"],
+				[__("Cancel", "dox-pos"), "alt"],
+			]);
+		} finally { pr.tallaOcupada = false; }
+		if (r === 0) modalCambiarTalla(t);
+		else if (r === 1) quitarTalla(t);
+	}
+	// Vuelve a cargar la ficha después de cambiar o quitar una talla, y Inventario y Vender con lo nuevo. Si no se pudo,
+	// se dice: la ficha que queda en pantalla es la de antes, y guardarla encima desharía el cambio.
+	async function recargarTrasTalla(id) {
+		try { pr.form = await api("products/form"); } catch (e) { /* los valores nuevos salen en la próxima apertura */ }
+		const ok = await cargarProducto(id);
+		refrescarStock().catch(() => {});
+		if (ok === false) {
+			modal("<h3>" + esc(__("Done, but reopen the product", "dox-pos")) + '</h3><p class="mp">' + esc(__("The change was saved in the store, but the product could not be loaded again. Go back to the list and open it again before you save anything here.", "dox-pos")) + '</p><div class="mbtn"><button type="button" class="go alt" id="m-no">' + esc(__("Close", "dox-pos")) + "</button></div>");
+			$("#m-no").onclick = () => cerrarModal(false);
+		}
+	}
+	function modalCambiarTalla(t) {
+		const talla = filaEsTalla();
+		const id = pr.edit.id;
+		const libres = tallasDisponibles().filter((x) => !pr.edit.sizes.includes(x.id)); // Las que el producto ya tiene darían dos variaciones iguales.
+		let sel = 0;
+		modal("<h3>" + esc(sprintf(__("Change %s to", "dox-pos"), t.name)) + '</h3><p class="mp">' + esc(talla ? __("Every color of it moves to the size you choose. Units, price, SKU and sales history stay as they are.", "dox-pos") : __("Every variation of it moves to the value you choose. Units, price, SKU and sales history stay as they are.", "dox-pos")) + "</p>" +
+			'<div class="chips" id="m-tchips"></div>' +
+			'<div class="nuevacat" id="m-tnueva"><input id="m-tnom" placeholder="' + esc(talla ? __("Or write a new size", "dox-pos") : __("Or write a new value", "dox-pos")) + '" autocomplete="off" aria-label="' + esc(talla ? __("Name of the new size", "dox-pos") : __("Name of the new value", "dox-pos")) + '"></div>' +
+			'<p class="ferr" id="m-terr" role="alert" hidden></p>' +
+			'<div class="mbtn"><button type="button" class="go" id="m-ok" disabled>' + esc(__("Change", "dox-pos")) + '</button><button type="button" class="go alt" id="m-no">' + esc(__("Cancel", "dox-pos")) + "</button></div>");
+		const box = $("#m-tchips"), nom = $("#m-tnom"), ok = $("#m-ok"), no = $("#m-no"), err = $("#m-terr");
+		const listo = () => { ok.disabled = !sel && !nom.value.trim(); };
+		const pintar = () => {
+			box.innerHTML = "";
+			libres.forEach((x) => {
+				const c = chip(x.label || x.name, sel === x.id, () => { if (pr.tallaOcupada) return; sel = sel === x.id ? 0 : x.id; nom.value = ""; err.hidden = true; pintar(); listo(); });
+				c.title = x.name;
+				c.disabled = !!pr.tallaOcupada;
+				box.appendChild(c);
+			});
+		};
+		const bloquear = (si) => { pr.tallaOcupada = si; nom.disabled = si; no.disabled = si; pintar(); if (!si) listo(); };
+		pintar();
+		nom.addEventListener("input", () => { sel = 0; err.hidden = true; pintar(); listo(); });
+		nom.addEventListener("keydown", (e) => { if (e.key === "Enter" && !ok.disabled) { e.preventDefault(); ok.click(); } });
+		no.onclick = () => { if (!pr.tallaOcupada) cerrarModal(false); };
+		ok.onclick = async () => {
+			if (pr.tallaOcupada || ok.disabled) return;
+			const nombre = nom.value.trim();
+			const nuevo = !sel && nombre ? tallasDisponibles().find((x) => x.name.toLowerCase() === nombre.toLowerCase()) : null; // Si ya existía, se manda el suyo.
+			const a = sel ? libres.find((x) => x.id === sel) : nuevo;
+			const soltar = ocupar(ok, __("Changing…", "dox-pos"));
+			bloquear(true);
+			ok.disabled = true;
+			try {
+				// Un valor que no existe lo crea el servidor al cambiar, ya validado todo: un choque no deja valores sueltos en la tienda.
+				await post("products/" + id + "/size", a ? { action: "change", from: t.id, to: a.id } : { action: "change", from: t.id, to_name: nombre });
+				cerrarModal(false);
+				toast(sprintf(__("%1$s changed to %2$s.", "dox-pos"), t.name, a ? a.name : nombre));
+				bloquear(false);
+				soltar();
+				pr.tallaOcupada = true;
+				try { await recargarTrasTalla(id); } finally { pr.tallaOcupada = false; }
+				return;
+			} catch (e) {
+				if (e.red) err.textContent = __("No signal. Try again when the connection is back.", "dox-pos");
+				else if (e.message !== "sesion") err.textContent = e.message;
+				err.hidden = false;
+			}
+			bloquear(false);
+			soltar();
+		};
+		nom.focus();
+	}
+	async function quitarTalla(t) {
+		if (pr.tallaOcupada) return;
+		const id = pr.edit.id;
+		pr.tallaOcupada = true;
+		try {
+			const d = await post("products/" + id + "/size", { action: "preview", from: t.id }); // No toca nada: cuenta lo que saldría del inventario y las ventas que tuvo.
+			const ventas = d.sales > 0 ? " " + sprintf(_n("This size has %d past sale; it stays in the orders, but won't be linked to the product anymore.", "This size has %d past sales; they stay in the orders, but won't be linked to the product anymore.", d.sales, "dox-pos"), d.sales) : "";
+			const real = d.real ? " " + __("It is marked as the actual size of a group of shared sizes: check the actual size of that group afterwards.", "dox-pos") : "";
+			const base = d.units > 0
+				? sprintf(_n("Removing %2$s takes %1$d unit out of the stock; the movement is logged. It cannot be undone from here.", "Removing %2$s takes %1$d units out of the stock; the movement is logged. It cannot be undone from here.", d.units, "dox-pos"), d.units, t.name)
+				: sprintf(__("Remove %s from this product? It has no units, so the stock does not change.", "dox-pos"), t.name);
+			const texto = base + ventas + real + (d.units > 0 ? " " + __("Do you want to continue?", "dox-pos") : "");
+			if (!(await preguntar(texto, d.units > 0 ? sprintf(_n("Yes, remove it and its %d unit", "Yes, remove it and its %d units", d.units, "dox-pos"), d.units) : __("Yes, remove it", "dox-pos"), __("No", "dox-pos")))) { pr.tallaOcupada = false; return; }
+			await post("products/" + id + "/size", { action: "remove", from: t.id, confirm: d.fingerprint });
+			toast(sprintf(__("%s removed.", "dox-pos"), t.name));
+			await recargarTrasTalla(id);
+		} catch (e) {
+			if (e.red) toast(__("No signal. Try again when the connection is back.", "dox-pos"));
+			else if (e.message !== "sesion") { // El motivo es largo (un apartado abierto, la última talla): se lee mejor en una ventana que en un aviso que se va.
+				modal("<h3>" + esc(__("It could not be removed", "dox-pos")) + '</h3><p class="mp">' + esc(e.message) + '</p><div class="mbtn"><button type="button" class="go alt" id="m-no">' + esc(__("Close", "dox-pos")) + "</button></div>");
+				$("#m-no").onclick = () => cerrarModal(false);
+			}
+		}
+		pr.tallaOcupada = false;
+	}
 
 	// Unidades: una casilla por talla y color. Empiezan vacías (0): lo que no se escribe no existe.
 	const qKey = (ckey, sid) => ckey + "|" + sid;
@@ -4251,7 +4437,7 @@
 		if (pr.creando) return;
 		const p = problemaProducto();
 		if (p) { señalar(p); return; } // El aviso va en el campo; un aviso flotante encima del botón solo estorbaría el siguiente toque.
-		if (!navigator.onLine) { toast(__("Creating a product needs a connection.", "dox-pos")); return; }
+		if (sinRed()) { toast(__("Creating a product needs a connection.", "dox-pos")); return; }
 		if (!pr.edit) {
 			if (!(await modalRevisar())) return;
 		} else {
@@ -4544,7 +4730,7 @@
 	async function cargarProducto(id) {
 		await abrirProducto();
 		let d;
-		try { d = await api("products/" + id); } catch (e) { if (e.message !== "sesion") toast(e.message); return; }
+		try { d = await api("products/" + id); } catch (e) { if (e.message !== "sesion") toast(e.message); return false; }
 		if (pr.edit || pr.fotos.length) limpiarProducto();
 		pr.modo = "editar";
 		pr.edit = d;
@@ -4593,6 +4779,7 @@
 		pr.huella = huellaProducto();
 		$("#t-producto .scroll").scrollTop = 0;
 		emit("productoAbierto", { datos: d }); // Ya con la huella tomada (el Pro: crea la traducción que falte o la ofrece).
+		return true;
 	}
 	function modalProductoGuardado(p, resp) {
 		const que = p.variations ? sprintf(_n("%d variation", "%d variations", p.variations, "dox-pos"), p.variations) : __("one size", "dox-pos");
@@ -5268,9 +5455,11 @@
 		mostrarTop(); // Lo más vendido, mientras no se busque nada.
 		listaDe("entrada").innerHTML = vacio(__("Search what arrived by name or SKU.", "dox-pos"));
 		cargarPedidos();
+		// Los eventos online/offline del navegador son solo una pista: se comprueba la red de verdad.
 		window.addEventListener("online", () => { pintarCola(); vaciarCola(); });
-		window.addEventListener("offline", pintarCola);
-		setInterval(vaciarCola, 30000);
+		window.addEventListener("offline", () => { ping().then(pintarCola); });
+		// Cada 30 segundos: si hay algo guardado se intenta mandar; si no, y la caja cree que no hay red, se comprueba.
+		setInterval(() => { if (leerCola().length) vaciarCola(); else if (!conectado) ping(); }, 30000);
 		pintarCola();
 		vaciarCola();
 		// En el teléfono no: el buscador con el foco esconde la barra de abajo (como mientras se escribe) aunque el

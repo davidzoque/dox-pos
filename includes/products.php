@@ -3168,8 +3168,8 @@ function dox_pos_common_price( $variations ) {
 
 /**
  * Guarda los cambios de un producto: nombre, categorías, precio, descripción, publicado u
- * oculto, fotos (y cuál va con cada color), unidades, y tallas o colores nuevos. Las tallas
- * y colores que ya tenía no se quitan desde aquí (sería borrar variaciones).
+ * oculto, fotos (y cuál va con cada color), unidades, y tallas o colores nuevos. Las tallas que ya
+ * tenía se cambian o se quitan aparte (dox_pos_size_edit); los colores que ya tenía no se quitan desde aquí.
  *
  * @param int   $id   Producto.
  * @param array $data Igual que al crear: name, price ('' = no tocar), cost ('' = no tocar, 0 = quitarlo),
@@ -3642,6 +3642,475 @@ function dox_pos_update_product( $id, $data ) {
 	delete_transient( 'dox_pos_variation_taxes' ); // Puede usar un atributo que hasta ahora no usaba ninguna variación.
 	do_action( 'litespeed_purge_post', $pid );
 	return dox_pos_product_response( wc_get_product( $pid ), null, $nvars );
+}
+
+/**
+ * Cambia o quita un valor de las filas (una talla) de un producto que ya existe, desde la caja.
+ *
+ * Cambiar (action "change"): cada variación que lleva ese valor (una por color) pasa al nuevo valor y se queda
+ * con todo lo suyo (id, código, precio, unidades, historial, fotos, talla real y bolsa). La bolsa de unidades
+ * compartidas es la del color y el grupo, no la de la talla, así que no cambia de clave. Si el producto ya tiene
+ * el valor nuevo en el mismo color, no se junta nada: se avisa.
+ *
+ * Quitar (action "remove"): se borran las variaciones de ese valor como lo hace WooCommerce. Se pide con
+ * "confirm", la huella que dio "preview" (qué variaciones hay, sus unidades y sus ventas): si algo cambió, no se
+ * quita; antes de borrar se ponen a 0 para que el kardex lo apunte. Una talla que comparte una bolsa con
+ * otras no se lleva sus unidades: las demás las conservan. No se quita lo único que tiene el producto, ni lo que
+ * está en un apartado o pedido abierto.
+ *
+ * "preview" no toca nada: dice cuántas unidades saldrían del inventario.
+ *
+ * @param int   $id   Producto.
+ * @param array $data action (change, remove, preview), from (el id del valor), to (el id del nuevo, al cambiar),
+ *                    to_name (una talla nueva, que se crea ya validado todo) y confirm (la huella de preview, al quitar).
+ * @return array|WP_Error
+ */
+function dox_pos_size_edit( $id, $data ) {
+	$p = wc_get_product( (int) $id );
+	if ( ! $p || ! $p->is_type( 'variable' ) ) {
+		return new WP_Error( 'dox_pos_no_editable', __( 'That product has no sizes to change.', 'dox-pos' ) );
+	}
+	$model = dox_pos_product_model( $p );
+	if ( is_wp_error( $model ) ) {
+		return $model;
+	}
+	$tax = (string) $model['size_attr'];
+	if ( '' === $tax || ! $model['sizes'] || ! taxonomy_exists( $tax ) ) {
+		return new WP_Error( 'dox_pos_no_editable', __( 'That product has no sizes to change.', 'dox-pos' ) );
+	}
+	$action  = is_scalar( $data['action'] ?? '' ) ? sanitize_key( (string) ( $data['action'] ?? '' ) ) : '';
+	$from_id = is_scalar( $data['from'] ?? 0 ) ? (int) ( $data['from'] ?? 0 ) : 0;
+	// El valor tiene que ser uno de los que usa este producto: no se fía de lo que mande el teléfono.
+	if ( ! in_array( $from_id, $model['sizes'], true ) ) {
+		return new WP_Error( 'dox_pos_talla', __( 'That size is not in the product. Reload it and try again.', 'dox-pos' ) );
+	}
+	$from = get_term( $from_id, $tax );
+	if ( ! $from instanceof WP_Term ) {
+		return new WP_Error( 'dox_pos_talla', __( 'That size is not in the store.', 'dox-pos' ) );
+	}
+	if ( 'change' === $action ) {
+		$to_name = is_scalar( $data['to_name'] ?? '' ) ? mb_substr( trim( sanitize_text_field( (string) ( $data['to_name'] ?? '' ) ) ), 0, 100 ) : '';
+		return dox_pos_size_change( $p, $model, $tax, $from, is_scalar( $data['to'] ?? 0 ) ? (int) ( $data['to'] ?? 0 ) : 0, $to_name );
+	}
+	if ( 'preview' === $action || 'remove' === $action ) {
+		return dox_pos_size_remove( $p, $model, $tax, $from, 'remove' === $action, is_scalar( $data['confirm'] ?? '' ) ? sanitize_key( (string) ( $data['confirm'] ?? '' ) ) : '' );
+	}
+	return new WP_Error( 'dox_pos_talla', __( 'That action is not valid.', 'dox-pos' ) );
+}
+
+/**
+ * Lo que se limpia después de cambiar o quitar un valor: lo recordado en la petición, los totales de WooCommerce,
+ * los cachés de la caja y el de la tienda.
+ *
+ * @param WC_Product $p Producto.
+ */
+function dox_pos_size_edit_done( $p ) {
+	$pid = $p->get_id();
+	dox_pos_pool_forget(); // Quién está en cada bolsa ya no es lo recordado.
+	dox_pos_real_size_ids( 0, true );
+	WC_Product_Variable::sync( $pid );
+	wc_delete_product_transients( $pid );
+	delete_transient( 'dox_pos_product_form' );
+	delete_transient( 'dox_pos_variation_taxes' ); // Puede dejar de usar un valor.
+	do_action( 'litespeed_purge_post', $pid );
+}
+
+/**
+ * Pone la lista de valores de las filas del producto y sus términos, sin tocar nada más.
+ *
+ * @param WC_Product $p       Producto.
+ * @param string     $tax     Atributo de las filas.
+ * @param int[]      $options Los valores.
+ */
+function dox_pos_size_put_options( $p, $tax, $options ) {
+	$options = array_values( array_unique( array_map( 'intval', $options ) ) );
+	$attrs   = $p->get_attributes();
+	if ( isset( $attrs[ $tax ] ) ) {
+		$attrs[ $tax ]->set_options( $options );
+		$p->set_attributes( $attrs );
+	}
+	$p->save();
+	wp_set_object_terms( $p->get_id(), $options, $tax, false );
+}
+
+/**
+ * Pone la lista final de valores de las filas y arregla el valor por defecto si era el que se va.
+ *
+ * @param WC_Product $p       Producto.
+ * @param string     $tax     Atributo de las filas.
+ * @param int[]      $options Los valores que quedan.
+ * @param WP_Term    $from    El que se va.
+ * @param WP_Term    $to      El que lo sustituye (null al quitar: el valor por defecto se suelta).
+ */
+function dox_pos_size_set_options( $p, $tax, $options, $from, $to ) {
+	$def = $p->get_default_attributes();
+	if ( isset( $def[ $tax ] ) && $def[ $tax ] === $from->slug ) {
+		if ( $to instanceof WP_Term ) {
+			$def[ $tax ] = $to->slug;
+		} else {
+			unset( $def[ $tax ] );
+		}
+		$p->set_default_attributes( $def );
+	}
+	dox_pos_size_put_options( $p, $tax, $options );
+}
+
+/**
+ * Cambia un valor de las filas por otro en todas las variaciones del producto.
+ *
+ * Es todo o nada: primero el valor nuevo entra en la lista del producto, después se mueven las variaciones y el
+ * viejo sale al final, cuando ninguna lo usa. Si una variación falla a medias, las ya movidas vuelven al valor de
+ * antes y el producto queda como estaba.
+ *
+ * @param WC_Product $p       Producto variable.
+ * @param array      $model   Su modelo.
+ * @param string     $tax     Atributo de las filas.
+ * @param WP_Term    $from    El valor que tiene.
+ * @param int        $to_id   El valor al que pasa (0 si se escribe uno nuevo).
+ * @param string     $to_name El nombre de un valor nuevo: se crea solo cuando todo lo demás ya está validado.
+ * @return array|WP_Error
+ */
+function dox_pos_size_change( $p, $model, $tax, $from, $to_id, $to_name = '' ) {
+	$to = null;
+	if ( $to_id ) {
+		$to = get_term( $to_id, $tax ); // Del mismo atributo: un término de otro no vale.
+	} elseif ( '' !== $to_name ) {
+		$found = term_exists( $to_name, $tax ); // Si ya existe, es ese; no se crea otro.
+		$to    = $found ? get_term( (int) ( is_array( $found ) ? $found['term_id'] : $found ), $tax ) : null;
+	}
+	if ( ( $to_id || $to ) && ! $to instanceof WP_Term ) {
+		return new WP_Error( 'dox_pos_talla', __( 'Choose the size it changes to.', 'dox-pos' ) );
+	}
+	if ( ! $to && '' === $to_name ) {
+		return new WP_Error( 'dox_pos_talla', __( 'Choose the size it changes to.', 'dox-pos' ) );
+	}
+	if ( $to && (int) $to->term_id === (int) $from->term_id ) {
+		return new WP_Error( 'dox_pos_talla', __( 'Choose a different size.', 'dox-pos' ) );
+	}
+	$moving = array();
+	$taken  = array(); // Los colores que ya tienen una variación con el valor nuevo.
+	foreach ( $model['variations'] as $vr ) {
+		if ( (int) $vr['size'] === (int) $from->term_id ) {
+			$moving[] = $vr;
+		} elseif ( $to && (int) $vr['size'] === (int) $to->term_id ) {
+			$taken[ $vr['color'] ] = true;
+		}
+	}
+	if ( ! $moving ) {
+		return new WP_Error( 'dox_pos_talla', __( 'That size has no variations to change.', 'dox-pos' ) );
+	}
+	$shown = $to ? html_entity_decode( $to->name, ENT_QUOTES, 'UTF-8' ) : $to_name;
+	foreach ( $moving as $vr ) {
+		if ( ! isset( $taken[ $vr['color'] ] ) ) {
+			continue;
+		}
+		$color = '';
+		foreach ( $model['colors'] as $c ) {
+			if ( (string) $c['key'] === (string) $vr['color'] ) {
+				$color = $c['name'];
+			}
+		}
+		if ( '' !== $color ) {
+			/* translators: 1: size, 2: color */
+			return new WP_Error( 'dox_pos_talla_repetida', sprintf( __( 'The product already has %1$s in %2$s. Two variations cannot be the same: choose another size, or remove one of them first.', 'dox-pos' ), $shown, $color ) );
+		}
+		/* translators: %s: size */
+		return new WP_Error( 'dox_pos_talla_repetida', sprintf( __( 'The product already has %s. Two variations cannot be the same: choose another size, or remove one of them first.', 'dox-pos' ), $shown ) );
+	}
+	// Se comprueba todo antes de escribir nada: o pasan todas, o ninguna.
+	$vars = array();
+	foreach ( $moving as $vr ) {
+		$v = wc_get_product( $vr['id'] );
+		if ( ! $v || ! $v->is_type( 'variation' ) || (int) $v->get_parent_id() !== (int) $p->get_id() ) {
+			return new WP_Error( 'dox_pos_talla', __( 'A variation of the product changed while you were editing. Reload it and try again.', 'dox-pos' ) );
+		}
+		$vars[] = $v;
+	}
+	// Un valor escrito que no existe se crea ahora, ya con todo validado: un choque no deja valores sueltos en la tienda.
+	$created = false;
+	if ( ! $to ) {
+		if ( ! current_user_can( 'manage_product_terms' ) ) {
+			return new WP_Error( 'dox_pos_sin_permiso', __( 'Only administrators and shop managers can create products.', 'dox-pos' ) );
+		}
+		$existed = (bool) term_exists( $to_name, $tax ); // dox_pos_create_size devuelve el que hay si ya existe: ese no es nuestro y no se borra.
+		$new     = dox_pos_create_size( array( 'name' => $to_name, 'attr' => $tax ) );
+		if ( is_wp_error( $new ) ) {
+			return $new;
+		}
+		$to = get_term( (int) $new['size']['id'], $tax );
+		if ( ! $to instanceof WP_Term || (int) $to->term_id === (int) $from->term_id ) {
+			return new WP_Error( 'dox_pos_talla', __( 'Choose a different size.', 'dox-pos' ) );
+		}
+		$created = ! $existed;
+	}
+	$attr = $p->get_attributes()[ $tax ] ?? null;
+	$cur  = array_map( 'intval', $attr instanceof WC_Product_Attribute ? $attr->get_options() : $model['sizes'] );
+	$both = array_values( array_unique( array_merge( $cur, array( (int) $to->term_id ) ) ) );
+	$moved = array();
+	try {
+		dox_pos_size_put_options( $p, $tax, $both ); // El nuevo entra primero: mientras se mueven, el producto sigue siendo editable.
+		foreach ( $vars as $v ) {
+			$old        = $v->get_attributes();
+			$va         = $old;
+			$va[ $tax ] = $to->slug;
+			$moved[] = array( $v, $old ); // Antes de guardar: la que falla también se devuelve (volver a dejarla como estaba no hace daño).
+			$v->set_attributes( $va );
+			$v->save(); // Misma variación: su id, código, precio, unidades, fotos y marcas se quedan como estaban.
+		}
+	} catch ( Exception $e ) {
+		$clean = true;
+		foreach ( array_reverse( $moved ) as $m ) {
+			try {
+				$m[0]->set_attributes( $m[1] );
+				$m[0]->save();
+			} catch ( Exception $e2 ) {
+				$clean = false; // No volvió: se dice, y el producto se queda con los dos valores en su lista (sigue editable).
+			}
+		}
+		if ( $clean ) {
+			try {
+				dox_pos_size_put_options( $p, $tax, $cur );
+				if ( $created ) {
+					wp_delete_term( (int) $to->term_id, $tax );
+				}
+			} catch ( Exception $e3 ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch
+				// La lista queda con los dos valores: el producto sigue editable.
+			}
+		}
+		dox_pos_size_edit_done( $p );
+		if ( $clean ) {
+			/* translators: %s: reason */
+			return new WP_Error( 'dox_pos_talla_fallo', sprintf( __( 'The size could not be changed, and nothing was modified: %s', 'dox-pos' ), $e->getMessage() ) );
+		}
+		/* translators: %s: reason */
+		return new WP_Error( 'dox_pos_talla_fallo', sprintf( __( 'The size could only be changed in part: %s. Open the product in WooCommerce and check its sizes.', 'dox-pos' ), $e->getMessage() ) );
+	}
+	// Ninguna variación usa ya el viejo: sale de la lista y, si era el valor por defecto, lo releva el nuevo.
+	dox_pos_size_set_options( $p, $tax, array_values( array_diff( $both, array( (int) $from->term_id ) ) ), $from, $to );
+	dox_pos_size_edit_done( $p );
+	do_action( 'dox_pos_size_changed', $p->get_id(), (int) $from->term_id, (int) $to->term_id ); // Los añadidos (el Pro: las traducciones) la siguen.
+	$out            = dox_pos_product_response( wc_get_product( $p->get_id() ), null, count( $model['variations'] ) );
+	$out['changed'] = count( $vars );
+	return $out;
+}
+
+/**
+ * Los pedidos (ids) en los que alguna de estas variaciones es una línea, con alguno de esos estados.
+ *
+ * @param int[]    $ids      Variaciones.
+ * @param string[] $statuses Estados, sin "wc-".
+ * @return int[]
+ */
+function dox_pos_variations_orders( $ids, $statuses ) {
+	global $wpdb;
+	$ids = array_values( array_filter( array_map( 'intval', (array) $ids ) ) );
+	if ( ! $ids || ! $statuses ) {
+		return array();
+	}
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- El sniff no cuenta los argumentos desempaquetados.
+	$order_ids = array_map( 'intval', (array) $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT i.order_id FROM {$wpdb->prefix}woocommerce_order_items i JOIN {$wpdb->prefix}woocommerce_order_itemmeta m ON m.order_item_id = i.order_item_id AND m.meta_key = '_variation_id' WHERE i.order_item_type = 'line_item' AND m.meta_value IN (" . implode( ',', array_fill( 0, count( $ids ), '%d' ) ) . ')', ...$ids ) ) );
+	if ( ! $order_ids ) {
+		return array();
+	}
+	$found = wc_get_orders( array( 'status' => $statuses, 'limit' => -1, 'return' => 'ids', 'post__in' => $order_ids ) );
+	return array_values( array_intersect( array_map( 'intval', $found ), $order_ids ) ); // El cruce vale aunque el almacén de pedidos no entienda post__in.
+}
+
+/**
+ * Los pedidos abiertos (apartados, pendientes de pago, en espera) que llevan alguna de estas variaciones, o lo
+ * que la tienda tiene retenido de ellas en un pago en curso. Borrar una variación así rompería el pedido.
+ *
+ * @param int[] $ids Variaciones.
+ * @return string[] Los números de los pedidos (con # ); '#' solo si la reserva no es de un pedido que se conozca.
+ */
+function dox_pos_variations_reserved( $ids ) {
+	$found = array();
+	foreach ( dox_pos_variations_orders( $ids, array( 'pending', 'on-hold' ) ) as $oid ) { // Apartados y pagos sin terminar.
+		$o       = wc_get_order( $oid );
+		$found[] = '#' . ( $o ? $o->get_order_number() : $oid );
+	}
+	if ( ! $found && function_exists( 'wc_get_held_stock_quantity' ) ) {
+		foreach ( array_filter( array_map( 'intval', (array) $ids ) ) as $vid ) {
+			$v = wc_get_product( $vid );
+			if ( $v && (int) wc_get_held_stock_quantity( $v ) > 0 ) { // Alguien está pagando en la web justo ahora.
+				$found[] = '#';
+				break;
+			}
+		}
+	}
+	return $found;
+}
+
+/**
+ * El error de "no se puede quitar ahora" si algo reserva esas variaciones; null si están libres.
+ *
+ * @param int[] $ids Variaciones.
+ * @return WP_Error|null
+ */
+function dox_pos_size_reserved_error( $ids ) {
+	$res = dox_pos_variations_reserved( $ids );
+	if ( ! $res ) {
+		return null;
+	}
+	$list = array_values( array_filter( $res, fn( $x ) => '#' !== $x ) );
+	if ( $list ) {
+		/* translators: %s: order numbers */
+		return new WP_Error( 'dox_pos_talla_reservada', sprintf( __( 'It cannot be removed now: it is in an open order or layaway (%s). Finish or cancel it first.', 'dox-pos' ), implode( ', ', array_slice( $list, 0, 5 ) ) ) );
+	}
+	return new WP_Error( 'dox_pos_talla_reservada', __( 'It cannot be removed now: someone is paying for it in the store. Try again in a few minutes.', 'dox-pos' ) );
+}
+
+/**
+ * Quita un valor de las filas del producto (con sus variaciones), o dice qué pasaría si se quitara.
+ *
+ * @param WC_Product $p       Producto variable.
+ * @param array      $model   Su modelo.
+ * @param string     $tax     Atributo de las filas.
+ * @param WP_Term    $from    El valor que se quita.
+ * @param bool       $do      True: quitarlo; false: solo contar.
+ * @param string     $confirm La huella que dio la vista previa (al quitar): si algo cambió desde entonces, no se quita.
+ * @return array|WP_Error
+ */
+function dox_pos_size_remove( $p, $model, $tax, $from, $do, $confirm ) {
+	$rows   = array();
+	$others = array(); // Los demás valores que sí tienen variaciones: el producto no se queda sin ninguna.
+	foreach ( $model['variations'] as $vr ) {
+		if ( (int) $vr['size'] === (int) $from->term_id ) {
+			$rows[] = $vr;
+		} else {
+			$others[ (int) $vr['size'] ] = true;
+		}
+	}
+	if ( ! $rows ) {
+		return new WP_Error( 'dox_pos_talla', __( 'That size has no variations to remove.', 'dox-pos' ) );
+	}
+	if ( ! $others ) {
+		return new WP_Error( 'dox_pos_ultima_talla', __( 'It is the only size the product has. Change it to another one instead of removing it.', 'dox-pos' ) );
+	}
+	$ids   = array_map( fn( $r ) => (int) $r['id'], $rows );
+	$error = dox_pos_size_reserved_error( $ids );
+	if ( $error ) {
+		return $error;
+	}
+	// Las unidades que se irían: las propias de cada variación y, de una bolsa, solo si no queda ninguna otra talla en ella.
+	dox_pos_pool_forget();
+	$units  = 0;
+	$zero   = array();
+	$pooled = array();
+	$real   = false;
+	$parts  = array(); // Con esto se arma la huella: qué variaciones hay y cuántas unidades lleva cada una (o su bolsa).
+	foreach ( $rows as $vr ) {
+		$pool_n  = '' !== $vr['pool'] ? (int) dox_pos_pool_stock( $p->get_id(), $vr['pool'] ) : '';
+		$parts[] = $vr['id'] . ':' . ( null === $vr['stock'] ? 'x' : $vr['stock'] ) . ':' . $vr['pool'] . ':' . $pool_n;
+		if ( '' !== $vr['pool'] ) {
+			$left = array_diff( dox_pos_pool_members( $p->get_id(), $vr['pool'] ), $ids );
+			if ( $left ) {
+				$real = $real || $vr['real']; // La pieza real de un grupo que sigue: habrá que revisar su talla real.
+				continue; // Las demás tallas de la bolsa se quedan con sus unidades.
+			}
+			if ( isset( $pooled[ $vr['pool'] ] ) ) {
+				continue;
+			}
+			$pooled[ $vr['pool'] ] = true;
+			$n                     = $pool_n;
+		} elseif ( null === $vr['stock'] ) {
+			continue; // Sale del total del producto: ese total no es de esta talla.
+		} else {
+			$n = (int) $vr['stock'];
+		}
+		if ( $n > 0 ) {
+			$units += $n;
+			$zero[] = (int) $vr['id'];
+		}
+	}
+	// Las ventas que ya tuvo: las líneas de esos pedidos se quedan, pero sin producto al que volver (un reembolso ya no repone).
+	$past = array_values( array_diff( array_map( fn( $s ) => str_replace( 'wc-', '', $s ), array_keys( wc_get_order_statuses() ) ), array( 'pending', 'on-hold', 'cancelled', 'failed', 'checkout-draft' ) ) );
+	$sales = count( dox_pos_variations_orders( $ids, $past ) );
+	$parts[] = 'sales:' . $sales;
+	sort( $parts );
+	$preview = array(
+		'size'        => array( 'id' => (int) $from->term_id, 'name' => html_entity_decode( $from->name, ENT_QUOTES, 'UTF-8' ) ),
+		'variations'  => count( $rows ),
+		'units'       => $units,
+		'sales'       => $sales,
+		'real'        => $real,
+		'fingerprint' => substr( sha1( implode( '|', $parts ) ), 0, 16 ),
+	);
+	if ( ! $do ) {
+		return $preview;
+	}
+	if ( '' === $confirm || ! hash_equals( $preview['fingerprint'], $confirm ) ) {
+		return new WP_Error( 'dox_pos_talla_cambio', __( 'The units of that size changed while you were looking. Open it again and review.', 'dox-pos' ) );
+	}
+	$vars = array();
+	foreach ( $ids as $vid ) {
+		$v = wc_get_product( $vid );
+		if ( ! $v || ! $v->is_type( 'variation' ) || (int) $v->get_parent_id() !== (int) $p->get_id() ) {
+			return new WP_Error( 'dox_pos_talla', __( 'A variation of the product changed while you were editing. Reload it and try again.', 'dox-pos' ) );
+		}
+		$vars[ $vid ] = $v;
+	}
+	// Primero las unidades a 0, con su fila en el kardex ("Editado en la caja"); después se borran.
+	$ctx    = dox_pos_stock_context( 'edit', 0, sprintf( /* translators: %s: size */ __( 'Size removed: %s', 'dox-pos' ), $preview['size']['name'] ) );
+	$before = array();
+	// Devuelve las unidades que se quitaron (suma lo que falta, no escribe el número de antes) y lo apunta como cancelado, no como baja.
+	$restore = function () use ( &$before, $preview ) {
+		$back = dox_pos_stock_context( 'edit', 0, sprintf( /* translators: %s: size */ __( 'Size removal cancelled: %s', 'dox-pos' ), $preview['size']['name'] ) );
+		foreach ( $before as $vid => $n ) {
+			$fresh = wc_get_product( $vid );
+			$gone  = $fresh ? $n - (int) $fresh->get_stock_quantity() : 0;
+			if ( $gone > 0 ) {
+				wc_update_product_stock( $fresh, $gone, 'increase' );
+				$fresh = wc_get_product( $vid );
+				if ( $fresh && (int) $fresh->get_stock_quantity() > 0 && 'instock' !== $fresh->get_stock_status() ) {
+					$fresh->set_stock_status( 'instock' );
+					$fresh->save();
+				}
+			}
+		}
+		dox_pos_stock_context_end( $back );
+		dox_pos_pool_forget();
+	};
+	try {
+		foreach ( $zero as $vid ) {
+			$v = $vars[ $vid ] ?? null;
+			if ( ! $v ) {
+				continue;
+			}
+			$before[ $vid ] = (int) $v->get_stock_quantity(); // Antes de escribir: si el guardado falla a medias, se devuelve lo que falte.
+			$v->set_stock_quantity( 0 );
+			$v->set_stock_status( 'outofstock' );
+			$v->save();
+		}
+	} catch ( Exception $e ) {
+		$restore();
+		dox_pos_stock_context_end( $ctx );
+		/* translators: %s: reason */
+		return new WP_Error( 'dox_pos_talla_fallo', sprintf( __( 'The size could not be removed, and the stock was left as it was: %s', 'dox-pos' ), $e->getMessage() ) );
+	}
+	// Otra vez justo antes de borrar: entre la primera comprobación y aquí pudo entrar un pedido. Si es así, las unidades vuelven.
+	$error = dox_pos_size_reserved_error( $ids );
+	if ( $error ) {
+		$restore();
+		dox_pos_stock_context_end( $ctx );
+		return $error;
+	}
+	dox_pos_stock_context_end( $ctx );
+	foreach ( $vars as $v ) {
+		$v->delete( true ); // Como lo hace WooCommerce al quitar una variación.
+	}
+	dox_pos_pool_forget();
+	$p    = wc_get_product( $p->get_id() );
+	$attr = $p->get_attributes()[ $tax ] ?? null;
+	$cur  = $attr instanceof WC_Product_Attribute ? $attr->get_options() : $model['sizes'];
+	$opts = array_values( array_diff( array_map( 'intval', $cur ), array( (int) $from->term_id ) ) );
+	dox_pos_size_set_options( $p, $tax, $opts, $from, null );
+	dox_pos_size_edit_done( $p );
+	do_action( 'dox_pos_size_removed', $p->get_id(), (int) $from->term_id );
+	$out            = dox_pos_product_response( wc_get_product( $p->get_id() ), null, count( $model['variations'] ) - count( $rows ) );
+	$out['removed'] = count( $rows );
+	$out['units']   = $units;
+	return $out;
 }
 
 /**

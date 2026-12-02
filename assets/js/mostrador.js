@@ -674,7 +674,7 @@
 		try {
 			const t = await cotizar();
 			const cr = credito(t.total);
-			if (cr && !navigator.onLine) { toast(__("Paying with store credit needs a connection.", "dox-pos")); return null; }
+			// Sin mirar navigator.onLine (miente en algunos Chrome de Windows): cotizar acaba de responder, así que hay red.
 			m.credito = cr; // Lo que se manda con la venta.
 			return Object.assign({}, t, { credit: cr, total: redondear(t.total - cr) });
 		} catch (e) {

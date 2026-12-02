@@ -28,6 +28,15 @@ function dox_pos_rest_nocache( $result, $server, $request ) {
 	return $result;
 }
 
+/**
+ * Responde que la tienda está viva. Sin consultas a la base de datos.
+ *
+ * @return WP_REST_Response
+ */
+function dox_pos_rest_ping() {
+	return rest_ensure_response( array( 'ok' => true ) );
+}
+
 add_action( 'rest_api_init', 'dox_pos_register_routes' );
 function dox_pos_register_routes() {
 	$ns   = 'dox-pos/v1';
@@ -48,6 +57,8 @@ function dox_pos_register_routes() {
 			),
 		)
 	);
+	// Una comprobación barata de que la caja llega a la tienda (la usa caja.js en vez de fiarse de navigator.onLine).
+	register_rest_route( $ns, '/ping', array( 'methods' => WP_REST_Server::READABLE, 'callback' => 'dox_pos_rest_ping', 'permission_callback' => $perm ) );
 	register_rest_route( $ns, '/shipping', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_shipping', 'permission_callback' => $perm ) );
 	// Los costos de envío, puestos desde la caja: las zonas y los métodos de WooCommerce. Solo quien administra.
 	$sperm = 'dox_pos_rest_shipping_setup_permission';
@@ -140,6 +151,7 @@ function dox_pos_register_routes() {
 			array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_update_product', 'permission_callback' => $pperm ),
 		)
 	);
+	register_rest_route( $ns, '/products/(?P<id>\d+)/size', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_size_edit', 'permission_callback' => $pperm ) ); // Cambiar o quitar una talla que el producto ya tiene.
 	register_rest_route( $ns, '/products/(?P<id>\d+)/card', array( 'methods' => WP_REST_Server::READABLE, 'callback' => 'dox_pos_rest_product_card', 'permission_callback' => $perm ) ); // La tarjeta: cualquiera con acceso a la caja.
 	register_rest_route( $ns, '/products/image/(?P<id>\d+)', array( 'methods' => WP_REST_Server::DELETABLE, 'callback' => 'dox_pos_rest_delete_image', 'permission_callback' => $pperm ) );
 	// Los costos de golpe, desde el Excel del inventario con la columna Costo llena.
@@ -428,6 +440,13 @@ function dox_pos_rest_find_products( WP_REST_Request $request ) {
 
 function dox_pos_rest_get_product( WP_REST_Request $request ) {
 	return dox_pos_rest_out( dox_pos_product_edit_data( (int) $request['id'] ) );
+}
+
+/**
+ * Cambiar una talla del producto por otra, quitarla, o ver cuántas unidades saldrían (action: change, remove, preview).
+ */
+function dox_pos_rest_size_edit( WP_REST_Request $request ) {
+	return dox_pos_rest_out( dox_pos_size_edit( (int) $request['id'], (array) $request->get_json_params() ) );
 }
 
 function dox_pos_rest_product_card( WP_REST_Request $request ) {

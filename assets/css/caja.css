@@ -185,6 +185,10 @@ select{appearance:none;background-image:linear-gradient(45deg,transparent 50%,va
   border-radius:999px;padding:7px 13px;min-height:36px;font:500 12.5px var(--ui);cursor:pointer;transition:var(--press)}
 .chip[aria-pressed="true"]{background:var(--primary);color:var(--on-primary-sm);border-color:var(--primary)}
 .chip:active{transform:scale(.96)}
+/* Una talla que el producto ya tiene (al editar): al tocarla se cambia o se quita; la flecha lo dice. */
+.chip.ya::after{content:"";display:inline-block;width:6px;height:6px;margin:-3px 0 0 8px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);opacity:.6;vertical-align:middle}
+#m-tchips{max-height:40vh;overflow:auto}
+#m-tnueva{margin-top:12px}
 /* Canales y formas de pago: su color fijo (significa algo) en el icono y, al elegirlo, en el borde y un tinte. */
 .chip[data-k]{--c:var(--muted);display:inline-flex;align-items:center;gap:8px;padding:5px 13px 5px 5px;border-radius:12px;min-height:40px;font-weight:600;font-size:13px}
 .chip[data-k] .ic{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;color:var(--c);background:color-mix(in srgb,var(--c) 13%,transparent);flex:none}

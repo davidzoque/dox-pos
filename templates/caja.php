@@ -243,7 +243,7 @@ dox_pos_enqueue_caja( $cfg );
 							<div class="searchwrap"><input id="p-q" type="search" placeholder="<?php esc_attr_e( 'Name or SKU', 'dox-pos' ); ?>" autocomplete="off" aria-label="<?php esc_attr_e( 'Search for the product', 'dox-pos' ); ?>"></div>
 							<ul class="res" id="p-res"></ul>
 							<div class="pager" id="p-pager" hidden><button type="button" class="mini" id="p-prev"><?php esc_html_e( 'Previous', 'dox-pos' ); ?></button><span id="p-pager-txt"></span><button type="button" class="mini" id="p-next"><?php esc_html_e( 'Next', 'dox-pos' ); ?></button></div>
-							<p class="hint"><?php esc_html_e( 'Here you can change the name, the category, the price, the photos, the description, the units and whether it is published, and add new sizes or colors. To remove a size or a color, or to change the SKU, you have to go into WooCommerce.', 'dox-pos' ); ?></p>
+							<p class="hint"><?php esc_html_e( 'Here you can change the name, the category, the price, the photos, the description, the units and whether it is published, add new sizes or colors, and change or remove a size. To remove a color, or to change the SKU, you have to go into WooCommerce.', 'dox-pos' ); ?></p>
 						</div>
 					</div>
 					<div class="prodwrap" id="p-form">
