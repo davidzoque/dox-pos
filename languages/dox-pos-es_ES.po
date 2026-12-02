@@ -1311,8 +1311,8 @@ msgstr "Anteriores"
 msgid "Next"
 msgstr "Siguientes"
 
-msgid "Here you can change the name, the category, the price, the photos, the description, the units and whether it is published, and add new sizes or colors. To remove a size or a color, or to change the SKU, you have to go into WooCommerce."
-msgstr "Aquí puedes cambiar el nombre, la categoría, el precio, las fotos, la descripción, las unidades y si está publicado, y añadir tallas o colores nuevos. Para quitar una talla o un color, o para cambiar el código, hay que entrar a WooCommerce."
+msgid "Here you can change the name, the category, the price, the photos, the description, the units and whether it is published, add new sizes or colors, and change or remove a size. To remove a color, or to change the SKU, you have to go into WooCommerce."
+msgstr "Aquí puedes cambiar el nombre, la categoría, el precio, las fotos, la descripción, las unidades y si está publicado, añadir tallas o colores nuevos, y cambiar o quitar una talla. Para quitar un color, o para cambiar el código, hay que entrar a WooCommerce."
 
 #: assets/js/caja.js:1853
 msgid "View in the store"

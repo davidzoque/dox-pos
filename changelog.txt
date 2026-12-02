@@ -2,6 +2,9 @@
 
 Every version, newest first. The readme on WordPress.org shows only the recent ones.
 
+= 0.64.1 =
+* Fix: the hint at the top of "Edit this product" showed in English in Spanish. Its text changed in 0.63.0 (sizes can now be changed or removed there) and the translation had not been updated.
+
 = 0.64.0 =
 * New: move a product to the trash from the register. At the bottom of "Edit this product", "Move to trash" first says how many units it has and whether it had sales, and asks to confirm. It disappears from the shop and the register, its past orders are not touched, and WordPress keeps it 30 days. A product in an open layaway or order cannot be moved. Right after, a notice offers Undo. Products has "Trash (n)" with what was moved in the last 30 days (also from wp-admin), who moved it and when, and Restore, which brings it back with its units, its variations and its status (published, private, scheduled). The stock ledger records who moved it and who restored it, with a change of 0. With Polylang or WPML the translations go and come back together. Only administrators and shop managers see it; the register role does not. If the site has the trash turned off (EMPTY_TRASH_DAYS = 0), it is not offered.
 * Technical: new includes/trash.php. POST /products/{id}/trash {action: preview|trash, confirm} (preview returns units, past orders and a fingerprint; trash needs confirm equal to it), GET /products/trash and POST /products/{id}/restore, with the products permission plus delete_post. Meta _dox_pos_trashed and _dox_pos_trash_log, stock ledger reasons trash and untrash (dox_pos_stock_log_event()), cfg.can_trash, and actions dox_pos_product_trashed( $product_id ) and dox_pos_product_restored( $product_id ). dox_pos_variations_reserved() and dox_pos_variations_orders() accept $key = '_product_id' for simple products.

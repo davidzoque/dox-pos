@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.64.0
+Stable tag: 0.64.1
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -111,6 +111,9 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 == Changelog ==
 
+= 0.64.1 =
+* Fix: the hint at the top of "Edit this product" showed in English in Spanish. Its text changed in 0.63.0 (sizes can now be changed or removed there) and the translation had not been updated.
+
 = 0.64.0 =
 * New: move a product to the trash from the register. At the bottom of "Edit this product", "Move to trash" first says how many units it has and whether it had sales, and asks to confirm. It disappears from the shop and the register, its past orders are not touched, and WordPress keeps it 30 days. A product in an open layaway or order cannot be moved. Right after, a notice offers Undo. Products has "Trash (n)" with what was moved in the last 30 days (also from wp-admin), who moved it and when, and Restore, which brings it back with its units, its variations and its status (published, private, scheduled). The stock ledger records who moved it and who restored it, with a change of 0. With Polylang or WPML the translations go and come back together. Only administrators and shop managers see it; the register role does not. If the site has the trash turned off (EMPTY_TRASH_DAYS = 0), it is not offered.
 * Technical: new includes/trash.php. POST /products/{id}/trash {action: preview|trash, confirm} (preview returns units, past orders and a fingerprint; trash needs confirm equal to it), GET /products/trash and POST /products/{id}/restore, with the products permission plus delete_post. Meta _dox_pos_trashed and _dox_pos_trash_log, stock ledger reasons trash and untrash (dox_pos_stock_log_event()), cfg.can_trash, and actions dox_pos_product_trashed( $product_id ) and dox_pos_product_restored( $product_id ). dox_pos_variations_reserved() and dox_pos_variations_orders() accept $key = '_product_id' for simple products.
@@ -126,8 +129,3 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 = 0.62.1 =
 * New: in Orders, an order that is already shipped now has a Cancel button, only for administrators and shop managers. Before, a shipped order could only be marked as delivered. The confirmation says it was already shipped; the stock goes back, and what the customer paid is not refunded from here. The register role does not see the button, and the server still refuses it for them.
 * Technical: in assets/js/caja.js, botonesPedido() adds the Cancel button to the "enviado" status when cfg.credit.manage (manage_woocommerce) is true; it reuses the cancel action of POST /orders/{id}, whose permission rule is unchanged. Two new strings, translated in the three .po files.
-
-= 0.62.0 =
-* New: a search box at the top of Orders. It finds an order by the customer's name, phone, address, the product, the order number or the email, among all the orders and not only the latest 80. A phone is found however it was written: with spaces, dashes or the country code (+57) in front, or without them.
-* New: a line sold without a product (a custom design, a repair) can get its photo after the sale. In the order detail it has "Add a photo" (or "Change the photo" if it already has one); the photo shows in the order and the order gets a note with who added it. The earlier photo stays in the media library.
-* Technical: GET /orders accepts q (dox_pos_list_orders( $limit, $q ) and dox_pos_search_order_ids(), on top of WooCommerce's search_orders, with or without HPOS, plus a phone match by digits and an exact billing email). New order action POST /orders/{id}/photo {line, image}: the image is a pending one uploaded with POST /sale/image, and only a line marked _dox_pos_free takes it.

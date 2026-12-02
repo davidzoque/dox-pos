@@ -540,7 +540,7 @@ return array(
 		'Height' => 'Alto',
 		'Held for' => 'Se guarda durante',
 		'Help' => 'Ayuda',
-		'Here you can change the name, the category, the price, the photos, the description, the units and whether it is published, and add new sizes or colors. To remove a size or a color, or to change the SKU, you have to go into WooCommerce.' => 'Aquí puedes cambiar el nombre, la categoría, el precio, las fotos, la descripción, las unidades y si está publicado, y añadir tallas o colores nuevos. Para quitar una talla o un color, o para cambiar el código, hay que entrar a WooCommerce.',
+		'Here you can change the name, the category, the price, the photos, the description, the units and whether it is published, add new sizes or colors, and change or remove a size. To remove a color, or to change the SKU, you have to go into WooCommerce.' => 'Aquí puedes cambiar el nombre, la categoría, el precio, las fotos, la descripción, las unidades y si está publicado, añadir tallas o colores nuevos, y cambiar o quitar una talla. Para quitar un color, o para cambiar el código, hay que entrar a WooCommerce.',
 		'Hi %1$s, I am writing from %2$s about your order #%3$s.' => 'Hola %1$s, te escribo de %2$s por tu pedido #%3$s.',
 		'Hi %1$s, this is %2$s. Your store credit is %3$s: you can use it on your next purchase.' => 'Hola %1$s, te escribo de %2$s. Tu saldo a favor es de %3$s: lo puedes usar en tu próxima compra.',
 		'Hi %s,' => 'Hola %s,',
