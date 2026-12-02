@@ -148,6 +148,33 @@ function dox_pos_lang_main_id( $id ) {
 }
 
 /**
+ * Las traducciones de un producto (sus fichas en los otros idiomas), sin contar la suya. Sin plugin de idiomas, vacío.
+ *
+ * @param int $id ID del producto.
+ * @return int[]
+ */
+function dox_pos_lang_translation_ids( $id ) {
+	$id  = (int) $id;
+	$out = array();
+	switch ( dox_pos_lang_plugin() ) {
+		case 'polylang':
+			if ( function_exists( 'pll_get_post_translations' ) ) {
+				$out = array_map( 'intval', array_values( (array) pll_get_post_translations( $id ) ) );
+			}
+			break;
+		case 'wpml':
+			$trid = apply_filters( 'wpml_element_trid', null, $id, 'post_product' );
+			if ( $trid ) {
+				foreach ( (array) apply_filters( 'wpml_get_element_translations', null, $trid, 'post_product' ) as $row ) {
+					$out[] = (int) ( is_object( $row ) ? ( $row->element_id ?? 0 ) : ( $row['element_id'] ?? 0 ) );
+				}
+			}
+			break;
+	}
+	return array_values( array_diff( array_unique( array_filter( $out ) ), array( $id ) ) );
+}
+
+/**
  * La variación de otro producto con los mismos valores en cada atributo (attribute_pa_talla = m...).
  *
  * @param int $id     ID de la variación.

@@ -1546,3 +1546,25 @@ table.hsm td.num{white-space:nowrap}
 .dox-intl-caja a{color:inherit;font-weight:600}
 .dox-intl-close{appearance:none;border:0;background:none;color:inherit;font-size:20px;line-height:1;cursor:pointer;padding:2px 6px;min-height:28px}
 textarea.corta{min-height:44px} /* La descripción corta: una línea bajo el precio. */
+
+/* ---------- la papelera de productos (0.64.0): el botón de la ficha, "Papelera (n)" en la lista y la lista de lo mandado ---------- */
+.trashbtn{appearance:none;border:0;background:none;color:var(--danger);font:500 14px var(--ui);min-height:44px;padding:0;display:inline-flex;align-items:center;gap:8px;cursor:pointer;border-radius:10px;transition:var(--press)}
+.trashbtn svg{width:16px;height:16px;flex:none}
+.trashbtn:active{transform:scale(.97)}
+.trashbtn:disabled{opacity:.5;cursor:default}
+.trashbox .hint{margin-top:0}
+.trashlink{display:block;margin:6px 0 0;padding:10px 0}
+.trashhead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+.trashhead h4{margin:0}
+.trashhead .undo{display:inline-flex;align-items:center;gap:4px;padding:8px 8px 8px 0;font-size:13px}
+.trashhead .undo svg{width:16px;height:16px}
+.trashrow{cursor:default;flex-wrap:wrap}
+.trashrow:active{background:none}
+.trashrow .n{flex:1 1 150px}
+.trashrow .n i.oculto{color:var(--st-warn)}
+.trashrow .mini{flex:none;min-height:40px}
+/* Un aviso con acción ("Deshacer"): el texto y el botón en la misma línea. */
+.toast.conacc{display:flex;align-items:center;gap:14px;text-align:left}
+.toast.conacc button{appearance:none;background:none;border:0;color:inherit;font:700 13.5px var(--ui);text-decoration:underline;text-underline-offset:3px;cursor:pointer;padding:8px 4px;min-height:36px;flex:none}
+.delta.zero{color:var(--muted);font-weight:600}
+.trashmore{list-style:none;padding:10px 4px;font-size:13px;color:var(--muted)}

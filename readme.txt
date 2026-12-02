@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.63.0
+Stable tag: 0.64.0
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -111,6 +111,10 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 == Changelog ==
 
+= 0.64.0 =
+* New: move a product to the trash from the register. At the bottom of "Edit this product", "Move to trash" first says how many units it has and whether it had sales, and asks to confirm. It disappears from the shop and the register, its past orders are not touched, and WordPress keeps it 30 days. A product in an open layaway or order cannot be moved. Right after, a notice offers Undo. Products has "Trash (n)" with what was moved in the last 30 days (also from wp-admin), who moved it and when, and Restore, which brings it back with its units, its variations and its status (published, private, scheduled). The stock ledger records who moved it and who restored it, with a change of 0. With Polylang or WPML the translations go and come back together. Only administrators and shop managers see it; the register role does not. If the site has the trash turned off (EMPTY_TRASH_DAYS = 0), it is not offered.
+* Technical: new includes/trash.php. POST /products/{id}/trash {action: preview|trash, confirm} (preview returns units, past orders and a fingerprint; trash needs confirm equal to it), GET /products/trash and POST /products/{id}/restore, with the products permission plus delete_post. Meta _dox_pos_trashed and _dox_pos_trash_log, stock ledger reasons trash and untrash (dox_pos_stock_log_event()), cfg.can_trash, and actions dox_pos_product_trashed( $product_id ) and dox_pos_product_restored( $product_id ). dox_pos_variations_reserved() and dox_pos_variations_orders() accept $key = '_product_id' for simple products.
+
 = 0.63.0 =
 * New: in "Edit this product" in the register, a size the product already has can be tapped to change it or remove it. Change it for another size (from the list or typed): the variations keep their SKU, price, stock and sales, only the size changes. It is refused if that color already has the new size, and if something fails half way everything goes back as it was. Remove it: before deleting, it says how many units leave the stock and whether that size has past sales, asks to confirm, and records the units in the stock ledger. It cannot remove the last size of a product, nor a size that is in an open layaway, and if the units change while the notice is open nothing is deleted.
 * Technical: new POST /products/{id}/size {action: change|preview|remove, from, to or to_name, confirm} with the same permission as editing a product. preview returns the units, the past orders and a fingerprint; remove needs confirm equal to that fingerprint. Removing sets the stock to 0 through the stock ledger (note "Size removed") and then deletes the variations; if that fails it puts the units back. A size typed in to_name is created only after the checks, and only for users with manage_product_terms. New actions dox_pos_size_changed ( $product_id, $from_term_id, $to_term_id ) and dox_pos_size_removed ( $product_id, $term_id ).
@@ -127,7 +131,3 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 * New: a search box at the top of Orders. It finds an order by the customer's name, phone, address, the product, the order number or the email, among all the orders and not only the latest 80. A phone is found however it was written: with spaces, dashes or the country code (+57) in front, or without them.
 * New: a line sold without a product (a custom design, a repair) can get its photo after the sale. In the order detail it has "Add a photo" (or "Change the photo" if it already has one); the photo shows in the order and the order gets a note with who added it. The earlier photo stays in the media library.
 * Technical: GET /orders accepts q (dox_pos_list_orders( $limit, $q ) and dox_pos_search_order_ids(), on top of WooCommerce's search_orders, with or without HPOS, plus a phone match by digits and an exact billing email). New order action POST /orders/{id}/photo {line, image}: the image is a pending one uploaded with POST /sale/image, and only a line marked _dox_pos_free takes it.
-
-= 0.61.0 =
-* New: "Sale from another day" in Sell, for the store manager (administrators and shop managers only). A sale that was made a few days ago and was not recorded can be recorded now with the day it was sold, from yesterday back to 7 days ago, plus a short reason. It counts on that day in History, Cash of the day and the Panel, and the order shows a "Registered late" badge with the day it was really entered and the reason. It has to be a sale already paid: not a layaway, not cash on delivery, not a deposit to store credit and not from the Counter (the till shifts count their cash by shift). The server checks the user, the day and the reason; a seller cannot use it.
-* Technical: POST /orders accepts backdate {date: YYYY-MM-DD, reason}. The order gets date_created and date_paid at that day and the current local time, the meta _dox_pos_backdated {entered, user, reason} and an order note. The dates are set after payment_complete(), so WooCommerce does not overwrite them. The stock log keeps the real moment of the stock movement. New cfg.backdate {min, max} (null for users who cannot use it) and a "late" field in each order of /orders.

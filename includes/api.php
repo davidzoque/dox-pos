@@ -152,6 +152,10 @@ function dox_pos_register_routes() {
 		)
 	);
 	register_rest_route( $ns, '/products/(?P<id>\d+)/size', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_size_edit', 'permission_callback' => $pperm ) ); // Cambiar o quitar una talla que el producto ya tiene.
+	// La papelera: ver lo que se mandó (últimos días), mandar un producto (vista previa y confirmar) y traerlo de vuelta.
+	register_rest_route( $ns, '/products/trash', array( 'methods' => WP_REST_Server::READABLE, 'callback' => 'dox_pos_rest_trash_list', 'permission_callback' => 'dox_pos_rest_trash_permission' ) );
+	register_rest_route( $ns, '/products/(?P<id>\d+)/trash', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_trash', 'permission_callback' => 'dox_pos_rest_trash_permission' ) );
+	register_rest_route( $ns, '/products/(?P<id>\d+)/restore', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_restore', 'permission_callback' => 'dox_pos_rest_trash_permission' ) );
 	register_rest_route( $ns, '/products/(?P<id>\d+)/card', array( 'methods' => WP_REST_Server::READABLE, 'callback' => 'dox_pos_rest_product_card', 'permission_callback' => $perm ) ); // La tarjeta: cualquiera con acceso a la caja.
 	register_rest_route( $ns, '/products/image/(?P<id>\d+)', array( 'methods' => WP_REST_Server::DELETABLE, 'callback' => 'dox_pos_rest_delete_image', 'permission_callback' => $pperm ) );
 	// Los costos de golpe, desde el Excel del inventario con la columna Costo llena.
@@ -435,7 +439,11 @@ function dox_pos_rest_delete_image( WP_REST_Request $request ) {
 }
 
 function dox_pos_rest_find_products( WP_REST_Request $request ) {
-	return rest_ensure_response( dox_pos_find_products( (string) $request->get_param( 'q' ), (int) $request->get_param( 'page' ) ) );
+	$out = dox_pos_find_products( (string) $request->get_param( 'q' ), (int) $request->get_param( 'page' ) );
+	if ( dox_pos_trash_allowed() ) {
+		$out['trashed'] = dox_pos_trash_count(); // Para "Papelera (3)", que solo sale si hay algo.
+	}
+	return rest_ensure_response( $out );
 }
 
 function dox_pos_rest_get_product( WP_REST_Request $request ) {
@@ -447,6 +455,40 @@ function dox_pos_rest_get_product( WP_REST_Request $request ) {
  */
 function dox_pos_rest_size_edit( WP_REST_Request $request ) {
 	return dox_pos_rest_out( dox_pos_size_edit( (int) $request['id'], (array) $request->get_json_params() ) );
+}
+
+/**
+ * La papelera pide, además del permiso de productos, poder borrar ese producto: quien solo cobra, o un gerente
+ * sin permiso de borrar, recibe un 403.
+ *
+ * @param WP_REST_Request $request La petición.
+ * @return bool|WP_Error
+ */
+function dox_pos_rest_trash_permission( WP_REST_Request $request ) {
+	$ok = dox_pos_rest_products_permission();
+	if ( true !== $ok ) {
+		return $ok;
+	}
+	$id = (int) $request['id'];
+	if ( ! ( $id ? current_user_can( 'delete_post', $id ) : current_user_can( 'delete_products' ) ) ) { // phpcs:ignore WordPress.WP.Capabilities.Unknown -- La de WooCommerce para sus productos.
+		return new WP_Error( 'dox_pos_sin_permiso', __( 'You do not have permission to remove products.', 'dox-pos' ), array( 'status' => 403 ) );
+	}
+	return true;
+}
+
+function dox_pos_rest_trash_list() {
+	return rest_ensure_response( dox_pos_trash_list() );
+}
+
+/**
+ * Mandar un producto a la papelera, o ver qué pasaría (action: preview, trash con confirm).
+ */
+function dox_pos_rest_trash( WP_REST_Request $request ) {
+	return dox_pos_rest_out( dox_pos_product_trash( (int) $request['id'], (array) $request->get_json_params() ) );
+}
+
+function dox_pos_rest_restore( WP_REST_Request $request ) {
+	return dox_pos_rest_out( dox_pos_product_restore( (int) $request['id'] ) );
 }
 
 function dox_pos_rest_product_card( WP_REST_Request $request ) {

@@ -2385,11 +2385,12 @@
 
 	// ---------- avisos y ventanas ----------
 	// Los avisos se apilan abajo (aria-live los lee el lector de pantalla), duran 3,6 s y tocarlos los cierra.
-	function toast(txt) {
+	// Con una acción ({texto, fn}, por ejemplo "Deshacer") llevan un botón y duran 9 s: da tiempo a tocarlo.
+	function toast(txt, accion) {
 		const box = $("#toasts");
 		while (box.children.length >= 3) box.firstChild.remove();
 		const t = document.createElement("div");
-		t.className = "toast";
+		t.className = "toast" + (accion ? " conacc" : "");
 		t.textContent = txt;
 		box.appendChild(t);
 		let ido = false;
@@ -2399,8 +2400,18 @@
 			t.classList.add("out");
 			setTimeout(() => t.remove(), 170);
 		};
+		if (accion) {
+			const b = document.createElement("button");
+			b.type = "button";
+			b.textContent = accion.texto;
+			b.onclick = (e) => { e.stopPropagation(); irse(); accion.fn(); };
+			t.textContent = "";
+			const sp = document.createElement("span");
+			sp.textContent = txt;
+			t.append(sp, b);
+		}
 		t.onclick = irse;
-		setTimeout(irse, 3600);
+		setTimeout(irse, accion ? 9000 : 3600);
 	}
 	// La ventana entra desde el centro (CSS, @starting-style) y sale más rápido; Escape la cierra
 	// y al cerrar el foco vuelve a donde estaba.
@@ -2739,6 +2750,7 @@
 		restaurando: false, // mientras se vuelve a cargar el borrador no se guarda otra vez
 		paquete0: null,     // el peso y las medidas con que llegó el producto que se edita: si no cambian, no se mandan
 		tallaOcupada: false, // mientras se cambia o se quita una talla del producto abierto
+		papelera: false,    // la lista de lo que se mandó a la papelera (0.64.0) está a la vista, en lugar de la de productos
 		adopt: { size: 0, color: "" }, // al editar, el primer valor de la opción que el producto no tenía: sus unidades de hoy pasan ahí
 	};
 	const hayProducto = () => !!$("#t-producto");
@@ -4105,6 +4117,122 @@
 		pr.tallaOcupada = false;
 	}
 
+	// ---------- la papelera (0.64.0) ----------
+	// Un producto viejo se manda a la papelera de WordPress (nunca se borra): sigue allí EMPTY_TRASH_DAYS días (30) y se
+	// puede traer de vuelta, desde "Papelera (n)" en la lista de Productos o con "Deshacer" en el aviso. El servidor
+	// dice qué pasaría (products/{id}/trash, preview) y solo lo hace con esa huella. Como con las tallas, no se hace con
+	// cambios sin guardar en la ficha.
+	function pintarEnlacePapelera(n) {
+		const b = $("#p-trashlink");
+		if (!b) return;
+		b.hidden = !(n > 0);
+		b.textContent = sprintf(__("Trash (%d)", "dox-pos"), n);
+	}
+	async function papeleraProducto() {
+		if (!pr.edit || pr.tallaOcupada || !cfg.can_trash) return;
+		if (sinRed()) { toast(__("Moving a product to the trash needs a connection.", "dox-pos")); return; }
+		if (fichaConCambios()) { toast(__("Save the changes you made first. Then you can move the product to the trash.", "dox-pos")); return; }
+		const id = pr.edit.id, nombre = pr.edit.name;
+		pr.tallaOcupada = true;
+		try {
+			const d = await post("products/" + id + "/trash", { action: "preview" }); // No toca nada: cuenta unidades y ventas.
+			let texto = sprintf(__("%s will disappear from the store and from the register.", "dox-pos"), nombre) + " ";
+			texto += d.units > 0 ? sprintf(_n("Its %d unit stops counting in the stock, but it stays with the product.", "Its %d units stop counting in the stock, but they stay with the product.", d.units, "dox-pos"), d.units) + " " : "";
+			texto += d.sales > 0 ? sprintf(_n("It has %d past sale: that order stays as it is.", "It has %d past sales: those orders stay as they are.", d.sales, "dox-pos"), d.sales) + " " : __("Past orders stay as they are.", "dox-pos") + " ";
+			texto += d.translations > 0 ? sprintf(_n("Its %d translation goes to the trash too.", "Its %d translations go to the trash too.", d.translations, "dox-pos"), d.translations) + " " : "";
+			texto += sprintf(_n("You can bring it back for %d day, from Trash in Products.", "You can bring it back for %d days, from Trash in Products.", d.days, "dox-pos"), d.days);
+			if (!(await preguntar(texto, __("Yes, move to trash", "dox-pos"), __("No", "dox-pos")))) { pr.tallaOcupada = false; return; }
+			await post("products/" + id + "/trash", { action: "trash", confirm: d.fingerprint });
+			pr.tallaOcupada = false;
+			volverDeFicha(false); // La ficha se cierra y vuelve a la lista (o a la pestaña desde la que se abrió).
+			refrescarStock().catch(() => {});
+			toast(sprintf(__("%s moved to the trash.", "dox-pos"), nombre), { texto: __("Undo", "dox-pos"), fn: () => restaurarProducto(id, nombre) });
+			return;
+		} catch (e) {
+			if (e.code === "dox_pos_papelera_ya") { // Se mandó pero la respuesta se perdió: ya está hecho, se cierra como si hubiera llegado.
+				pr.tallaOcupada = false;
+				volverDeFicha(false);
+				refrescarStock().catch(() => {});
+				toast(sprintf(__("%s moved to the trash.", "dox-pos"), nombre), { texto: __("Undo", "dox-pos"), fn: () => restaurarProducto(id, nombre) });
+				return;
+			}
+			if (e.red) toast(__("No signal. Try again when the connection is back.", "dox-pos"));
+			else if (e.message !== "sesion") { // El motivo es largo (un apartado abierto, algo cambió): se lee mejor en una ventana.
+				modal("<h3>" + esc(__("It could not be moved to the trash", "dox-pos")) + '</h3><p class="mp">' + esc(e.message) + '</p><div class="mbtn"><button type="button" class="go alt" id="m-no">' + esc(__("Close", "dox-pos")) + "</button></div>");
+				$("#m-no").onclick = () => cerrarModal(false);
+			}
+		}
+		pr.tallaOcupada = false;
+	}
+	// Trae de vuelta un producto de la papelera con el estado que tenía. Sirve para el botón de la lista y para "Deshacer".
+	async function restaurarProducto(id, nombre) {
+		if (sinRed()) { toast(__("Restoring a product needs a connection.", "dox-pos")); return false; }
+		try {
+			await post("products/" + id + "/restore");
+			toast(sprintf(__("%s restored.", "dox-pos"), nombre));
+			refrescarStock().catch(() => {});
+			if (pr.modo === "editar" && !pr.edit) {
+				if (pr.papelera) abrirPapelera(); else buscarProductos(pr.ppage || 1);
+			}
+			return true;
+		} catch (e) {
+			if (e.red) toast(__("No signal. Try again when the connection is back.", "dox-pos"));
+			else if (e.message !== "sesion") {
+				modal("<h3>" + esc(__("It could not be restored", "dox-pos")) + '</h3><p class="mp">' + esc(e.message) + '</p><div class="mbtn"><button type="button" class="go alt" id="m-no">' + esc(__("Close", "dox-pos")) + "</button></div>");
+				$("#m-no").onclick = () => cerrarModal(false);
+			}
+			return false;
+		}
+	}
+	async function abrirPapelera() {
+		pr.papelera = true;
+		pintarModo();
+		const ul = $("#p-trashlist");
+		if (!ul.children.length) ul.innerHTML = vacio(__("Searching…", "dox-pos"));
+		try { pintarPapelera(await api("products/trash")); } catch (e) {
+			if (e.message !== "sesion") toast(e.red ? __("No signal. Try again when the connection is back.", "dox-pos") : e.message);
+		}
+	}
+	function pintarPapelera(d) {
+		const ul = $("#p-trashlist");
+		ul.innerHTML = "";
+		pintarEnlacePapelera(d.total);
+		$("#p-trash-hint").textContent = sprintf(_n("What was removed in the last %d day, from the register or from WordPress. Restoring brings the product back as it was.", "What was removed in the last %d days, from the register or from WordPress. Restoring brings the product back as it was.", d.days, "dox-pos"), d.days);
+		if (!d.items.length) { ul.innerHTML = vacio(__("The trash is empty.", "dox-pos")); return; }
+		const mas = d.total - d.items.length; // La lista llega recortada: se dice cuántos faltan por verse.
+		d.items.forEach((p) => {
+			const li = document.createElement("li");
+			const row = document.createElement("div");
+			row.className = "prod trashrow";
+			const quien = p.by ? sprintf(__("Removed by %1$s on %2$s", "dox-pos"), p.by, p.date) : (p.date ? sprintf(__("Removed on %s", "dox-pos"), p.date) : "");
+			const uds = p.units > 0 ? " · " + sprintf(_n("%d unit", "%d units", p.units, "dox-pos"), p.units) : "";
+			const estado = p.was && p.was !== "publish" ? '<i class="oculto">' + esc(p.was === "private" ? __("Hidden", "dox-pos") : (p.was === "future" ? __("Scheduled", "dox-pos") : __("Draft", "dox-pos"))) + "</i>" : "";
+			const dias = p.days_left !== null ? "<i>" + esc(sprintf(_n("%d day left", "%d days left", p.days_left, "dox-pos"), p.days_left)) + "</i>" : "";
+			row.innerHTML = '<span class="n">' + esc(p.name) + "<i>" + esc(p.sku || __("no SKU", "dox-pos")) + esc(uds) + "</i>" + (quien ? "<i>" + esc(quien) + "</i>" : "") + dias + estado + "</span>";
+			row.prepend(miniatura(p));
+			const b = document.createElement("button");
+			b.type = "button";
+			b.className = "mini main";
+			b.textContent = __("Restore", "dox-pos");
+			b.onclick = async () => {
+				if (b.disabled) return;
+				b.disabled = true;
+				const soltar = ocupar(b, __("Restoring…", "dox-pos"));
+				const ok = await restaurarProducto(p.id, p.name);
+				if (!ok) { soltar(); b.disabled = false; }
+			};
+			row.appendChild(b);
+			li.appendChild(row);
+			ul.appendChild(li);
+		});
+		if (mas > 0) {
+			const li = document.createElement("li");
+			li.className = "trashmore";
+			li.textContent = sprintf(_n("And %d more is not shown here. Restore one and it appears.", "And %d more are not shown here. Restore some and they appear.", mas, "dox-pos"), mas);
+			ul.appendChild(li);
+		}
+	}
+
 	// Unidades: una casilla por talla y color. Empiezan vacías (0): lo que no se escribe no existe.
 	const qKey = (ckey, sid) => ckey + "|" + sid;
 	const cantidad = (ckey, sid) => { const v = pr.qty[qKey(ckey, sid)]; return v === undefined ? 0 : v; };
@@ -4627,7 +4755,11 @@
 		const lista = pr.modo === "editar" && !pr.edit;
 		$("#p-cab").hidden = !lista;
 		$("#p-fcab").hidden = lista;
+		if (!lista) pr.papelera = false;
 		$("#p-buscar").hidden = !lista;
+		if ($("#p-listgrp")) $("#p-listgrp").hidden = pr.papelera; // La lista de productos o la de la papelera, no las dos.
+		if ($("#p-trashview")) $("#p-trashview").hidden = !pr.papelera;
+		if ($("#p-trashbox")) $("#p-trashbox").hidden = !pr.edit; // "Mover a la papelera": solo en la ficha de uno que ya existe.
 		$("#p-form").hidden = lista;
 		$("#p-foot").hidden = lista;
 		$("#p-newbar").hidden = pr.modo === "editar";
@@ -4703,6 +4835,7 @@
 		ul.innerHTML = "";
 		const pager = $("#p-pager");
 		const total = d ? d.total : items.length, page = d ? d.page : 1, pages = d ? d.pages : 1;
+		if (d && d.trashed !== undefined) pintarEnlacePapelera(d.trashed);
 		pager.hidden = !total || pages <= 1;
 		if (!pager.hidden) {
 			const desde = (page - 1) * 20 + 1, hasta = Math.min(total, page * 20);
@@ -4964,7 +5097,7 @@
 			const conCosto = !!d.costs; // El costo por unidad de cada movimiento (el de compra en una entrada), para quien administra.
 			h += '<div class="wrapx2"><table class="ped kdx"><thead><tr><th>' + esc(__("When", "dox-pos")) + '</th><th>' + esc(__("Product", "dox-pos")) + '</th><th class="num">' + esc(__("Before", "dox-pos")) + '</th><th class="num">' + esc(__("Change", "dox-pos")) + '</th><th class="num">' + esc(__("After", "dox-pos")) + "</th>" + (conCosto ? '<th class="num">' + esc(__("Unit cost", "dox-pos")) + "</th>" : "") + "<th>" + esc(__("Reason", "dox-pos")) + "</th><th>" + esc(__("Who", "dox-pos")) + "</th></tr></thead><tbody>";
 			d.items.forEach((r) => {
-				h += '<tr><td class="num"><span class="sub">' + esc(r.date) + '</span></td><td><button type="button" class="linkp" data-pid="' + r.product_id + '" data-name="' + esc(r.name) + '">' + esc(r.name) + '</button><br><span class="sub">' + esc(r.sku) + '</span></td><td class="num">' + (r.before === null ? "" : r.before) + '</td><td class="num"><span class="delta ' + (r.delta > 0 ? "in" : "out") + '">' + (r.delta > 0 ? "+" : "−") + Math.abs(r.delta) + '</span></td><td class="num"><b>' + (r.after === null ? "" : r.after) + "</b></td>" + (conCosto ? '<td class="num">' + (r.unit_cost === null || r.unit_cost === undefined ? "" : dinero(r.unit_cost)) + "</td>" : "") + "<td>" + esc(r.label) + (r.note ? '<br><span class="sub">' + esc(r.note) + "</span>" : "") + "</td><td>" + esc(r.user) + "</td></tr>";
+				h += '<tr><td class="num"><span class="sub">' + esc(r.date) + '</span></td><td><button type="button" class="linkp" data-pid="' + r.product_id + '" data-name="' + esc(r.name) + '">' + esc(r.name) + '</button><br><span class="sub">' + esc(r.sku) + '</span></td><td class="num">' + (r.before === null ? "" : r.before) + '</td><td class="num"><span class="delta ' + (r.delta > 0 ? "in" : r.delta < 0 ? "out" : "zero") + '">' + (r.delta > 0 ? "+" : r.delta < 0 ? "−" : "") + Math.abs(r.delta) + '</span></td><td class="num"><b>' + (r.after === null ? "" : r.after) + "</b></td>" + (conCosto ? '<td class="num">' + (r.unit_cost === null || r.unit_cost === undefined ? "" : dinero(r.unit_cost)) + "</td>" : "") + "<td>" + esc(r.label) + (r.note ? '<br><span class="sub">' + esc(r.note) + "</span>" : "") + "</td><td>" + esc(r.user) + "</td></tr>";
 			});
 			h += "</tbody></table></div>";
 			if (d.pages > 1) h += '<div class="pager"><button type="button" class="mini" id="h-prev"' + (d.page <= 1 ? " disabled" : "") + ">" + esc(__("Previous", "dox-pos")) + "</button><span>" + esc(sprintf(__("%1$s-%2$s of %3$s", "dox-pos"), (d.page - 1) * 50 + 1, Math.min(d.total, d.page * 50), d.total)) + '</span><button type="button" class="mini" id="h-next"' + (d.page >= d.pages ? " disabled" : "") + ">" + esc(__("Next", "dox-pos")) + "</button></div>";
@@ -5313,6 +5446,9 @@
 			$("#p-nuevo").onclick = nuevoProducto;
 			if ($("#p-etiquetas")) $("#p-etiquetas").onclick = modalEtiquetas;
 			$("#p-atras").onclick = salirDeFicha;
+			if ($("#p-trash")) $("#p-trash").onclick = papeleraProducto;
+			if ($("#p-trashlink")) $("#p-trashlink").onclick = abrirPapelera;
+			if ($("#p-trash-back")) $("#p-trash-back").onclick = () => { pr.papelera = false; pintarModo(); buscarProductos(pr.ppage || 1); };
 			pintarModo();
 			$("#p-q").addEventListener("input", programarBusquedaProducto);
 		}

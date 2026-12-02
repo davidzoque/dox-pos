@@ -239,12 +239,22 @@ dox_pos_enqueue_caja( $cfg );
 				<div class="fcab" id="p-fcab" hidden><button type="button" id="p-atras"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg><span id="p-atras-txt"><?php esc_html_e( 'Products', 'dox-pos' ); ?></span></button><span class="ft" id="p-ftit"></span></div>
 				<div class="scroll">
 					<div class="prodwrap" id="p-buscar" hidden>
-						<div class="grp">
+						<div class="grp" id="p-listgrp">
 							<div class="searchwrap"><input id="p-q" type="search" placeholder="<?php esc_attr_e( 'Name or SKU', 'dox-pos' ); ?>" autocomplete="off" aria-label="<?php esc_attr_e( 'Search for the product', 'dox-pos' ); ?>"></div>
 							<ul class="res" id="p-res"></ul>
 							<div class="pager" id="p-pager" hidden><button type="button" class="mini" id="p-prev"><?php esc_html_e( 'Previous', 'dox-pos' ); ?></button><span id="p-pager-txt"></span><button type="button" class="mini" id="p-next"><?php esc_html_e( 'Next', 'dox-pos' ); ?></button></div>
+							<?php if ( ! empty( $cfg['can_trash'] ) ) : ?>
+							<button type="button" class="undo trashlink" id="p-trashlink" hidden></button>
+							<?php endif; ?>
 							<p class="hint"><?php esc_html_e( 'Here you can change the name, the category, the price, the photos, the description, the units and whether it is published, add new sizes or colors, and change or remove a size. To remove a color, or to change the SKU, you have to go into WooCommerce.', 'dox-pos' ); ?></p>
 						</div>
+						<?php if ( ! empty( $cfg['can_trash'] ) ) : ?>
+						<div class="grp" id="p-trashview" hidden>
+							<div class="trashhead"><button type="button" class="undo" id="p-trash-back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg><?php esc_html_e( 'Products', 'dox-pos' ); ?></button><h4><?php esc_html_e( 'Trash', 'dox-pos' ); ?></h4></div>
+							<p class="hint" id="p-trash-hint"></p>
+							<ul class="res" id="p-trashlist"></ul>
+						</div>
+						<?php endif; ?>
 					</div>
 					<div class="prodwrap" id="p-form">
 						<div class="editbar" id="p-editbar" hidden><span><b id="p-edit-title"></b><i id="p-edit-hint"></i></span><span class="editacts"><a class="undo" id="p-edit-view" href="#" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg><?php esc_html_e( 'View in the store', 'dox-pos' ); ?></a></span></div>
@@ -326,6 +336,12 @@ dox_pos_enqueue_caja( $cfg );
 						<div class="grp">
 							<label class="switch"><input type="checkbox" id="p-pub" checked><span class="switch-ui" aria-hidden="true"></span><span><span id="p-pub-text"><?php esc_html_e( 'Publish in the store now', 'dox-pos' ); ?></span><i id="p-pub-hint"><?php esc_html_e( 'Off: it is saved but hidden; you publish it later from Products.', 'dox-pos' ); ?></i></span></label>
 						</div>
+						<?php if ( ! empty( $cfg['can_trash'] ) ) : ?>
+						<div class="grp trashbox" id="p-trashbox" hidden>
+							<button type="button" class="trashbtn" id="p-trash"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg><span><?php esc_html_e( 'Move to trash', 'dox-pos' ); ?></span></button>
+							<p class="hint"><?php esc_html_e( 'It disappears from the store and the register. You can bring it back from Trash, in Products.', 'dox-pos' ); ?></p>
+						</div>
+						<?php endif; ?>
 					</div>
 				</div>
 				<div class="foot" id="p-foot">

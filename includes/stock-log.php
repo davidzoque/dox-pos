@@ -31,7 +31,7 @@ function dox_pos_stock_log_table() {
  * Abre un contexto: todo cambio de existencias hasta dox_pos_stock_context_end() se apunta
  * con este motivo. Devuelve el contexto anterior, para restaurarlo.
  *
- * @param string $reason sale | hold | web | cancel | failed | release | refund | entry | entry_undo | writeoff | create | edit | admin | import | api | cli | other.
+ * @param string $reason sale | hold | web | cancel | failed | release | refund | entry | entry_undo | writeoff | create | edit | trash | untrash | admin | import | api | cli | other.
  * @param int    $ref_id El pedido o la entrada, si lo hay.
  * @param string $note   Un detalle corto (el proveedor, la factura).
  * @param array  $costs  Solo una entrada: el costo de compra por unidad de cada producto o talla (id => costo).
@@ -69,6 +69,46 @@ function dox_pos_stock_log_set_ref( $ids, $ref_id ) {
 		return;
 	}
 	$wpdb->query( $wpdb->prepare( 'UPDATE %i SET ref_id = %d WHERE id IN (' . implode( ',', array_fill( 0, count( $ids ), '%d' ) ) . ')', dox_pos_stock_log_table(), (int) $ref_id, ...$ids ) ); // phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- El sniff no cuenta los argumentos desempaquetados.
+}
+
+/**
+ * Apunta en el kardex un hecho que no mueve unidades (un producto a la papelera o de vuelta): una fila con las
+ * mismas unidades antes y después y cambio 0, para que quede quién y cuándo sin tocar el total. Nunca lanza errores.
+ *
+ * @param string          $reason  trash | untrash.
+ * @param WC_Product      $product Producto, o la variación que lleva las unidades.
+ * @param int|null        $units   Las unidades que lleva (null: no lleva existencias).
+ * @param string          $note    Un detalle corto.
+ */
+function dox_pos_stock_log_event( $reason, $product, $units, $note = '' ) {
+	try {
+		if ( ! $product instanceof WC_Product ) {
+			return;
+		}
+		$user = wp_get_current_user();
+		global $wpdb;
+		$wpdb->insert( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
+			dox_pos_stock_log_table(),
+			array(
+				'created_at'   => current_time( 'mysql' ),
+				'product_id'   => $product->is_type( 'variation' ) ? (int) $product->get_parent_id() : (int) $product->get_id(),
+				'variation_id' => $product->is_type( 'variation' ) ? (int) $product->get_id() : 0,
+				'sku'          => (string) $product->get_sku( 'edit' ),
+				'name'         => dox_pos_item_name( $product ),
+				'qty_before'   => null === $units ? null : (int) $units,
+				'qty_after'    => null === $units ? null : (int) $units,
+				'delta'        => 0,
+				'reason'       => (string) $reason,
+				'ref_id'       => 0,
+				'user_id'      => (int) $user->ID,
+				'user_name'    => $user->ID ? (string) $user->display_name : '',
+				'note'         => mb_substr( (string) $note, 0, 255 ),
+			),
+			array( '%s', '%d', '%d', '%s', '%s', '%d', '%d', '%d', '%s', '%d', '%d', '%s', '%s' )
+		);
+	} catch ( Throwable $e ) {
+		error_log( 'Dox POS kardex: ' . $e->getMessage() . ' en ' . $e->getFile() . ':' . $e->getLine() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+	}
 }
 
 /* =====================================================================
@@ -339,6 +379,10 @@ function dox_pos_stock_reason_label( $reason, $ref = 0 ) {
 			return __( 'Created in the register', 'dox-pos' );
 		case 'edit':
 			return __( 'Edited in the register', 'dox-pos' );
+		case 'trash':
+			return __( 'Moved to trash', 'dox-pos' );
+		case 'untrash':
+			return __( 'Restored from trash', 'dox-pos' );
 		case 'admin':
 			return __( 'Changed in WooCommerce', 'dox-pos' );
 		case 'import':
@@ -363,7 +407,7 @@ function dox_pos_stock_kinds() {
 		'entradas'  => array( 'entry', 'entry_undo' ),
 		'devueltos' => array( 'cancel', 'failed', 'release', 'refund' ),
 		'bajas'     => array( 'writeoff' ),
-		'ajustes'   => array( 'create', 'edit', 'admin', 'import', 'api', 'cli', 'other' ),
+		'ajustes'   => array( 'create', 'edit', 'trash', 'untrash', 'admin', 'import', 'api', 'cli', 'other' ),
 	);
 }
 

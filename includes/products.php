@@ -3897,18 +3897,20 @@ function dox_pos_size_change( $p, $model, $tax, $from, $to_id, $to_name = '' ) {
 /**
  * Los pedidos (ids) en los que alguna de estas variaciones es una línea, con alguno de esos estados.
  *
- * @param int[]    $ids      Variaciones.
+ * @param int[]    $ids      Variaciones (o productos, con $key = '_product_id').
  * @param string[] $statuses Estados, sin "wc-".
+ * @param string   $key      Qué lleva la línea del pedido: '_variation_id' (por defecto) o '_product_id' (un producto simple o el padre de las variaciones).
  * @return int[]
  */
-function dox_pos_variations_orders( $ids, $statuses ) {
+function dox_pos_variations_orders( $ids, $statuses, $key = '_variation_id' ) {
 	global $wpdb;
+	$key = '_product_id' === $key ? '_product_id' : '_variation_id';
 	$ids = array_values( array_filter( array_map( 'intval', (array) $ids ) ) );
 	if ( ! $ids || ! $statuses ) {
 		return array();
 	}
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- El sniff no cuenta los argumentos desempaquetados.
-	$order_ids = array_map( 'intval', (array) $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT i.order_id FROM {$wpdb->prefix}woocommerce_order_items i JOIN {$wpdb->prefix}woocommerce_order_itemmeta m ON m.order_item_id = i.order_item_id AND m.meta_key = '_variation_id' WHERE i.order_item_type = 'line_item' AND m.meta_value IN (" . implode( ',', array_fill( 0, count( $ids ), '%d' ) ) . ')', ...$ids ) ) );
+	$order_ids = array_map( 'intval', (array) $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT i.order_id FROM {$wpdb->prefix}woocommerce_order_items i JOIN {$wpdb->prefix}woocommerce_order_itemmeta m ON m.order_item_id = i.order_item_id AND m.meta_key = %s WHERE i.order_item_type = 'line_item' AND m.meta_value IN (" . implode( ',', array_fill( 0, count( $ids ), '%d' ) ) . ')', $key, ...$ids ) ) );
 	if ( ! $order_ids ) {
 		return array();
 	}
@@ -3920,12 +3922,13 @@ function dox_pos_variations_orders( $ids, $statuses ) {
  * Los pedidos abiertos (apartados, pendientes de pago, en espera) que llevan alguna de estas variaciones, o lo
  * que la tienda tiene retenido de ellas en un pago en curso. Borrar una variación así rompería el pedido.
  *
- * @param int[] $ids Variaciones.
+ * @param int[]  $ids Variaciones (o productos, con $key = '_product_id').
+ * @param string $key Qué lleva la línea del pedido, como en dox_pos_variations_orders().
  * @return string[] Los números de los pedidos (con # ); '#' solo si la reserva no es de un pedido que se conozca.
  */
-function dox_pos_variations_reserved( $ids ) {
+function dox_pos_variations_reserved( $ids, $key = '_variation_id' ) {
 	$found = array();
-	foreach ( dox_pos_variations_orders( $ids, array( 'pending', 'on-hold' ) ) as $oid ) { // Apartados y pagos sin terminar.
+	foreach ( dox_pos_variations_orders( $ids, array( 'pending', 'on-hold' ), $key ) as $oid ) { // Apartados y pagos sin terminar.
 		$o       = wc_get_order( $oid );
 		$found[] = '#' . ( $o ? $o->get_order_number() : $oid );
 	}

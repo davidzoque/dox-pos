@@ -440,6 +440,7 @@ function dox_pos_js_config() {
 		'paper'           => in_array( $country, array( 'US', 'CA', 'MX', 'CO', 'CL', 'VE', 'CR', 'GT', 'SV', 'HN', 'NI', 'PA', 'DO', 'PR', 'PH' ), true ) ? 'letter' : 'a4', // Las hojas de etiquetas: carta en América (salvo Argentina, Perú...), A4 en el resto.
 		'hold_hours'      => dox_pos_hold_default_hours(),                 // El plazo con que empieza un apartado, en horas (0: sin vencer).
 		'products'        => current_user_can( dox_pos_products_cap() ), // ¿Ve la pestaña "Productos"?
+		'can_trash'       => dox_pos_trash_allowed(),                      // ¿Manda productos a la papelera y los restaura desde la caja? (quien puede borrar productos, con la papelera encendida)
 		'history_full'    => dox_pos_history_full(),                      // ¿Ve todo el historial, o solo sus ventas de hoy?
 		'open_tab'        => dox_pos_history_full() && dox_pos_open_panel() ? 'panel' : '', // Sin # al entrar: quien administra cae en el Panel, si el ajuste lo dice.
 		'losses'          => dox_pos_can_see_losses(),                    // ¿Anota y ve las pérdidas de los pedidos? (administradores y gerentes)
