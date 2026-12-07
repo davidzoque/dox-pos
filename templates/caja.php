@@ -246,7 +246,7 @@ dox_pos_enqueue_caja( $cfg );
 							<?php if ( ! empty( $cfg['can_trash'] ) ) : ?>
 							<button type="button" class="undo trashlink" id="p-trashlink" hidden></button>
 							<?php endif; ?>
-							<p class="hint"><?php esc_html_e( 'Here you can change the name, the category, the price, the photos, the description, the units and whether it is published, add new sizes or colors, and change or remove a size. To remove a color, or to change the SKU, you have to go into WooCommerce.', 'dox-pos' ); ?></p>
+							<p class="hint"><?php esc_html_e( 'Here you can change the name, the category, the price, the photos, the description, the units and whether it is published, and add, change or remove sizes and colors. To change the SKU, you have to go into WooCommerce.', 'dox-pos' ); ?></p>
 						</div>
 						<?php if ( ! empty( $cfg['can_trash'] ) ) : ?>
 						<div class="grp" id="p-trashview" hidden>

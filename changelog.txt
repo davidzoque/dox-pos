@@ -2,6 +2,10 @@
 
 Every version, newest first. The readme on WordPress.org shows only the recent ones.
 
+= 0.65.0 =
+* New: in "Edit this product" in the register, a color the product already has can now be tapped to change it or remove it, just like sizes. Change it for another color (from the list or typed, with its shade): every size of that color keeps its SKU, price, stock, photos, shared stock pool and sales history. Remove it: before deleting, it says how many units leave the stock and whether that color has past sales, asks to confirm, and logs the units in the stock ledger. It cannot remove the last color of a product, nor a color that is in an open layaway or order, and if the units change while the notice is open nothing is deleted.
+* Technical: new POST /products/{id}/color {action: change|preview|remove, from, to or to_name, to_hex, confirm} with the same permission as editing a product (dox_pos_color_edit(), dox_pos_color_change(), dox_pos_color_remove()). Changing a color also updates _dox_pos_pool keys to the new color slug; removing sets stock to 0 through the stock ledger (note "Color removed") before deleting variations and restores units if anything fails. New actions dox_pos_color_changed( $product_id, $from_term_id, $to_term_id ) and dox_pos_color_removed( $product_id, $term_id ).
+
 = 0.64.1 =
 * Fix: the hint at the top of "Edit this product" showed in English in Spanish. Its text changed in 0.63.0 (sizes can now be changed or removed there) and the translation had not been updated.
 

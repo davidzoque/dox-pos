@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.64.1
+Stable tag: 0.65.0
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -111,6 +111,10 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 == Changelog ==
 
+= 0.65.0 =
+* New: in "Edit this product" in the register, a color the product already has can now be tapped to change it or remove it, just like sizes. Change it for another color (from the list or typed, with its shade): every size of that color keeps its SKU, price, stock, photos, shared stock pool and sales history. Remove it: before deleting, it says how many units leave the stock and whether that color has past sales, asks to confirm, and logs the units in the stock ledger. It cannot remove the last color of a product, nor a color that is in an open layaway or order, and if the units change while the notice is open nothing is deleted.
+* Technical: new POST /products/{id}/color {action: change|preview|remove, from, to or to_name, to_hex, confirm} with the same permission as editing a product (dox_pos_color_edit(), dox_pos_color_change(), dox_pos_color_remove()). Changing a color also updates _dox_pos_pool keys to the new color slug; removing sets stock to 0 through the stock ledger (note "Color removed") before deleting variations and restores units if anything fails. New actions dox_pos_color_changed( $product_id, $from_term_id, $to_term_id ) and dox_pos_color_removed( $product_id, $term_id ).
+
 = 0.64.1 =
 * Fix: the hint at the top of "Edit this product" showed in English in Spanish. Its text changed in 0.63.0 (sizes can now be changed or removed there) and the translation had not been updated.
 
@@ -125,7 +129,3 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 = 0.62.2 =
 * Fix: on a PC where Chrome says there is no connection while the network works (navigator.onLine is false), the register showed "No signal" and kept sales, layaways and stock entries on the PC without ever sending them. Now the register always tries to send; it only keeps a record on the PC when the request really fails because of the network. The "No signal" notice follows a real check of the connection (a small request every 30 seconds while something is waiting, and when the browser says the connection is back). A queued record is kept (not discarded) when the server answers with a 5xx, 429 or a non-JSON page, and requests without their own abort signal time out after 40 seconds and count as a network failure. Records already kept on a PC by older versions are sent on their own when the register opens. The sale reference already stops a retry from creating the same sale twice.
 * Technical: new GET /ping (same permission as the rest of the register). In assets/js/caja.js, the state `conectado` follows real requests (api() and ping()); `navigator.onLine` is no longer read. vaciarCola() pings first and sends in the same order and format of dox_pos_cola; api() starts it after any answer from the server when the queue has items. A sale paid with store credit is not queued when the network fails: it stays on screen with the same ref. In assets/js/mostrador.js, the navigator.onLine check before paying with store credit was removed.
-
-= 0.62.1 =
-* New: in Orders, an order that is already shipped now has a Cancel button, only for administrators and shop managers. Before, a shipped order could only be marked as delivered. The confirmation says it was already shipped; the stock goes back, and what the customer paid is not refunded from here. The register role does not see the button, and the server still refuses it for them.
-* Technical: in assets/js/caja.js, botonesPedido() adds the Cancel button to the "enviado" status when cfg.credit.manage (manage_woocommerce) is true; it reuses the cancel action of POST /orders/{id}, whose permission rule is unchanged. Two new strings, translated in the three .po files.

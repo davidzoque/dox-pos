@@ -3169,7 +3169,7 @@ function dox_pos_common_price( $variations ) {
 /**
  * Guarda los cambios de un producto: nombre, categorías, precio, descripción, publicado u
  * oculto, fotos (y cuál va con cada color), unidades, y tallas o colores nuevos. Las tallas que ya
- * tenía se cambian o se quitan aparte (dox_pos_size_edit); los colores que ya tenía no se quitan desde aquí.
+ * tenía se cambian o se quitan aparte (dox_pos_size_edit y dox_pos_color_edit).
  *
  * @param int   $id   Producto.
  * @param array $data Igual que al crear: name, price ('' = no tocar), cost ('' = no tocar, 0 = quitarlo),
@@ -4110,6 +4110,376 @@ function dox_pos_size_remove( $p, $model, $tax, $from, $do, $confirm ) {
 	dox_pos_size_set_options( $p, $tax, $opts, $from, null );
 	dox_pos_size_edit_done( $p );
 	do_action( 'dox_pos_size_removed', $p->get_id(), (int) $from->term_id );
+	$out            = dox_pos_product_response( wc_get_product( $p->get_id() ), null, count( $model['variations'] ) - count( $rows ) );
+	$out['removed'] = count( $rows );
+	$out['units']   = $units;
+	return $out;
+}
+
+/**
+ * Cambia o quita un valor de las columnas (un color) de un producto que ya existe, desde la caja.
+ *
+ * Cambiar (action "change"): cada variación de ese color pasa al color nuevo y conserva su id, código, precio,
+ * unidades, historial, fotos y talla real. Si lleva bolsa compartida (_dox_pos_pool), la clave de la bolsa pasa
+ * también al slug del color nuevo. Si el producto ya tiene el color nuevo en la misma talla, se avisa y no cambia nada.
+ *
+ * Quitar (action "remove"): se borran las variaciones de ese color como lo hace WooCommerce, poniendo antes sus
+ * unidades a 0 para dejar registro en el kardex. Pide "confirm" (la huella de "preview") y no permite quitar el
+ * único color del producto ni uno que esté en un apartado o pedido abierto.
+ *
+ * @param int   $id   Producto.
+ * @param array $data action (change, remove, preview), from (id del color), to (id del nuevo), to_name, to_hex y confirm.
+ * @return array|WP_Error
+ */
+function dox_pos_color_edit( $id, $data ) {
+	$p = wc_get_product( (int) $id );
+	if ( ! $p || ! $p->is_type( 'variable' ) ) {
+		return new WP_Error( 'dox_pos_no_editable', __( 'That product has no colors to change.', 'dox-pos' ) );
+	}
+	$model = dox_pos_product_model( $p );
+	if ( is_wp_error( $model ) ) {
+		return $model;
+	}
+	$tax = (string) $model['color_attr'];
+	if ( '' === $tax || ! $model['colors'] || ! taxonomy_exists( $tax ) ) {
+		return new WP_Error( 'dox_pos_no_editable', __( 'That product has no colors to change.', 'dox-pos' ) );
+	}
+	$action    = is_scalar( $data['action'] ?? '' ) ? sanitize_key( (string) ( $data['action'] ?? '' ) ) : '';
+	$from_id   = is_scalar( $data['from'] ?? 0 ) ? (int) ( $data['from'] ?? 0 ) : 0;
+	$color_ids = array_map( fn( $c ) => (int) $c['id'], $model['colors'] );
+	// El color tiene que ser uno de los que usa este producto: no se fía de lo que mande el teléfono.
+	if ( ! in_array( $from_id, $color_ids, true ) ) {
+		return new WP_Error( 'dox_pos_color', __( 'That color is not in the product. Reload it and try again.', 'dox-pos' ) );
+	}
+	$from = get_term( $from_id, $tax );
+	if ( ! $from instanceof WP_Term ) {
+		return new WP_Error( 'dox_pos_color', __( 'That color is not in the store.', 'dox-pos' ) );
+	}
+	if ( 'change' === $action ) {
+		$to_name = is_scalar( $data['to_name'] ?? '' ) ? mb_substr( trim( sanitize_text_field( (string) ( $data['to_name'] ?? '' ) ) ), 0, 100 ) : '';
+		$to_hex  = is_scalar( $data['to_hex'] ?? '' ) ? (string) ( $data['to_hex'] ?? '' ) : '';
+		return dox_pos_color_change( $p, $model, $tax, $from, is_scalar( $data['to'] ?? 0 ) ? (int) ( $data['to'] ?? 0 ) : 0, $to_name, $to_hex );
+	}
+	if ( 'preview' === $action || 'remove' === $action ) {
+		return dox_pos_color_remove( $p, $model, $tax, $from, 'remove' === $action, is_scalar( $data['confirm'] ?? '' ) ? sanitize_key( (string) ( $data['confirm'] ?? '' ) ) : '' );
+	}
+	return new WP_Error( 'dox_pos_color', __( 'That action is not valid.', 'dox-pos' ) );
+}
+
+/**
+ * Cambia un valor de las columnas (un color) por otro en todas las variaciones del producto.
+ *
+ * Es todo o nada: primero el color nuevo entra en la lista del producto, después se mueven las variaciones y sus
+ * bolsas compartidas, y el viejo sale al final. Si algo falla a medias, las ya movidas vuelven al estado anterior.
+ *
+ * @param WC_Product $p       Producto variable.
+ * @param array      $model   Su modelo.
+ * @param string     $tax     Atributo de las columnas.
+ * @param WP_Term    $from    El color actual.
+ * @param int        $to_id   El color al que pasa (0 si se escribe uno nuevo).
+ * @param string     $to_name Nombre del color nuevo si no existe todavía.
+ * @param string     $to_hex  Tono hexadecimal opcional para un color nuevo.
+ * @return array|WP_Error
+ */
+function dox_pos_color_change( $p, $model, $tax, $from, $to_id, $to_name = '', $to_hex = '' ) {
+	$to = null;
+	if ( $to_id ) {
+		$to = get_term( $to_id, $tax ); // Del mismo atributo: un término de otro no vale.
+	} elseif ( '' !== $to_name ) {
+		$found = term_exists( $to_name, $tax ); // Si ya existe, es ese; no se crea otro.
+		$to    = $found ? get_term( (int) ( is_array( $found ) ? $found['term_id'] : $found ), $tax ) : null;
+	}
+	if ( ( $to_id || $to ) && ! $to instanceof WP_Term ) {
+		return new WP_Error( 'dox_pos_color', __( 'Choose the color it changes to.', 'dox-pos' ) );
+	}
+	if ( ! $to && '' === $to_name ) {
+		return new WP_Error( 'dox_pos_color', __( 'Choose the color it changes to.', 'dox-pos' ) );
+	}
+	if ( $to && (int) $to->term_id === (int) $from->term_id ) {
+		return new WP_Error( 'dox_pos_color', __( 'Choose a different color.', 'dox-pos' ) );
+	}
+	$from_key = (string) $from->term_id;
+	$to_key   = $to ? (string) $to->term_id : '';
+	$moving   = array();
+	$taken    = array(); // Las tallas que ya tienen una variación con el color nuevo.
+	foreach ( $model['variations'] as $vr ) {
+		if ( (string) $vr['color'] === $from_key ) {
+			$moving[] = $vr;
+		} elseif ( '' !== $to_key && (string) $vr['color'] === $to_key ) {
+			$taken[ (int) $vr['size'] ] = true;
+		}
+	}
+	if ( ! $moving ) {
+		return new WP_Error( 'dox_pos_color', __( 'That color has no variations to change.', 'dox-pos' ) );
+	}
+	$shown    = $to ? html_entity_decode( $to->name, ENT_QUOTES, 'UTF-8' ) : $to_name;
+	$size_tax = (string) $model['size_attr'];
+	foreach ( $moving as $vr ) {
+		if ( ! isset( $taken[ (int) $vr['size'] ] ) ) {
+			continue;
+		}
+		$size_name = '';
+		if ( $size_tax && (int) $vr['size'] > 0 ) {
+			$st        = get_term( (int) $vr['size'], $size_tax );
+			$size_name = $st instanceof WP_Term ? html_entity_decode( $st->name, ENT_QUOTES, 'UTF-8' ) : '';
+		}
+		if ( '' !== $size_name ) {
+			/* translators: 1: size, 2: color */
+			return new WP_Error( 'dox_pos_color_repetido', sprintf( __( 'The product already has %1$s in %2$s. Two variations cannot be the same: choose another color, or remove one of them first.', 'dox-pos' ), $size_name, $shown ) );
+		}
+		/* translators: %s: color */
+		return new WP_Error( 'dox_pos_color_repetido', sprintf( __( 'The product already has %s. Two variations cannot be the same: choose another color, or remove one of them first.', 'dox-pos' ), $shown ) );
+	}
+	// Se comprueba todo antes de escribir nada: o pasan todas, o ninguna.
+	$vars = array();
+	foreach ( $moving as $vr ) {
+		$v = wc_get_product( $vr['id'] );
+		if ( ! $v || ! $v->is_type( 'variation' ) || (int) $v->get_parent_id() !== (int) $p->get_id() ) {
+			return new WP_Error( 'dox_pos_color', __( 'A variation of the product changed while you were editing. Reload it and try again.', 'dox-pos' ) );
+		}
+		$vars[] = $v;
+	}
+	// Un color escrito que no existe se crea ahora, ya con todo validado: un choque no deja colores sueltos en la tienda.
+	$created = false;
+	if ( ! $to ) {
+		if ( ! current_user_can( 'manage_product_terms' ) ) {
+			return new WP_Error( 'dox_pos_sin_permiso', __( 'Only administrators and shop managers can create products.', 'dox-pos' ) );
+		}
+		$existed = (bool) term_exists( $to_name, $tax );
+		$new     = dox_pos_create_size( array( 'name' => $to_name, 'attr' => $tax, 'hex' => $to_hex ) );
+		if ( is_wp_error( $new ) ) {
+			return $new;
+		}
+		$to = get_term( (int) $new['size']['id'], $tax );
+		if ( ! $to instanceof WP_Term || (int) $to->term_id === (int) $from->term_id ) {
+			return new WP_Error( 'dox_pos_color', __( 'Choose a different color.', 'dox-pos' ) );
+		}
+		$created = ! $existed;
+	}
+	$attr  = $p->get_attributes()[ $tax ] ?? null;
+	$cur   = array_map( 'intval', $attr instanceof WC_Product_Attribute ? $attr->get_options() : array_map( fn( $c ) => (int) $c['id'], $model['colors'] ) );
+	$both  = array_values( array_unique( array_merge( $cur, array( (int) $to->term_id ) ) ) );
+	// Si las variaciones que se mueven llevan bolsas compartidas, cada bolsa pasa al slug del color nuevo sin pisar ninguna que ya exista en el producto.
+	$used_pools = array();
+	$pool_map   = array();
+	foreach ( $model['variations'] as $vr ) {
+		if ( (string) $vr['color'] !== $from_key && '' !== $vr['pool'] ) {
+			$used_pools[ $vr['pool'] ] = true;
+		}
+	}
+	foreach ( $moving as $vr ) {
+		if ( '' === $vr['pool'] || isset( $pool_map[ $vr['pool'] ] ) ) {
+			continue;
+		}
+		$g    = dox_pos_pool_group( $vr['pool'] );
+		$cand = dox_pos_pool_key_for( $to->slug, $g );
+		while ( isset( $used_pools[ $cand ] ) ) {
+			++$g;
+			$cand = dox_pos_pool_key_for( $to->slug, $g );
+		}
+		$pool_map[ $vr['pool'] ] = $cand;
+		$used_pools[ $cand ]     = true;
+	}
+	$moved = array();
+	try {
+		dox_pos_size_put_options( $p, $tax, $both ); // El nuevo entra primero: mientras se mueven, el producto sigue siendo editable.
+		foreach ( $vars as $v ) {
+			$old        = $v->get_attributes();
+			$old_pool   = dox_pos_pool_key( $v );
+			$va         = $old;
+			$va[ $tax ] = $to->slug;
+			$moved[]    = array( $v, $old, $old_pool );
+			$v->set_attributes( $va );
+			// Si la variación comparte bolsa de este color, su clave de bolsa también pasa al slug libre del color nuevo.
+			if ( '' !== $old_pool ) {
+				$v->update_meta_data( DOX_POS_POOL_META, $pool_map[ $old_pool ] ?? dox_pos_pool_key_for( $to->slug, dox_pos_pool_group( $old_pool ) ) );
+			}
+			$v->save();
+		}
+	} catch ( Exception $e ) {
+		$clean = true;
+		foreach ( array_reverse( $moved ) as $m ) {
+			try {
+				$m[0]->set_attributes( $m[1] );
+				if ( '' !== $m[2] ) {
+					$m[0]->update_meta_data( DOX_POS_POOL_META, $m[2] );
+				}
+				$m[0]->save();
+			} catch ( Exception $e2 ) {
+				$clean = false;
+			}
+		}
+		if ( $clean ) {
+			try {
+				dox_pos_size_put_options( $p, $tax, $cur );
+				if ( $created ) {
+					wp_delete_term( (int) $to->term_id, $tax );
+				}
+			} catch ( Exception $e3 ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch
+				// La lista queda con los dos valores: el producto sigue editable.
+			}
+		}
+		dox_pos_size_edit_done( $p );
+		if ( $clean ) {
+			/* translators: %s: reason */
+			return new WP_Error( 'dox_pos_color_fallo', sprintf( __( 'The color could not be changed, and nothing was modified: %s', 'dox-pos' ), $e->getMessage() ) );
+		}
+		/* translators: %s: reason */
+		return new WP_Error( 'dox_pos_color_fallo', sprintf( __( 'The color could only be changed in part: %s. Open the product in WooCommerce and check its colors.', 'dox-pos' ), $e->getMessage() ) );
+	}
+	// Ninguna variación usa ya el viejo: sale de la lista y, si era el valor por defecto, lo releva el nuevo.
+	dox_pos_size_set_options( $p, $tax, array_values( array_diff( $both, array( (int) $from->term_id ) ) ), $from, $to );
+	dox_pos_size_edit_done( $p );
+	do_action( 'dox_pos_color_changed', $p->get_id(), (int) $from->term_id, (int) $to->term_id );
+	$out            = dox_pos_product_response( wc_get_product( $p->get_id() ), null, count( $model['variations'] ) );
+	$out['changed'] = count( $vars );
+	return $out;
+}
+
+/**
+ * Quita un valor de las columnas (un color) del producto con sus variaciones, o dice qué pasaría si se quitara.
+ *
+ * @param WC_Product $p       Producto variable.
+ * @param array      $model   Su modelo.
+ * @param string     $tax     Atributo de las columnas.
+ * @param WP_Term    $from    El color que se quita.
+ * @param bool       $do      True: quitarlo; false: solo contar.
+ * @param string     $confirm La huella que dio la vista previa (al quitar): si algo cambió desde entonces, no se quita.
+ * @return array|WP_Error
+ */
+function dox_pos_color_remove( $p, $model, $tax, $from, $do, $confirm ) {
+	$from_key = (string) $from->term_id;
+	$rows     = array();
+	$others   = array(); // Los demás colores que sí tienen variaciones: el producto no se queda sin ninguno.
+	foreach ( $model['variations'] as $vr ) {
+		if ( (string) $vr['color'] === $from_key ) {
+			$rows[] = $vr;
+		} else {
+			$others[ (string) $vr['color'] ] = true;
+		}
+	}
+	if ( ! $rows ) {
+		return new WP_Error( 'dox_pos_color', __( 'That color has no variations to remove.', 'dox-pos' ) );
+	}
+	if ( ! $others ) {
+		return new WP_Error( 'dox_pos_ultimo_color', __( 'It is the only color the product has. Change it to another one instead of removing it.', 'dox-pos' ) );
+	}
+	$ids   = array_map( fn( $r ) => (int) $r['id'], $rows );
+	$error = dox_pos_size_reserved_error( $ids );
+	if ( $error ) {
+		return $error;
+	}
+	// Las unidades que se irían: las propias de cada variación y cada bolsa compartida del color una sola vez.
+	dox_pos_pool_forget();
+	$units  = 0;
+	$zero   = array();
+	$pooled = array();
+	$parts  = array();
+	foreach ( $rows as $vr ) {
+		$pool_n  = '' !== $vr['pool'] ? (int) dox_pos_pool_stock( $p->get_id(), $vr['pool'] ) : '';
+		$parts[] = $vr['id'] . ':' . ( null === $vr['stock'] ? 'x' : $vr['stock'] ) . ':' . $vr['pool'] . ':' . $pool_n;
+		if ( '' !== $vr['pool'] ) {
+			$left = array_diff( dox_pos_pool_members( $p->get_id(), $vr['pool'] ), $ids );
+			if ( $left ) {
+				continue; // Si alguna variación de otro color compartiera esa bolsa, no se lleva sus unidades.
+			}
+			if ( isset( $pooled[ $vr['pool'] ] ) ) {
+				continue;
+			}
+			$pooled[ $vr['pool'] ] = true;
+			$n                     = $pool_n;
+		} elseif ( null === $vr['stock'] ) {
+			continue; // Sale del total del producto: ese total no es de este color.
+		} else {
+			$n = (int) $vr['stock'];
+		}
+		if ( $n > 0 ) {
+			$units += $n;
+			$zero[] = (int) $vr['id'];
+		}
+	}
+	// Las ventas que ya tuvo: las líneas de esos pedidos se quedan, pero sin producto al que volver (un reembolso ya no repone).
+	$past    = array_values( array_diff( array_map( fn( $s ) => str_replace( 'wc-', '', $s ), array_keys( wc_get_order_statuses() ) ), array( 'pending', 'on-hold', 'cancelled', 'failed', 'checkout-draft' ) ) );
+	$sales   = count( dox_pos_variations_orders( $ids, $past ) );
+	$parts[] = 'sales:' . $sales;
+	sort( $parts );
+	$preview = array(
+		'color'       => array( 'id' => (int) $from->term_id, 'name' => html_entity_decode( $from->name, ENT_QUOTES, 'UTF-8' ) ),
+		'variations'  => count( $rows ),
+		'units'       => $units,
+		'sales'       => $sales,
+		'fingerprint' => substr( sha1( implode( '|', $parts ) ), 0, 16 ),
+	);
+	if ( ! $do ) {
+		return $preview;
+	}
+	if ( '' === $confirm || ! hash_equals( $preview['fingerprint'], $confirm ) ) {
+		return new WP_Error( 'dox_pos_color_cambio', __( 'The units of that color changed while you were looking. Open it again and review.', 'dox-pos' ) );
+	}
+	$vars = array();
+	foreach ( $ids as $vid ) {
+		$v = wc_get_product( $vid );
+		if ( ! $v || ! $v->is_type( 'variation' ) || (int) $v->get_parent_id() !== (int) $p->get_id() ) {
+			return new WP_Error( 'dox_pos_color', __( 'A variation of the product changed while you were editing. Reload it and try again.', 'dox-pos' ) );
+		}
+		$vars[ $vid ] = $v;
+	}
+	// Primero las unidades a 0, con su fila en el kardex ("Editado en la caja"); después se borran.
+	$ctx     = dox_pos_stock_context( 'edit', 0, sprintf( /* translators: %s: color */ __( 'Color removed: %s', 'dox-pos' ), $preview['color']['name'] ) );
+	$before  = array();
+	$restore = function () use ( &$before, $preview ) {
+		$back = dox_pos_stock_context( 'edit', 0, sprintf( /* translators: %s: color */ __( 'Color removal cancelled: %s', 'dox-pos' ), $preview['color']['name'] ) );
+		foreach ( $before as $vid => $n ) {
+			$fresh = wc_get_product( $vid );
+			$gone  = $fresh ? $n - (int) $fresh->get_stock_quantity() : 0;
+			if ( $gone > 0 ) {
+				wc_update_product_stock( $fresh, $gone, 'increase' );
+				$fresh = wc_get_product( $vid );
+				if ( $fresh && (int) $fresh->get_stock_quantity() > 0 && 'instock' !== $fresh->get_stock_status() ) {
+					$fresh->set_stock_status( 'instock' );
+					$fresh->save();
+				}
+			}
+		}
+		dox_pos_stock_context_end( $back );
+		dox_pos_pool_forget();
+	};
+	try {
+		foreach ( $zero as $vid ) {
+			$v = $vars[ $vid ] ?? null;
+			if ( ! $v ) {
+				continue;
+			}
+			$before[ $vid ] = (int) $v->get_stock_quantity();
+			$v->set_stock_quantity( 0 );
+			$v->set_stock_status( 'outofstock' );
+			$v->save();
+		}
+	} catch ( Exception $e ) {
+		$restore();
+		dox_pos_stock_context_end( $ctx );
+		/* translators: %s: reason */
+		return new WP_Error( 'dox_pos_color_fallo', sprintf( __( 'The color could not be removed, and the stock was left as it was: %s', 'dox-pos' ), $e->getMessage() ) );
+	}
+	// Otra vez justo antes de borrar: entre la primera comprobación y aquí pudo entrar un pedido. Si es así, las unidades vuelven.
+	$error = dox_pos_size_reserved_error( $ids );
+	if ( $error ) {
+		$restore();
+		dox_pos_stock_context_end( $ctx );
+		return $error;
+	}
+	dox_pos_stock_context_end( $ctx );
+	foreach ( $vars as $v ) {
+		$v->delete( true );
+	}
+	dox_pos_pool_forget();
+	$p    = wc_get_product( $p->get_id() );
+	$attr = $p->get_attributes()[ $tax ] ?? null;
+	$cur  = $attr instanceof WC_Product_Attribute ? $attr->get_options() : array_map( fn( $c ) => (int) $c['id'], $model['colors'] );
+	$opts = array_values( array_diff( array_map( 'intval', $cur ), array( (int) $from->term_id ) ) );
+	dox_pos_size_set_options( $p, $tax, $opts, $from, null );
+	dox_pos_size_edit_done( $p );
+	do_action( 'dox_pos_color_removed', $p->get_id(), (int) $from->term_id );
 	$out            = dox_pos_product_response( wc_get_product( $p->get_id() ), null, count( $model['variations'] ) - count( $rows ) );
 	$out['removed'] = count( $rows );
 	$out['units']   = $units;

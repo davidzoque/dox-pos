@@ -3702,8 +3702,10 @@
 		const esColor = colEsColor();
 		const hint = $("#p-colores-hint");
 		if (hint) {
-			hint.hidden = pr.colores.length > 0 && !sinColumnas(); // "Sin colores..." solo cuando no hay ninguno.
+			const conEdit = !!(pr.edit && !sinColumnas() && pr.edit.colors.length);
+			hint.hidden = pr.colores.length > 0 && !sinColumnas() && !conEdit; // "Sin colores..." solo cuando no hay ninguno, o el aviso de editar los que ya tiene.
 			if (sinColumnas()) hint.textContent = pr.colores.length ? sprintf(__("The units it already has are now %s.", "dox-pos"), pr.colores[0].name) : __("It has none today. The first one you choose takes the units it already has.", "dox-pos");
+			else if (conEdit) hint.textContent = esColor ? __("Tap a color the product has to change it to another or to remove it.", "dox-pos") : __("Tap a value the product has to change it to another or to remove it.", "dox-pos");
 			else if (esColor) hint.textContent = !ejes().row ? __("No colors: it is one size.", "dox-pos") : filaEsTalla() ? __("No colors: the product only varies by size.", "dox-pos") : sprintf(__("No colors: the product only varies by %s.", "dox-pos"), titFila());
 			else hint.textContent = sprintf(__("None marked: it does not vary by %s.", "dox-pos"), titCol());
 		}
@@ -3714,11 +3716,15 @@
 		const TOP = 12;
 		const ver = pr.masColores || pr.edit || all.length <= TOP + 3 ? all : all.filter((c, i) => i < TOP || pr.colores.some((x) => x.key === String(c.id)));
 		ver.forEach((c) => {
-			const ch = chip(c.label || c.name, pr.colores.some((x) => x.key === String(c.id)), () => toggleColor({ key: String(c.id), id: c.id, name: c.name, hex: c.hex || "", img: !!c.img }));
+			const yaLo = !!(pr.edit && pr.edit.colors.some((x) => String(x.key) === String(c.id))); // Uno que el producto ya tiene: se cambia por otro o se quita (menuColor).
+			const ch = chip(c.label || c.name, pr.colores.some((x) => x.key === String(c.id)), () => {
+				if (yaLo) { menuColor(c); return; }
+				toggleColor({ key: String(c.id), id: c.id, name: c.name, hex: c.hex || "", img: !!c.img });
+			});
 			ch.title = c.name;
 			if (c.hex) ch.prepend(dot(c.hex));
-			// Los que ya tiene no se quitan desde aquí; el que toma sus unidades, solo mientras sea el único elegido.
-			if (pr.edit && (pr.edit.colors.some((x) => String(x.key) === String(c.id)) || (pr.adopt.color === String(c.id) && pr.colores.length > 1))) ch.disabled = true;
+			if (yaLo) { ch.classList.add("ya"); ch.title = c.name + " · " + __("Tap to change or remove", "dox-pos"); }
+			else if (pr.edit && pr.adopt.color === String(c.id) && pr.colores.length > 1) ch.disabled = true; // El que toma sus unidades al añadir la opción no se suelta mientras haya otros.
 			box.appendChild(ch);
 		});
 		pr.colores.filter((c) => !c.id).forEach((c) => {
@@ -4110,6 +4116,109 @@
 		} catch (e) {
 			if (e.red) toast(__("No signal. Try again when the connection is back.", "dox-pos"));
 			else if (e.message !== "sesion") { // El motivo es largo (un apartado abierto, la última talla): se lee mejor en una ventana que en un aviso que se va.
+				modal("<h3>" + esc(__("It could not be removed", "dox-pos")) + '</h3><p class="mp">' + esc(e.message) + '</p><div class="mbtn"><button type="button" class="go alt" id="m-no">' + esc(__("Close", "dox-pos")) + "</button></div>");
+				$("#m-no").onclick = () => cerrarModal(false);
+			}
+		}
+		pr.tallaOcupada = false;
+	}
+
+	// Un color que el producto ya tiene (toque en su chip): cambiarlo por otro o quitarlo. El servidor mueve o borra
+	// las variaciones al momento (products/{id}/color) y después se vuelve a cargar la ficha con lo que quedó.
+	async function menuColor(c) {
+		if (!pr.edit || pr.tallaOcupada) return;
+		const esColor = colEsColor();
+		if (sinRed()) { toast(esColor ? __("Changing a color needs a connection.", "dox-pos") : __("Changing a value needs a connection.", "dox-pos")); return; }
+		if (fichaConCambios()) { toast(esColor ? __("Save the changes you made first. Then you can change or remove a color.", "dox-pos") : __("Save the changes you made first. Then you can change or remove a value.", "dox-pos")); return; }
+		pr.tallaOcupada = true;
+		let r = -1;
+		try {
+			r = await elegir(c.name, esColor ? __("What do you want to do with this color?", "dox-pos") : __("What do you want to do with this value?", "dox-pos"), [
+				[esColor ? __("Change to another color", "dox-pos") : __("Change to another value", "dox-pos"), ""],
+				[esColor ? __("Remove this color", "dox-pos") : __("Remove this value", "dox-pos"), "alt peligro"],
+				[__("Cancel", "dox-pos"), "alt"],
+			]);
+		} finally { pr.tallaOcupada = false; }
+		if (r === 0) modalCambiarColor(c);
+		else if (r === 1) quitarColor(c);
+	}
+	function modalCambiarColor(c) {
+		const esColor = colEsColor();
+		const id = pr.edit.id;
+		const libres = coloresDisponibles().filter((x) => !pr.edit.colors.some((y) => String(y.key) === String(x.id)));
+		let sel = 0;
+		const sw = esColor ? '<span class="swatchpick"><input type="color" id="m-chex" value="#111111" aria-label="' + esc(__("Color shade", "dox-pos")) + '"></span>' : "";
+		modal("<h3>" + esc(sprintf(__("Change %s to", "dox-pos"), c.name)) + '</h3><p class="mp">' + esc(esColor ? __("Every size of it moves to the color you choose. Units, price, SKU, photos and sales history stay as they are.", "dox-pos") : __("Every variation of it moves to the value you choose. Units, price, SKU and sales history stay as they are.", "dox-pos")) + "</p>" +
+			'<div class="chips" id="m-tchips"></div>' +
+			'<div class="nuevacat" id="m-tnueva">' + sw + '<input id="m-tnom" placeholder="' + esc(esColor ? __("Or write a new color", "dox-pos") : __("Or write a new value", "dox-pos")) + '" autocomplete="off" aria-label="' + esc(esColor ? __("Name of the new color", "dox-pos") : __("Name of the new value", "dox-pos")) + '"></div>' +
+			'<p class="ferr" id="m-terr" role="alert" hidden></p>' +
+			'<div class="mbtn"><button type="button" class="go" id="m-ok" disabled>' + esc(__("Change", "dox-pos")) + '</button><button type="button" class="go alt" id="m-no">' + esc(__("Cancel", "dox-pos")) + "</button></div>");
+		const box = $("#m-tchips"), nom = $("#m-tnom"), hex = $("#m-chex"), ok = $("#m-ok"), no = $("#m-no"), err = $("#m-terr");
+		const listo = () => { ok.disabled = !sel && !nom.value.trim(); };
+		const pintar = () => {
+			box.innerHTML = "";
+			libres.forEach((x) => {
+				const ch = chip(x.label || x.name, sel === x.id, () => { if (pr.tallaOcupada) return; sel = sel === x.id ? 0 : x.id; nom.value = ""; err.hidden = true; pintar(); listo(); });
+				ch.title = x.name;
+				if (x.hex) { const i = document.createElement("i"); i.className = "dot"; i.style.background = x.hex; ch.prepend(i); }
+				ch.disabled = !!pr.tallaOcupada;
+				box.appendChild(ch);
+			});
+		};
+		const bloquear = (si) => { pr.tallaOcupada = si; nom.disabled = si; if (hex) hex.disabled = si; no.disabled = si; pintar(); if (!si) listo(); };
+		pintar();
+		nom.addEventListener("input", () => { sel = 0; err.hidden = true; pintar(); listo(); });
+		nom.addEventListener("keydown", (e) => { if (e.key === "Enter" && !ok.disabled) { e.preventDefault(); ok.click(); } });
+		no.onclick = () => { if (!pr.tallaOcupada) cerrarModal(false); };
+		ok.onclick = async () => {
+			if (pr.tallaOcupada || ok.disabled) return;
+			const nombre = nom.value.trim();
+			const nuevo = !sel && nombre ? coloresDisponibles().find((x) => x.name.toLowerCase() === nombre.toLowerCase()) : null;
+			const a = sel ? libres.find((x) => x.id === sel) : nuevo;
+			const soltar = ocupar(ok, __("Changing…", "dox-pos"));
+			bloquear(true);
+			ok.disabled = true;
+			try {
+				const body = a ? { action: "change", from: c.id, to: a.id } : { action: "change", from: c.id, to_name: nombre, to_hex: hex ? hex.value : "" };
+				await post("products/" + id + "/color", body);
+				cerrarModal(false);
+				toast(sprintf(__("%1$s changed to %2$s.", "dox-pos"), c.name, a ? a.name : nombre));
+				bloquear(false);
+				soltar();
+				pr.tallaOcupada = true;
+				try { await recargarTrasTalla(id); } finally { pr.tallaOcupada = false; }
+				return;
+			} catch (e) {
+				if (e.red) err.textContent = __("No signal. Try again when the connection is back.", "dox-pos");
+				else if (e.message !== "sesion") err.textContent = e.message;
+				err.hidden = false;
+			}
+			bloquear(false);
+			soltar();
+		};
+		nom.focus();
+	}
+	async function quitarColor(c) {
+		if (pr.tallaOcupada) return;
+		const id = pr.edit.id;
+		const esColor = colEsColor();
+		pr.tallaOcupada = true;
+		try {
+			const d = await post("products/" + id + "/color", { action: "preview", from: c.id });
+			const ventas = d.sales > 0 ? " " + (esColor
+				? sprintf(_n("This color has %d past sale; it stays in the orders, but won't be linked to the product anymore.", "This color has %d past sales; they stay in the orders, but won't be linked to the product anymore.", d.sales, "dox-pos"), d.sales)
+				: sprintf(_n("This value has %d past sale; it stays in the orders, but won't be linked to the product anymore.", "This value has %d past sales; they stay in the orders, but won't be linked to the product anymore.", d.sales, "dox-pos"), d.sales)) : "";
+			const base = d.units > 0
+				? sprintf(_n("Removing %2$s takes %1$d unit out of the stock; the movement is logged. It cannot be undone from here.", "Removing %2$s takes %1$d units out of the stock; the movement is logged. It cannot be undone from here.", d.units, "dox-pos"), d.units, c.name)
+				: sprintf(__("Remove %s from this product? It has no units, so the stock does not change.", "dox-pos"), c.name);
+			const texto = base + ventas + (d.units > 0 ? " " + __("Do you want to continue?", "dox-pos") : "");
+			if (!(await preguntar(texto, d.units > 0 ? sprintf(_n("Yes, remove it and its %d unit", "Yes, remove it and its %d units", d.units, "dox-pos"), d.units) : __("Yes, remove it", "dox-pos"), __("No", "dox-pos")))) { pr.tallaOcupada = false; return; }
+			await post("products/" + id + "/color", { action: "remove", from: c.id, confirm: d.fingerprint });
+			toast(sprintf(__("%s removed.", "dox-pos"), c.name));
+			await recargarTrasTalla(id);
+		} catch (e) {
+			if (e.red) toast(__("No signal. Try again when the connection is back.", "dox-pos"));
+			else if (e.message !== "sesion") {
 				modal("<h3>" + esc(__("It could not be removed", "dox-pos")) + '</h3><p class="mp">' + esc(e.message) + '</p><div class="mbtn"><button type="button" class="go alt" id="m-no">' + esc(__("Close", "dox-pos")) + "</button></div>");
 				$("#m-no").onclick = () => cerrarModal(false);
 			}

@@ -152,6 +152,7 @@ function dox_pos_register_routes() {
 		)
 	);
 	register_rest_route( $ns, '/products/(?P<id>\d+)/size', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_size_edit', 'permission_callback' => $pperm ) ); // Cambiar o quitar una talla que el producto ya tiene.
+	register_rest_route( $ns, '/products/(?P<id>\d+)/color', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_color_edit', 'permission_callback' => $pperm ) ); // Cambiar o quitar un color que el producto ya tiene.
 	// La papelera: ver lo que se mandó (últimos días), mandar un producto (vista previa y confirmar) y traerlo de vuelta.
 	register_rest_route( $ns, '/products/trash', array( 'methods' => WP_REST_Server::READABLE, 'callback' => 'dox_pos_rest_trash_list', 'permission_callback' => 'dox_pos_rest_trash_permission' ) );
 	register_rest_route( $ns, '/products/(?P<id>\d+)/trash', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_trash', 'permission_callback' => 'dox_pos_rest_trash_permission' ) );
@@ -455,6 +456,16 @@ function dox_pos_rest_get_product( WP_REST_Request $request ) {
  */
 function dox_pos_rest_size_edit( WP_REST_Request $request ) {
 	return dox_pos_rest_out( dox_pos_size_edit( (int) $request['id'], (array) $request->get_json_params() ) );
+}
+
+/**
+ * Cambia o quita un color que el producto ya tiene (action: change, preview o remove).
+ *
+ * @param WP_REST_Request $request La petición.
+ * @return WP_REST_Response
+ */
+function dox_pos_rest_color_edit( WP_REST_Request $request ) {
+	return dox_pos_rest_out( dox_pos_color_edit( (int) $request['id'], (array) $request->get_json_params() ) );
 }
 
 /**
