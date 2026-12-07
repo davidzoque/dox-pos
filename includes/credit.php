@@ -263,7 +263,31 @@ function dox_pos_credit_lookup( $phone ) {
 		'phone'   => dox_pos_credit_phone_label( $key ),
 		'name'    => '' !== $key ? dox_pos_credit_name( $key ) : '',
 		'balance' => dox_pos_credit_balance( $key ),
+		'tax_id'  => '',
 	);
+	if ( '' !== $key && function_exists( 'dox_pos_tax_id_settings' ) && dox_pos_tax_id_settings()['enabled'] ) {
+		// Si la clienta ya compró antes con este teléfono, precargar su documento para no volverlo a pedir (máx. 2 consultas).
+		$raw = trim( (string) $phone );
+		$try = array_values( array_unique( array_filter( array( $raw, $key ) ) ) );
+		foreach ( $try as $ph ) {
+			$prev = wc_get_orders(
+				array(
+					'billing_phone' => $ph,
+					'limit'         => 5,
+					'orderby'       => 'date',
+					'order'         => 'DESC',
+					'type'          => 'shop_order',
+				)
+			);
+			foreach ( $prev as $po ) {
+				$tid = dox_pos_order_tax_id( $po );
+				if ( '' !== $tid ) {
+					$out['tax_id'] = $tid;
+					break 2;
+				}
+			}
+		}
+	}
 	// Un añadido puede sumar 'others': el saldo en otras monedas, [ { currency, balance, label } ], solo para informar.
 	return (array) apply_filters( 'dox_pos_credit_lookup', $out, $key );
 }

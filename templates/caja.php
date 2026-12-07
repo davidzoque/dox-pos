@@ -99,6 +99,9 @@ dox_pos_enqueue_caja( $cfg );
 							<?php else : ?>
 							<div class="field mt"><label for="f-dir"><?php esc_html_e( 'Address', 'dox-pos' ); ?></label><input id="f-dir" autocomplete="off"></div>
 							<?php endif; ?>
+							<?php if ( ! empty( $cfg['tax_id']['enabled'] ) ) : ?>
+							<div class="field mt"><label for="f-doc"><?php echo esc_html( $cfg['tax_id']['label'] ); ?></label><input id="f-doc" maxlength="64" autocomplete="off" spellcheck="false"></div>
+							<?php endif; ?>
 						</div>
 						<div class="grp">
 							<h4><?php esc_html_e( 'Payment', 'dox-pos' ); ?></h4>
@@ -290,6 +293,11 @@ dox_pos_enqueue_caja( $cfg );
 							</div>
 							<p class="hint"><?php esc_html_e( 'What you paid for each unit, including the supplier\'s shipping if there was any. Only people who administer the store can see it, and the profit is kept with every sale. A product with sizes carries one cost for all of them; if one costs something different, set it in WooCommerce.', 'dox-pos' ); ?></p>
 							<?php endif; ?>
+						</div>
+						<div class="grp" id="g-convertir" hidden>
+							<h4><?php esc_html_e( 'Sizes or colors', 'dox-pos' ); ?></h4>
+							<button type="button" class="mini" id="p-convertir-btn"><?php esc_html_e( 'Make variable (add sizes or colors)', 'dox-pos' ); ?></button>
+							<p class="hint" id="p-convertir-hint"><?php esc_html_e( 'Keeps the photos, SKU, price and sales history.', 'dox-pos' ); ?></p>
 						</div>
 						<div class="grp" id="g-colores">
 							<h4><span id="p-col-tit"><?php esc_html_e( 'Colors', 'dox-pos' ); ?></span> <span class="cnt" id="p-ncol"></span></h4><?php // El título es el de la segunda opción: Colores, o Material. ?>

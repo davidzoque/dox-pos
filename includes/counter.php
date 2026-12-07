@@ -716,6 +716,7 @@ function dox_pos_counter_receipt( $order ) {
 		'credit'   => dox_pos_order_credit_used( $order ),   // Lo que se pagó con saldo a favor.
 		'balance'  => (string) $order->get_meta( '_dox_pos_credit_key' ) ? dox_pos_credit_balance( (string) $order->get_meta( '_dox_pos_credit_key' ), dox_pos_credit_currency( $order->get_id() ) ) : null, // El saldo que le queda, hoy.
 		'phone'    => (string) $order->get_billing_phone(),
+		'tax_id'   => dox_pos_order_tax_id( $order ),
 		'taxes'    => $taxes,
 		'included' => wc_prices_include_tax(),
 		'total'    => (float) $order->get_total(),

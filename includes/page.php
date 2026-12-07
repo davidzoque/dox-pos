@@ -455,6 +455,11 @@ function dox_pos_js_config() {
 		'messaging_name'  => dox_pos_messaging_name(),                      // Cómo se llama en los botones ("WhatsApp" o "Text message").
 		'state_label'     => dox_pos_state_label(),
 		'postcode'        => dox_pos_postcode_label(),                     // El rótulo del código postal, o vacío en los países que no lo usan (Colombia): la venta solo lo pregunta si lo hay.
+		'tax_id'          => array(
+			'enabled'  => dox_pos_tax_id_settings()['enabled'],
+			'required' => dox_pos_tax_id_settings()['required'],
+			'label'    => dox_pos_tax_id_settings()['label'],
+		),
 		'states'          => function_exists( 'WC' ) ? WC()->countries->get_states( $country ) : array(),
 		'cities'          => dox_pos_cities(),
 		'money'           => dox_pos_money_format(),

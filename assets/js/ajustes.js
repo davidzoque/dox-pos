@@ -737,4 +737,9 @@
 		if (box) box.remove();
 		fetch(cfg.rest + "notices/international", { method: "POST", headers: { "X-WP-Nonce": cfg.nonce }, credentials: "same-origin" }).catch(() => {});
 	});
+	// Documento de identidad / ID fiscal: mostrar sus opciones solo cuando el interruptor está encendido.
+	const taxOn = $("#dp-tax-id-on"), taxEd = $("#dp-tax-id-ed");
+	if (taxOn && taxEd) {
+		taxOn.addEventListener("change", () => { taxEd.style.display = taxOn.checked ? "" : "none"; });
+	}
 })();

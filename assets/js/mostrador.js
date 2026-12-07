@@ -149,17 +149,29 @@
 		return out;
 	}
 	// ---------- el saldo a favor: se mira al escribir el teléfono y se usa como parte del pago ----------
-	let saldoTimer = 0, saldoPedido = "";
+	let saldoTimer = 0, saldoPedido = "", docAuto = "";
 	const credito = (total) => redondear(Math.max(0, Math.min(m.usar || 0, total, m.saldo ? m.saldo.balance : 0)));
+	function soltarDocAuto() {
+		if (docAuto && $("#m-doc") && $("#m-doc").value.trim() === docAuto) $("#m-doc").value = "";
+		docAuto = "";
+	}
+	function faltaDocumento() {
+		if (cfg.tax_id && cfg.tax_id.enabled && cfg.tax_id.required && $("#m-doc") && !$("#m-doc").value.trim()) {
+			toast(sprintf(__("Write the customer’s %s.", "dox-pos"), cfg.tax_id.label || __("Tax ID", "dox-pos")));
+			$("#m-doc").focus();
+			return true;
+		}
+		return false;
+	}
 	function programarSaldo() {
 		clearTimeout(saldoTimer);
 		saldoTimer = setTimeout(buscarSaldo, 450);
 	}
 	async function buscarSaldo() {
 		const tel = $("#m-tel").value.trim();
-		if (tel.replace(/\D/g, "").length < 7) { m.saldo = null; m.usar = 0; pintarSum(); return; }
+		if (tel.replace(/\D/g, "").length < 7) { saldoPedido = ""; soltarDocAuto(); m.saldo = null; m.usar = 0; pintarSum(); return; }
 		if (tel === saldoPedido) return;
-		if (saldoPedido) m.usar = 0; // Al cambiar de teléfono, nunca se aplica sin confirmar el saldo de otra clienta.
+		if (saldoPedido) { m.usar = 0; soltarDocAuto(); } // Al cambiar de teléfono, nunca se arrastra saldo ni documento de otra clienta.
 		saldoPedido = tel;
 		try {
 			const d = await api("credit?phone=" + encodeURIComponent(tel));
@@ -167,6 +179,11 @@
 			m.saldo = d.balance > 0 ? d : null;
 			if (!m.saldo) m.usar = 0;
 			if (d.name && !$("#m-nom").value.trim()) $("#m-nom").value = d.name;
+			if ($("#m-doc")) {
+				const cur = $("#m-doc").value.trim();
+				if (d.tax_id && (!cur || cur === docAuto)) { $("#m-doc").value = d.tax_id; docAuto = d.tax_id; }
+				else if (!d.tax_id && cur && cur === docAuto) { $("#m-doc").value = ""; docAuto = ""; }
+			}
 			pintarSum();
 		} catch (e) { saldoPedido = ""; }
 	}
@@ -429,7 +446,7 @@
 		const lista = leer(MEM_ESPERA, []);
 		const vars = {};
 		m.lineas.forEach((l) => { vars[l.vid] = m.vars[l.vid]; });
-		lista.push({ id: uuid(), at: Date.now(), lineas: m.lineas, vars: vars, desc: m.desc, nom: $("#m-nom").value.trim(), tel: $("#m-tel").value.trim(), total: sub() - descMonto() });
+		lista.push({ id: uuid(), at: Date.now(), lineas: m.lineas, vars: vars, desc: m.desc, nom: $("#m-nom").value.trim(), tel: $("#m-tel").value.trim(), doc: $("#m-doc") ? $("#m-doc").value.trim() : "", total: sub() - descMonto() });
 		guardar(MEM_ESPERA, lista.slice(-20));
 		limpiar();
 		toast(__("Sale on hold. Tap “On hold” to pick it up again.", "dox-pos"));
@@ -445,6 +462,7 @@
 		m.desc = v.desc || { tipo: "$", valor: 0 };
 		$("#m-nom").value = v.nom || "";
 		$("#m-tel").value = v.tel || "";
+		if ($("#m-doc")) $("#m-doc").value = v.doc || "";
 		m.quote = null;
 		pintar();
 	}
@@ -670,6 +688,7 @@
 	}
 	async function totalParaCobrar() {
 		if (!m.lineas.length || m.ocupado) return null;
+		if (faltaDocumento()) return null; // Antes de abrir el cobro o pasar la tarjeta por el lector.
 		if (!(await permitido())) return null;
 		if (!(await asegurarCaja())) return null;
 		try {
@@ -775,6 +794,7 @@
 	// Pro añade a la venta, como el id del pago del lector.
 	async function registrar(pago, recibido, total, partes, extra) {
 		if (m.ocupado || !m.lineas.length) return false;
+		if (!(extra && extra.terminal) && faltaDocumento()) return false;
 		let ok = false;
 		m.ocupado = true;
 		pintarSum();
@@ -786,7 +806,7 @@
 			payment: pago,
 			discount: descMonto(),
 			note: "",
-			customer: { name: $("#m-nom").value.trim(), phone: $("#m-tel").value.trim() },
+			customer: { name: $("#m-nom").value.trim(), phone: $("#m-tel").value.trim(), tax_id: $("#m-doc") ? $("#m-doc").value.trim() : "" },
 		};
 		if (pago === "efectivo" && recibido != null) payload.tendered = recibido;
 		if (m.credito) payload.credit = m.credito;
@@ -923,6 +943,8 @@
 		m.quoteKey = "";
 		$("#m-nom").value = "";
 		$("#m-tel").value = "";
+		if ($("#m-doc")) $("#m-doc").value = "";
+		docAuto = "";
 		m.saldo = null;
 		m.usar = 0;
 		m.credito = 0;

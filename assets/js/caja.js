@@ -760,7 +760,11 @@
 		$("#ml-nom").focus();
 	}
 	// ---------- el saldo a favor de la clienta del teléfono escrito ----------
-	let saldoTimer = 0, saldoPedido = "";
+	let saldoTimer = 0, saldoPedido = "", docAuto = "";
+	function soltarDocAuto() {
+		if (docAuto && $("#f-doc") && $("#f-doc").value.trim() === docAuto) $("#f-doc").value = "";
+		docAuto = "";
+	}
 	function programarSaldo() {
 		clearTimeout(saldoTimer);
 		saldoTimer = setTimeout(buscarSaldo, 450);
@@ -768,9 +772,9 @@
 	async function buscarSaldo() {
 		const tel = $("#f-tel").value.trim();
 		const digitos = tel.replace(/\D/g, "");
-		if (digitos.length < 7) { st.saldo = null; st.otras = []; st.usar = 0; pintarSum(); return; }
+		if (digitos.length < 7) { saldoPedido = ""; soltarDocAuto(); st.saldo = null; st.otras = []; st.usar = 0; pintarSum(); return; }
 		if (tel === saldoPedido) return;
-		if (saldoPedido) st.usar = 0; // Otro teléfono, otra clienta: su saldo se usa solo si lo piden.
+		if (saldoPedido) { st.usar = 0; soltarDocAuto(); } // Otro teléfono, otra clienta: su saldo y documento precargado no se arrastran.
 		saldoPedido = tel;
 		try {
 			const d = await api("credit?phone=" + encodeURIComponent(tel));
@@ -779,6 +783,11 @@
 			st.otras = Array.isArray(d.others) ? d.others : []; // Saldo en otras monedas (un añadido): solo se informa.
 			if (!st.saldo) st.usar = 0;
 			if (d.name && !$("#f-nom").value.trim()) $("#f-nom").value = d.name;
+			if ($("#f-doc")) {
+				const cur = $("#f-doc").value.trim();
+				if (d.tax_id && (!cur || cur === docAuto)) { $("#f-doc").value = d.tax_id; docAuto = d.tax_id; }
+				else if (!d.tax_id && cur && cur === docAuto) { $("#f-doc").value = ""; docAuto = ""; }
+			}
 			pintarSum();
 		} catch (e) { saldoPedido = ""; }
 	}
@@ -1580,6 +1589,11 @@
 			toast(__("Paying with store credit needs a connection.", "dox-pos"));
 			return;
 		}
+		if (cfg.tax_id && cfg.tax_id.enabled && cfg.tax_id.required && !st.abono && !hold && $("#f-doc") && !$("#f-doc").value.trim()) {
+			toast(sprintf(__("Write the customer’s %s.", "dox-pos"), cfg.tax_id.label || __("Tax ID", "dox-pos")));
+			$("#f-doc").focus();
+			return;
+		}
 		st.ocupado = true;
 		pintarSum();
 		const soltar = ocupar(hold ? $("#apartar") : $("#reg"), hold ? __("Putting on layaway\u2026", "dox-pos") : __("Recording\u2026", "dox-pos"));
@@ -1597,7 +1611,7 @@
 			payment: st.pago,
 			discount: num($("#f-desc").value),
 			note: $("#f-nota").value.trim(),
-			customer: { name: $("#f-nom").value.trim(), phone: $("#f-tel").value.trim(), state: $("#f-dep").value, city: fijarCiudad(), address: $("#f-dir").value.trim(), postcode: codigoPostal() },
+			customer: { name: $("#f-nom").value.trim(), phone: $("#f-tel").value.trim(), tax_id: $("#f-doc") ? $("#f-doc").value.trim() : "", state: $("#f-dep").value, city: fijarCiudad(), address: $("#f-dir").value.trim(), postcode: codigoPostal() },
 			shipping: conEnvio ? { label: st.rate ? st.rate.label : __("Shipping", "dox-pos"), method_id: st.rate ? st.rate.method_id : "dox_pos", instance_id: st.rate ? st.rate.instance_id : 0, cost: num($("#f-env").value) } : null,
 			backdate: otroDia,                                                     // Venta de otro día: {date: AAAA-MM-DD, reason}, o null.
 		};
@@ -1665,7 +1679,8 @@
 		st.rate = null;
 		st.rates = [];
 		st.sinTarifa = false;
-		["#f-nom", "#f-tel", "#f-dir", "#f-nota", "#f-ciu", "#f-cp"].forEach((s) => { if ($(s)) $(s).value = ""; });
+		["#f-nom", "#f-tel", "#f-doc", "#f-dir", "#f-nota", "#f-ciu", "#f-cp"].forEach((s) => { if ($(s)) $(s).value = ""; });
+		docAuto = "";
 		ponerOtroDia(false);
 		$("#f-desc").value = "0";
 		$("#f-env").value = "0";
@@ -1875,6 +1890,7 @@
 		const dir = [d.address, d.address2, d.city].filter(Boolean).join(", ");
 		let der = '<section class="pd-bl"><div class="pd-quien">' + avatar(d.customer).replace('class="av', 'class="av pd-av') + '<div><b>' + esc(d.customer || __("No name", "dox-pos")) + "</b>" + (d.phone ? '<span class="sub">' + esc(d.phone) + "</span>" : "") + "</div>" + (d.whatsapp ? '<a class="pd-wa" href="' + esc(d.whatsapp) + '" target="_blank" rel="noopener">' + iconoChip("wa") + esc(MSG.name) + "</a>" : "") + "</div>";
 		let kv = "";
+		if (d.tax_id) kv += fila((cfg.tax_id && cfg.tax_id.label) || __("Tax ID", "dox-pos"), esc(d.tax_id));
 		if (d.email) kv += fila(__("Email", "dox-pos"), '<a href="mailto:' + esc(d.email) + '">' + esc(d.email) + "</a>");
 		if (dir) kv += fila(__("Address", "dox-pos"), esc(dir));
 		if (d.note && !abono) kv += fila(__("Note", "dox-pos"), esc(d.note));
@@ -2787,6 +2803,7 @@
 	function pintarProducto() {
 		pintarFotos();
 		pintarCategorias();
+		pintarConvertir();
 		pintarColores();
 		pintarTallas();
 		pintarCantidades();
@@ -3693,13 +3710,30 @@
 		return suyos.length ? lista.concat(suyos) : lista;
 	}
 	const sinColumnas = () => pr.edit && pr.edit.type === "variable" && !pr.edit.color_attr; // Un producto que hoy no tiene esta opción.
+	const convirtiendo = () => !!(pr.edit && pr.edit.type === "simple" && pr.convertir); // Un producto simple que se está pasando a variable.
+	function pintarConvertir() {
+		const box = $("#g-convertir"), btn = $("#p-convertir-btn"), hint = $("#p-convertir-hint");
+		if (!box || !btn) return;
+		const puede = !!(pr.edit && pr.edit.type === "simple" && (pr.edit.add_size_attr || pr.edit.add_color_attr));
+		box.hidden = !puede;
+		if (!puede) return;
+		btn.textContent = pr.convertir ? __("Keep as one-size product", "dox-pos") : __("Make variable (add sizes or colors)", "dox-pos");
+		btn.className = pr.convertir ? "mini sec" : "mini";
+		if (hint) {
+			const u = uds(pr.edit.units);
+			hint.textContent = pr.convertir
+				? (u > 0 ? sprintf(_n("This product has %d unit now: distribute it across the sizes or colors below (otherwise it starts at 0). Keeps photos, SKU, price and sales history.", "This product has %d units now: distribute them across the sizes or colors below (otherwise they start at 0). Keeps photos, SKU, price and sales history.", u, "dox-pos"), u)
+					: __("Choose the sizes or colors below and tap Save. Keeps the photos, SKU, price and sales history.", "dox-pos"))
+				: __("Keeps the photos, SKU, price and sales history.", "dox-pos");
+		}
+	}
 	function pintarColores() {
 		const box = $("#p-colores");
 		box.innerHTML = "";
 		$("#p-tonos").hidden = true;
 		const e = ejes();
 		$("#p-col-tit").textContent = titCol();
-		$("#g-colores").hidden = (!e.col && !(sinColumnas() && pr.form && pr.form.has_color)) || !!(pr.edit && pr.edit.type !== "variable");
+		$("#g-colores").hidden = (!e.col && !(sinColumnas() && pr.form && pr.form.has_color)) || !!(pr.edit && pr.edit.type !== "variable" && !convirtiendo());
 		if ($("#g-colores").hidden) return;
 		if (sinColumnas() && !pr.edit.add_color_attr) { // No tiene la opción y su categoría no da otra que añadirle.
 			box.innerHTML = '<span class="hint">' + esc(__("This product has no colors. If it needs them, they have to be created in WooCommerce.", "dox-pos")) + "</span>";
@@ -3924,7 +3958,7 @@
 		const talla = filaEsTalla();
 		const tit = titFila();
 		$("#p-fila-tit").textContent = tit;
-		$("#g-tallas").hidden = (!atributoTalla() && !(sinFilas() && pr.form && pr.form.has_size)) || !!(pr.edit && pr.edit.type !== "variable");
+		$("#g-tallas").hidden = (!atributoTalla() && !(sinFilas() && pr.form && pr.form.has_size)) || !!(pr.edit && pr.edit.type !== "variable" && !convirtiendo());
 		pintarVaria();
 		if ($("#g-tallas").hidden) { $("#p-nuevatalla").hidden = true; return; }
 		if (sinFilas() && !pr.edit.add_size_attr) { // No tiene la opción y su categoría no da otra que añadirle.
@@ -4393,7 +4427,7 @@
 		const box = $("#p-qty");
 		const keys = celdas();
 		Object.keys(pr.grupos).forEach((k) => { if (!keys.includes(k)) delete pr.grupos[k]; });
-		const variable = pr.edit ? pr.edit.type === "variable" : (pr.tallas.length > 0 || pr.colores.length > 0);
+		const variable = pr.edit ? (pr.edit.type === "variable" || (convirtiendo() && (pr.tallas.length > 0 || pr.colores.length > 0))) : (pr.tallas.length > 0 || pr.colores.length > 0);
 		const cols = columnas();
 		const rows = filas();
 		const multi = cols.length > 1; // Con varios colores, cada color lleva sus propias unidades compartidas (una bolsa por color).
@@ -4607,7 +4641,7 @@
 		let que = (nt || nc)
 			? sprintf(_n("%d variation", "%d variations", vars, "dox-pos"), vars) + (nt && nc ? " (" + detalle + ")" : "")
 			: __("One-size product", "dox-pos");
-		if (pr.edit && pr.edit.type !== "variable") que = __("One-size product", "dox-pos");
+		if (pr.edit && pr.edit.type !== "variable" && !(convirtiendo() && (pr.tallas.length > 0 || pr.colores.length > 0))) que = __("One-size product", "dox-pos");
 		const precio = numB($("#p-precio").value);
 		const txtPrecio = precio > 0 ? dineroB(precio) : (pr.edit && pr.edit.price === "" ? sprintf(__("from %1$s to %2$s", "dox-pos"), dineroB(pr.edit.price_min), dineroB(pr.edit.price_max)) : dineroB(0));
 		const costo = costoForm();
@@ -4690,6 +4724,21 @@
 			// Añadirle la opción que no tenía reescribe sus variaciones de hoy: se dice a cuál pasan sus unidades antes de guardar.
 			const toma = pr.adopt.color ? (pr.colores.find((c) => c.key === pr.adopt.color) || {}).name : pr.adopt.size ? (tallasDisponibles().find((t) => t.id === pr.adopt.size) || {}).name : "";
 			if (toma && !(await preguntar(sprintf(__("The units it already has go to %s. Adding this option can only be undone in WooCommerce. Save the changes?", "dox-pos"), toma), __("Yes, save it", "dox-pos"), __("No", "dox-pos")))) return;
+			const convierte = convirtiendo() && (pr.tallas.length > 0 || pr.colores.length > 0);
+			if (convierte) {
+				let totalNuevo = 0;
+				const gVivos = gruposVivos();
+				const tVivos = totalesVivos();
+				Object.values(tVivos).forEach((n) => { totalNuevo += uds(n); });
+				columnas().forEach((c) => { filas().forEach((r) => { if (!gVivos[qKey(c.key, r.id)]) totalNuevo += cantidad(c.key, r.id); }); });
+				const antes = uds(pr.edit.units);
+				const msgConv = antes > 0 && totalNuevo === 0
+					? sprintf(_n("This product had %d unit and the new sizes or colors are all at 0. Convert it to variable with 0 units?", "This product had %d units and the new sizes or colors are all at 0. Convert it to variable with 0 units?", antes, "dox-pos"), antes)
+					: antes > 0 && totalNuevo < antes
+						? sprintf(__("This product had %1$d units and you placed %2$d (%3$d will leave inventory). Convert it to variable?", "dox-pos"), antes, totalNuevo, antes - totalNuevo)
+						: sprintf(_n("This product will change from one-size to variable (%d unit total). It keeps its photos, SKU, price and sales history. Save the changes?", "This product will change from one-size to variable (%d units total). It keeps its photos, SKU, price and sales history. Save the changes?", totalNuevo, "dox-pos"), totalNuevo);
+				if (!(await preguntar(msgConv, __("Yes, convert and save", "dox-pos"), __("No", "dox-pos")))) return;
+			}
 			if (!pr.fotos.length && !(await preguntar(__("The product will have no photo. Save it like that?", "dox-pos"), __("Yes, save it", "dox-pos"), __("No", "dox-pos")))) return;
 		}
 		pr.creando = true;
@@ -4715,6 +4764,7 @@
 			colors: pr.colores.map((c) => ({ key: c.key, id: c.id, name: c.name, hex: c.hex })),
 			adopt_size: pr.edit && pr.adopt.size ? pr.adopt.size : undefined,   // Al editar: la opción que se le añade y el valor que
 			adopt_color: pr.edit && pr.adopt.color ? pr.adopt.color : undefined, // toman sus variaciones de hoy.
+			convert_to_variable: convirtiendo() && (pr.tallas.length > 0 || pr.colores.length > 0) ? true : undefined,
 			qty: qty,
 			shared_cells: compartidasVivas(), // Las tallas que comparten unidades (clave color|talla)...
 			shared_groups: gruposVivos(),     // ...en qué grupo está cada una (1, 2...)...
@@ -4776,6 +4826,7 @@
 		$("#p-nuevatalla").hidden = true;
 		$("#p-variabox").hidden = true;
 		pr.adopt = { size: 0, color: "" };
+		pr.convertir = false;
 		$("#p-cat-nom").value = "";
 		$("#p-nom-dup").hidden = true;
 		estadoSku("", "");
@@ -4981,12 +5032,34 @@
 	async function cargarProducto(id) {
 		await abrirProducto();
 		let d;
-		try { d = await api("products/" + id); } catch (e) { if (e.message !== "sesion") toast(e.message); return false; }
+		try {
+			d = await api("products/" + id);
+		} catch (e) {
+			if (e.code === "dox_pos_local_attr" && e.data && e.data.fixable) {
+				const ok = await preguntar(
+					e.message + " " + __("Do you want to convert it to the store’s global attribute now so you can edit it here? Photos, SKU and sales history are kept.", "dox-pos"),
+					__("Convert and open", "dox-pos"),
+					__("Cancel", "dox-pos")
+				);
+				if (!ok) return false;
+				try {
+					d = await post("products/" + id + "/normalize-attributes", {});
+					toast(__("Attribute converted. You can edit this product now.", "dox-pos"));
+				} catch (e2) {
+					if (e2.message !== "sesion") toast(e2.message);
+					return false;
+				}
+			} else {
+				if (e.message !== "sesion") toast(e.message);
+				return false;
+			}
+		}
 		if (pr.edit || pr.fotos.length) limpiarProducto();
 		pr.modo = "editar";
 		pr.edit = d;
 		pr.sinTonos = false;
 		pr.adopt = { size: 0, color: "" };
+		pr.convertir = false;
 		pr.grupos = Object.assign({}, d.shared_groups || {}); // Las tallas que hoy comparten unidades, con su grupo.
 		if (!Object.keys(pr.grupos).length) (d.shared_cells || []).forEach((k) => { pr.grupos[k] = 1; });
 		pr.totales = Object.assign({}, d.pool_stock || {}); // Las unidades compartidas por columna de color.
@@ -5554,6 +5627,26 @@
 			$("#p-sku").addEventListener("input", comprobarCodigo);
 			$("#p-vaciar").onclick = vaciarProducto;
 			$("#p-color-add").onclick = añadirColorNuevo;
+			if ($("#p-convertir-btn")) {
+				$("#p-convertir-btn").onclick = () => {
+					if (!pr.edit || pr.edit.type !== "simple") return;
+					if (!pr.convertir) {
+						pr.convertir = true;
+					} else {
+						pr.convertir = false;
+						pr.tallas = [];
+						pr.colores = [];
+						pr.grupos = {};
+						pr.totales = {};
+						pr.real = new Set();
+						pr.realQty = {};
+						pr.fotos.forEach((f) => { f.color = ""; });
+						pr.qty = {};
+						Object.keys(pr.edit.qty || {}).forEach((ck) => { Object.keys(pr.edit.qty[ck] || {}).forEach((sid) => { pr.qty[qKey(ck, sid)] = uds(pr.edit.qty[ck][sid]); }); });
+					}
+					pintarProducto();
+				};
+			}
 			$("#p-cat-add").onclick = añadirCategoriaNueva;
 			emit("productoListo", {}); // El formulario ya está cableado: los añadidos enganchan los suyos (el Pro: pestañas de idioma, precios por zona).
 			$("#p-talla-add").onclick = añadirTallaNueva;

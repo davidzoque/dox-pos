@@ -315,6 +315,7 @@ function dox_pos_layaway_add_deposit_locked( $order_id, $amount, $payment, $ref,
 			'city'     => $order->get_billing_city(),
 			'address'  => $order->get_billing_address_1(),
 			'postcode' => $order->get_billing_postcode(),
+			'tax_id'   => dox_pos_order_tax_id( $order ),
 		),
 		// Con el apartado dentro: la referencia la manda la caja y no debe poder coincidir con la de otro pedido.
 		'ref'      => '' !== $ref ? 'layaway-' . $order->get_id() . '-' . $ref . '-dep' : '',

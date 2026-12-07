@@ -418,6 +418,15 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	$name    = sanitize_text_field( $cust['name'] ?? '' );
 	$parts   = preg_split( '/\s+/', trim( $name ), 2 );
 	$state   = sanitize_text_field( $cust['state'] ?? '' );
+	$tax_id  = trim( sanitize_text_field( (string) ( $cust['tax_id'] ?? '' ) ) );
+	$tax_id  = function_exists( 'mb_substr' ) ? mb_substr( $tax_id, 0, 64 ) : substr( $tax_id, 0, 64 );
+	$tid_cfg = dox_pos_tax_id_settings();
+	// Si ya viene un pago cobrado en el lector de tarjetas (Stripe Terminal activo), no se rechaza el pedido por falta de documento.
+	$has_terminal = ! empty( $data['terminal'] ) && has_filter( 'dox_pos_counter_charge' );
+	if ( $tid_cfg['enabled'] && $tid_cfg['required'] && '' === $tax_id && ! $deposit && ! $hold && ! $has_terminal ) {
+		/* translators: %s: tax ID / national ID field label */
+		return new WP_Error( 'dox_pos_tax_id', sprintf( __( 'Write the customer’s %s.', 'dox-pos' ), $tid_cfg['label'] ) );
+	}
 	$address = array(
 		'first_name' => $parts[0] ?? '',
 		'last_name'  => $parts[1] ?? '',
@@ -526,6 +535,10 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	}
 	$order->set_address( $address, 'billing' );
 	$order->set_address( $address, 'shipping' );
+	if ( '' !== $tax_id ) {
+		// Se guarda en el mismo meta_key que usa el checkout de la tienda (o _billing_tax_id).
+		$order->update_meta_data( dox_pos_tax_id_meta_key(), $tax_id );
+	}
 	$order->set_payment_method( $pay['id'] );
 	$order->set_payment_method_title( $pay['title'] );
 	$order->set_customer_note( sanitize_textarea_field( $data['note'] ?? '' ) );
@@ -1237,6 +1250,27 @@ function dox_pos_search_order_ids( $q ) {
 	if ( is_email( $q ) ) {
 		$ids = array_merge( $ids, array_map( 'intval', wc_get_orders( array( 'billing_email' => $q, 'limit' => 400, 'return' => 'ids', 'type' => 'shop_order' ) ) ) );
 	}
+	// Buscar también por documento de identidad / ID fiscal si está encendido (exacto y sin puntos ni guiones).
+	$q_trim = trim( $q );
+	if ( strlen( $q_trim ) >= 4 && dox_pos_tax_id_settings()['enabled'] ) {
+		$tid_terms = array( $q_trim );
+		if ( strlen( $digits ) >= 6 && $digits !== $q_trim ) {
+			$tid_terms[] = $digits;
+		}
+		$tid_key = dox_pos_tax_id_meta_key();
+		foreach ( $tid_terms as $tt ) {
+			$tid_ids = wc_get_orders(
+				array(
+					'meta_key'   => $tid_key,
+					'meta_value' => $tt,
+					'limit'      => 100,
+					'return'     => 'ids',
+					'type'       => 'shop_order',
+				)
+			);
+			$ids = array_merge( $ids, array_map( 'intval', (array) $tid_ids ) );
+		}
+	}
 	$ids = array_values( array_unique( array_filter( $ids ) ) );
 	rsort( $ids );
 	return array_slice( $ids, 0, 400 ); // Tope: con más, que afine la búsqueda.
@@ -1346,6 +1380,7 @@ function dox_pos_format_order( $order ) {
 		'date'         => $order->get_date_created() ? $order->get_date_created()->date_i18n( 'd/m H:i' ) : '',
 		'customer'     => trim( $order->get_formatted_billing_full_name() ),
 		'phone'        => $phone,
+		'tax_id'       => dox_pos_order_tax_id( $order ),
 		'city'         => trim( $city . ( $state ? ', ' . dox_pos_state_name( $state ) : '' ), ', ' ),
 		'address'      => $ship ? $order->get_shipping_address_1() : $order->get_billing_address_1(),
 		'items'        => implode( ' + ', $items ),

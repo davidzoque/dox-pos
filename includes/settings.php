@@ -810,6 +810,251 @@ function dox_pos_postcode_label() {
 }
 
 /**
+ * El rótulo por defecto del documento de identidad o ID fiscal según el país de la tienda.
+ *
+ * @param string $country Código ISO-2 (vacío: el país de la tienda).
+ * @return string
+ */
+function dox_pos_default_tax_id_label( $country = '' ) {
+	$c   = '' !== $country ? strtoupper( (string) $country ) : dox_pos_country();
+	$map = array(
+		'CO' => __( 'Cédula / NIT', 'dox-pos' ),
+		'MX' => __( 'RFC', 'dox-pos' ),
+		'CL' => __( 'RUT', 'dox-pos' ),
+		'PE' => __( 'DNI / RUC', 'dox-pos' ),
+		'AR' => __( 'DNI / CUIT', 'dox-pos' ),
+		'BR' => __( 'CPF / CNPJ', 'dox-pos' ),
+		'EC' => __( 'Cédula / RUC', 'dox-pos' ),
+		'ES' => __( 'DNI / NIF', 'dox-pos' ),
+		'UY' => __( 'CI / RUT', 'dox-pos' ),
+		'PY' => __( 'CI / RUC', 'dox-pos' ),
+		'DO' => __( 'Cédula / RNC', 'dox-pos' ),
+		'PA' => __( 'Cédula / RUC', 'dox-pos' ),
+		'CR' => __( 'Cédula', 'dox-pos' ),
+		'GT' => __( 'NIT / DPI', 'dox-pos' ),
+		'VE' => __( 'Cédula / RIF', 'dox-pos' ),
+		'BO' => __( 'CI / NIT', 'dox-pos' ),
+	);
+	return $map[ $c ] ?? __( 'Tax ID', 'dox-pos' );
+}
+
+/**
+ * Claves meta internas de WooCommerce que nunca pueden elegirse ni detectarse como documento de identidad.
+ *
+ * @return string[]
+ */
+function dox_pos_tax_id_blocked_keys() {
+	return array(
+		'is_vat_exempt', '_is_vat_exempt', '_order_total', '_order_tax', '_order_shipping',
+		'_order_shipping_tax', '_order_currency', '_order_key', '_cart_hash', '_prices_include_tax',
+		'_billing_first_name', '_billing_last_name', '_billing_company', '_billing_address_1',
+		'_billing_address_2', '_billing_city', '_billing_state', '_billing_postcode', '_billing_country',
+		'_billing_email', '_billing_phone', '_shipping_first_name', '_shipping_last_name',
+		'_shipping_company', '_shipping_address_1', '_shipping_address_2', '_shipping_city',
+		'_shipping_state', '_shipping_postcode', '_shipping_country', '_shipping_phone',
+		'_payment_method', '_payment_method_title', '_transaction_id', '_customer_user',
+		'_customer_ip_address', '_customer_user_agent', '_created_via', '_recorded_sales',
+		'_recorded_coupon_usage_counts', '_download_permissions_granted', '_order_stock_reduced',
+		'_date_paid', '_date_completed',
+	);
+}
+
+/**
+ * Comprueba si un valor de meta parece realmente un documento de identidad / ID fiscal (y no "yes"/"no", un correo o una URL).
+ *
+ * @param mixed $val Valor guardado en el pedido.
+ * @return bool
+ */
+function dox_pos_tax_id_value_looks_valid( $val ) {
+	if ( ! is_scalar( $val ) ) {
+		return false;
+	}
+	$s = trim( (string) $val );
+	if ( strlen( $s ) < 4 || strlen( $s ) > 64 ) {
+		return false;
+	}
+	if ( in_array( strtolower( $s ), array( 'yes', 'no', 'true', 'false', 'on', 'off', 'none', 'null', 'n/a' ), true ) ) {
+		return false;
+	}
+	if ( is_email( $s ) || preg_match( '#^https?://#i', $s ) ) {
+		return false;
+	}
+	return preg_match_all( '/\d/', $s ) >= 3;
+}
+
+/**
+ * Detecta en qué meta_key guarda esta tienda el documento de identidad o ID fiscal en los pedidos.
+ * Primero mira los últimos pedidos de la web (lo que realmente se guarda hoy, por ejemplo _billing_cdulanit);
+ * luego revisa opciones guardadas de plugins de checkout (ThemeHigh Checkout Field Editor, WooCCM) sin disparar
+ * filtros de frontend fuera del checkout. Si no encuentra ninguno, propone _billing_tax_id.
+ *
+ * @return array{detected:string,candidates:array<string,string>}
+ */
+function dox_pos_detect_tax_id_fields() {
+	static $cache = null;
+	if ( null !== $cache ) {
+		return $cache;
+	}
+	$blocked    = array_flip( dox_pos_tax_id_blocked_keys() );
+	$rx         = '/(^|_)(billing_)?(cedul[a-z0-9]*|cdula[a-z0-9]*|nit|dni|rut|rfc|ruc|cpf|cnpj|cuit|cuil|tax_?id|eu_?vat|vat(_?id|_?number)?|doc_?num[a-z0-9]*|documento[a-z0-9]*|document_?id|id_?number|identificaci[a-z0-9]*)($|_)/i';
+	$skip       = '/^(_wc_|_stripe|_wompi|_addi|_dox_pos|_edit_|_wp_|_alg_|_wcpdf_|_order_|_payment|_transaction|_customer_|_shipping_|is_)|(_type|_tipo|_label|_verified|_exempt)$/i';
+	$counts     = array();
+	$candidates = array();
+
+	// 1) Últimos pedidos hechos por la web: es la fuente más fiel porque refleja lo que el checkout guarda de verdad.
+	if ( function_exists( 'wc_get_orders' ) ) {
+		$orders = wc_get_orders(
+			array(
+				'limit'       => 25,
+				'orderby'     => 'date',
+				'order'       => 'DESC',
+				'created_via' => 'checkout',
+				'status'      => array( 'wc-processing', 'wc-completed', 'wc-on-hold', 'wc-pending' ),
+			)
+		);
+		foreach ( $orders as $o ) {
+			if ( ! $o instanceof WC_Order ) {
+				continue;
+			}
+			foreach ( $o->get_meta_data() as $m ) {
+				$k = (string) $m->key;
+				if ( '' === $k || isset( $blocked[ $k ] ) || ! dox_pos_tax_id_value_looks_valid( $m->value ) ) {
+					continue;
+				}
+				if ( preg_match( $skip, $k ) || ! preg_match( $rx, $k ) ) {
+					continue;
+				}
+				$counts[ $k ] = ( $counts[ $k ] ?? 0 ) + 1;
+			}
+		}
+		if ( $counts ) {
+			arsort( $counts );
+			foreach ( $counts as $k => $n ) {
+				/* translators: %d: number of recent web orders */
+				$candidates[ $k ] = sprintf( __( '%1$s (found in %2$d recent web orders)', 'dox-pos' ), $k, $n );
+			}
+		}
+	}
+
+	// 2) Opciones guardadas de plugins habituales de checkout (ThemeHigh Checkout Field Editor, WooCCM).
+	// No se dispara woocommerce_billing_fields fuera del checkout para evitar errores en plugins que esperan el carrito.
+	$field_sources = array();
+	$thw           = get_option( 'wc_fields_billing' );
+	if ( is_array( $thw ) ) {
+		$field_sources[] = $thw;
+	}
+	$ccm = get_option( 'wooccm_billing' );
+	if ( is_array( $ccm ) ) {
+		$field_sources[] = $ccm;
+	}
+	$std = array( 'billing_first_name', 'billing_last_name', 'billing_company', 'billing_country', 'billing_address_1', 'billing_address_2', 'billing_city', 'billing_state', 'billing_postcode', 'billing_phone', 'billing_email' );
+	foreach ( $field_sources as $src ) {
+		foreach ( $src as $k => $f ) {
+			if ( ! is_array( $f ) ) {
+				continue;
+			}
+			$fk = trim( (string) ( $f['key'] ?? $k ) );
+			if ( '' === $fk || in_array( $fk, $std, true ) || isset( $blocked[ $fk ] ) || isset( $blocked[ '_' . ltrim( $fk, '_' ) ] ) ) {
+				continue;
+			}
+			if ( isset( $f['enabled'] ) && ! $f['enabled'] ) {
+				continue;
+			}
+			$lbl = (string) ( $f['label'] ?? '' );
+			if ( preg_match( $skip, $fk ) ) {
+				continue;
+			}
+			if ( ! preg_match( $rx, $fk ) && ! preg_match( $rx, $lbl ) ) {
+				continue;
+			}
+			// ThemeHigh y WooCCM guardan el meta tal cual su clave (sin guion bajo delante); se respeta como está.
+			if ( ! isset( $candidates[ $fk ] ) && ! isset( $candidates[ '_' . ltrim( $fk, '_' ) ] ) ) {
+				$candidates[ $fk ] = '' !== $lbl ? $fk . ' (' . wp_strip_all_tags( $lbl ) . ')' : $fk;
+			}
+		}
+	}
+
+	$detected = $counts ? (string) array_key_first( $counts ) : ( $candidates ? (string) array_key_first( $candidates ) : '_billing_tax_id' );
+	if ( ! isset( $candidates['_billing_tax_id'] ) ) {
+		$candidates['_billing_tax_id'] = '_billing_tax_id (' . __( 'Dox POS default', 'dox-pos' ) . ')';
+	}
+	$cache = array( 'detected' => $detected, 'candidates' => $candidates );
+	return $cache;
+}
+
+/**
+ * Ajustes del documento de identidad / ID fiscal en pedidos de la caja.
+ * Apagado por defecto para no estorbar en tiendas que no lo piden (EE. UU., Europa, etc.).
+ *
+ * @return array{enabled:bool,required:bool,label:string,meta_key:string,auto_key:string}
+ */
+function dox_pos_tax_id_settings() {
+	$s     = dox_pos_sales();
+	$label = trim( (string) ( $s['tax_id_label'] ?? '' ) );
+	return array(
+		'enabled'  => ! empty( $s['tax_id_on'] ),
+		'required' => ! empty( $s['tax_id_on'] ) && ! empty( $s['tax_id_required'] ),
+		'label'    => '' !== $label ? $label : dox_pos_default_tax_id_label(),
+		'meta_key' => (string) ( $s['tax_id_meta_key'] ?? '' ),
+		'auto_key' => (string) ( $s['tax_id_auto_key'] ?? '' ),
+	);
+}
+
+/**
+ * La clave meta efectiva donde se guarda el documento en los pedidos de WooCommerce.
+ * Si el dueño la dejó en automático, usa la clave fijada al guardar Ajustes (sin reescanear pedidos en cada petición).
+ *
+ * @return string
+ */
+function dox_pos_tax_id_meta_key() {
+	$cfg     = dox_pos_tax_id_settings();
+	$blocked = array_flip( dox_pos_tax_id_blocked_keys() );
+	if ( '' !== $cfg['meta_key'] && ! isset( $blocked[ $cfg['meta_key'] ] ) ) {
+		return $cfg['meta_key'];
+	}
+	if ( '' !== $cfg['auto_key'] && ! isset( $blocked[ $cfg['auto_key'] ] ) ) {
+		return $cfg['auto_key'];
+	}
+	if ( ! $cfg['enabled'] ) {
+		return '_billing_tax_id';
+	}
+	$cached = get_transient( 'dox_pos_tax_id_auto_key' );
+	if ( is_string( $cached ) && '' !== $cached && ! isset( $blocked[ $cached ] ) ) {
+		return $cached;
+	}
+	$det = dox_pos_detect_tax_id_fields();
+	$key = '' !== $det['detected'] && ! isset( $blocked[ $det['detected'] ] ) ? $det['detected'] : '_billing_tax_id';
+	set_transient( 'dox_pos_tax_id_auto_key', $key, HOUR_IN_SECONDS );
+	return $key;
+}
+
+/**
+ * Lee el documento de identidad / ID fiscal guardado en un pedido.
+ * Si la función está apagada en Ajustes, devuelve vacío al instante sin consultar nada.
+ *
+ * @param WC_Order $order Pedido.
+ * @return string
+ */
+function dox_pos_order_tax_id( $order ) {
+	if ( ! $order instanceof WC_Order || ! dox_pos_tax_id_settings()['enabled'] ) {
+		return '';
+	}
+	$key     = dox_pos_tax_id_meta_key();
+	$blocked = array_flip( dox_pos_tax_id_blocked_keys() );
+	$keys    = array_values( array_unique( array( $key, '_' . ltrim( $key, '_' ), ltrim( $key, '_' ), '_billing_tax_id' ) ) );
+	foreach ( $keys as $k ) {
+		if ( '' === $k || isset( $blocked[ $k ] ) ) {
+			continue;
+		}
+		$v = $order->get_meta( $k, true );
+		if ( is_scalar( $v ) && '' !== trim( (string) $v ) ) {
+			return trim( (string) $v );
+		}
+	}
+	return '';
+}
+
+/**
  * Un importe como texto plano ("$189.000"), con el formato de la tienda.
  */
 function dox_pos_money( $amount, $currency = '' ) {
@@ -1546,6 +1791,34 @@ function dox_pos_sanitize_sales( $in ) {
 		$out['carriers'][] = array( 'name' => $name, 'url' => $url );
 	}
 	$out['ship_email'] = ! empty( $in['ship_email'] );
+	// Documento de identidad / ID fiscal en pedidos desde la caja.
+	$out['tax_id_on']       = ! empty( $in['tax_id_on'] );
+	$out['tax_id_required'] = ! empty( $in['tax_id_on'] ) && ! empty( $in['tax_id_required'] );
+	$out['tax_id_label']    = sanitize_text_field( (string) ( $in['tax_id_label'] ?? '' ) );
+	$mk                     = trim( (string) ( $in['tax_id_meta_key'] ?? '' ) );
+	$mk                     = substr( (string) preg_replace( '/[^a-zA-Z0-9_-]/', '', $mk ), 0, 64 );
+	$blocked                = array_flip( dox_pos_tax_id_blocked_keys() );
+	if ( '' !== $mk && isset( $blocked[ $mk ] ) ) {
+		$mk = '';
+	}
+	$out['tax_id_meta_key'] = $mk;
+	// En modo automático, si ya había una clave fijada la conservamos para que guardar otros ajustes de Ventas nunca
+	// la cambie sola ni oculte documentos ya guardados. Solo se detecta al activarlo por primera vez sin clave fijada.
+	$prev_auto = (string) ( dox_pos_sales()['tax_id_auto_key'] ?? '' );
+	if ( '' !== $prev_auto && isset( $blocked[ $prev_auto ] ) ) {
+		$prev_auto = '';
+	}
+	if ( $out['tax_id_on'] && '' === $mk ) {
+		if ( '' !== $prev_auto ) {
+			$out['tax_id_auto_key'] = $prev_auto;
+		} else {
+			$det                    = dox_pos_detect_tax_id_fields();
+			$out['tax_id_auto_key'] = '' !== $det['detected'] && ! isset( $blocked[ $det['detected'] ] ) ? $det['detected'] : '_billing_tax_id';
+		}
+	} else {
+		$out['tax_id_auto_key'] = $prev_auto;
+	}
+	delete_transient( 'dox_pos_tax_id_auto_key' );
 	return $out;
 }
 
@@ -2209,6 +2482,48 @@ function dox_pos_settings_page() {
 								<span class="dp-unit">%</span>
 							</div>
 							<p class="dp-hint"><?php esc_html_e( 'What the shop keeps when returned items go to store credit. 0: the customer keeps their full value. It can be changed on each return.', 'dox-pos' ); ?></p>
+						</div>
+					</div>
+
+					<div class="dp-card">
+						<div class="dp-card-head">
+							<h2><?php esc_html_e( 'Customer ID / Tax ID', 'dox-pos' ); ?></h2>
+							<p><?php esc_html_e( 'Ask for a national ID or tax ID on register orders. Dox POS saves it in the same field your website checkout uses, so shipping carriers and invoicing plugins find it automatically.', 'dox-pos' ); ?></p>
+						</div>
+						<?php
+						$dox_pos_tid     = dox_pos_tax_id_settings();
+						$dox_pos_tid_det = dox_pos_detect_tax_id_fields();
+						$dox_pos_tid_def = dox_pos_default_tax_id_label();
+						?>
+						<label class="dp-toggle"><input type="checkbox" role="switch" id="dp-tax-id-on" name="dox_pos_sales[tax_id_on]" value="1" <?php checked( $dox_pos_tid['enabled'] ); ?>><span class="dp-switch-ui" aria-hidden="true"></span><span class="dp-toggle-text"><b><?php esc_html_e( 'Ask for customer ID / Tax ID in the register', 'dox-pos' ); ?></b><span><?php esc_html_e( 'Off by default. Turn on if your country, carrier or invoicing system needs it.', 'dox-pos' ); ?></span></span></label>
+						<div id="dp-tax-id-ed" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--dp-line)<?php echo $dox_pos_tid['enabled'] ? '' : ';display:none'; ?>">
+							<div class="dp-grid-2" style="margin-bottom:12px">
+								<div class="dp-field">
+									<label class="dp-label" for="dp-tax-id-label"><?php esc_html_e( 'Field label in the register', 'dox-pos' ); ?></label>
+									<input type="text" id="dp-tax-id-label" name="dox_pos_sales[tax_id_label]" value="<?php echo esc_attr( (string) ( dox_pos_sales()['tax_id_label'] ?? '' ) ); ?>" placeholder="<?php echo esc_attr( $dox_pos_tid_def ); ?>" class="dp-input">
+									<p class="dp-hint"><?php echo esc_html( sprintf( /* translators: %s: default label for the store's country */ __( 'Blank uses "%s" for your store’s country.', 'dox-pos' ), $dox_pos_tid_def ) ); ?></p>
+								</div>
+								<div class="dp-field" style="display:flex;align-items:center">
+									<label class="dp-toggle"><input type="checkbox" role="switch" name="dox_pos_sales[tax_id_required]" value="1" <?php checked( $dox_pos_tid['required'] ); ?>><span class="dp-switch-ui" aria-hidden="true"></span><span class="dp-toggle-text"><b><?php esc_html_e( 'Required to record the order', 'dox-pos' ); ?></b><span><?php esc_html_e( 'Off: optional, filled only when needed.', 'dox-pos' ); ?></span></span></label>
+								</div>
+							</div>
+							<details style="margin-top:6px">
+								<summary style="cursor:pointer;font-size:13px;color:var(--dp-muted)"><?php esc_html_e( 'Advanced: WooCommerce order field', 'dox-pos' ); ?></summary>
+								<div class="dp-field" style="margin-top:10px;max-width:460px">
+									<label class="dp-label" for="dp-tax-id-key"><?php esc_html_e( 'Order meta key', 'dox-pos' ); ?></label>
+									<select id="dp-tax-id-key" name="dox_pos_sales[tax_id_meta_key]" class="dp-input">
+										<?php $dox_pos_tid_auto_show = '' !== $dox_pos_tid['auto_key'] ? $dox_pos_tid['auto_key'] : $dox_pos_tid_det['detected']; ?>
+										<option value="" <?php selected( '', $dox_pos_tid['meta_key'] ); ?>><?php echo esc_html( sprintf( /* translators: %s: auto-detected meta key */ __( 'Automatic (%s)', 'dox-pos' ), $dox_pos_tid_auto_show ) ); ?></option>
+										<?php foreach ( $dox_pos_tid_det['candidates'] as $dox_pos_ck => $dox_pos_cl ) : ?>
+											<option value="<?php echo esc_attr( $dox_pos_ck ); ?>" <?php selected( $dox_pos_ck, $dox_pos_tid['meta_key'] ); ?>><?php echo esc_html( $dox_pos_cl ); ?></option>
+										<?php endforeach; ?>
+										<?php if ( '' !== $dox_pos_tid['meta_key'] && ! isset( $dox_pos_tid_det['candidates'][ $dox_pos_tid['meta_key'] ] ) ) : ?>
+											<option value="<?php echo esc_attr( $dox_pos_tid['meta_key'] ); ?>" selected><?php echo esc_html( $dox_pos_tid['meta_key'] ); ?></option>
+										<?php endif; ?>
+									</select>
+									<p class="dp-hint"><?php esc_html_e( 'Leave on Automatic so register orders save in the exact same field as your online checkout.', 'dox-pos' ); ?></p>
+								</div>
+							</details>
 						</div>
 					</div>
 

@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.65.1
+Stable tag: 0.66.0
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -110,6 +110,11 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 9. The receipt editor, with its live preview.
 
 == Changelog ==
+
+= 0.66.0 =
+* New: customer ID / Tax ID field on register orders (Sell, Counter and on-hold sales). Off by default in Settings > Sales, with optional or required mode (layaways remain optional), country-aware default label (Cédula / NIT in CO, RFC in MX, RUT in CL, DNI / RUC in PE, Tax ID elsewhere, editable) and automatic detection of the store's existing checkout field so shipping carriers and invoicing plugins find it in the same order meta key. Auto-fills from the customer's previous orders by phone, displays on order details and supports searching orders by document (with or without dots/hyphens).
+* New: convert a one-size (simple) product into a variable product directly from Edit this product in the register, keeping its photos, SKU, regular and sale prices, cost and sales history. Blocks conversion if the product is in an open layaway or pending order, balances the stock ledger cleanly, and warns before saving if fewer units are distributed than the product previously had.
+* New: one-tap conversion for products that use a custom local attribute in WooCommerce (such as "Talla" or "Color") matching one of the store's global attributes. Instead of blocking edits, the register offers "Convert and open", migrating the parent, default attributes and variations to the global taxonomy without losing photos, SKU, stock, prices or order history.
 
 = 0.65.1 =
 * Fix: amounts with a dot as thousands separator (such as 85.000 in COP) are now parsed properly in costs, shipping minimums, weight tiers and store credit checks instead of being read as decimals.

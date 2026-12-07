@@ -153,6 +153,7 @@ function dox_pos_register_routes() {
 	);
 	register_rest_route( $ns, '/products/(?P<id>\d+)/size', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_size_edit', 'permission_callback' => $pperm ) ); // Cambiar o quitar una talla que el producto ya tiene.
 	register_rest_route( $ns, '/products/(?P<id>\d+)/color', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_color_edit', 'permission_callback' => $pperm ) ); // Cambiar o quitar un color que el producto ya tiene.
+	register_rest_route( $ns, '/products/(?P<id>\d+)/normalize-attributes', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_normalize_attributes', 'permission_callback' => $pperm ) ); // Pasar atributos locales ("Talla") al atributo global de la tienda.
 	// La papelera: ver lo que se mandó (últimos días), mandar un producto (vista previa y confirmar) y traerlo de vuelta.
 	register_rest_route( $ns, '/products/trash', array( 'methods' => WP_REST_Server::READABLE, 'callback' => 'dox_pos_rest_trash_list', 'permission_callback' => 'dox_pos_rest_trash_permission' ) );
 	register_rest_route( $ns, '/products/(?P<id>\d+)/trash', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_trash', 'permission_callback' => 'dox_pos_rest_trash_permission' ) );
@@ -439,6 +440,10 @@ function dox_pos_rest_delete_line_image( WP_REST_Request $request ) {
 
 function dox_pos_rest_delete_image( WP_REST_Request $request ) {
 	return dox_pos_rest_out( dox_pos_delete_pending_image( (int) $request['id'] ) );
+}
+
+function dox_pos_rest_normalize_attributes( WP_REST_Request $request ) {
+	return dox_pos_rest_out( dox_pos_normalize_local_attributes( (int) $request['id'] ) );
 }
 
 function dox_pos_rest_find_products( WP_REST_Request $request ) {

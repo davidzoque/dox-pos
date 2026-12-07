@@ -707,6 +707,212 @@ function dox_pos_categories_vary( $cats ) {
 }
 
 /**
+ * Busca si un atributo local creado a mano en un producto (por ejemplo "Talla" o "Color") coincide
+ * con un atributo global de WooCommerce (pa_talla, pa_color...) por nombre o por slug.
+ *
+ * @param string $local_name Nombre visible o clave del atributo local.
+ * @return string Taxonomía global (pa_...) o '' si no coincide con ninguno.
+ */
+function dox_pos_find_matching_global_attribute( $local_name ) {
+	$want = dox_pos_fold( trim( (string) $local_name ) );
+	if ( '' === $want ) {
+		return '';
+	}
+	foreach ( dox_pos_attribute_taxonomies() as $tax => $label ) {
+		$slug = preg_replace( '/^pa_/', '', (string) $tax );
+		if ( dox_pos_fold( (string) $label ) === $want || dox_pos_fold( (string) $slug ) === $want ) {
+			return (string) $tax;
+		}
+	}
+	return '';
+}
+
+/**
+ * Convierte los atributos locales de variación de un producto que coinciden con atributos globales
+ * de la tienda (por ejemplo "Talla" local -> pa_talla global) sin perder fotos, SKU, stock ni historial.
+ *
+ * @param int $id Producto variable.
+ * @return array|WP_Error Datos de edición del producto ya normalizado.
+ */
+function dox_pos_normalize_local_attributes( $id ) {
+	$p = wc_get_product( (int) $id );
+	if ( ! $p || 'trash' === $p->get_status() || ! $p->is_type( 'variable' ) ) {
+		return new WP_Error( 'dox_pos_no_editable', __( 'That product cannot be edited from the register.', 'dox-pos' ) );
+	}
+	$attrs   = $p->get_attributes();
+	$global  = array();
+	$locals  = array();
+	$targets = array();
+	// Primera pasada: juntar todos los atributos globales del producto antes de revisar los locales
+	// (si un atributo local aparece antes que el global en el array, no debe pisarlo).
+	foreach ( $attrs as $a ) {
+		if ( $a instanceof WC_Product_Attribute && $a->get_variation() && $a->is_taxonomy() ) {
+			$global[ $a->get_name() ] = true;
+		}
+	}
+	foreach ( $attrs as $key => $a ) {
+		if ( ! $a instanceof WC_Product_Attribute || ! $a->get_variation() || $a->is_taxonomy() ) {
+			continue;
+		}
+		$match = dox_pos_find_matching_global_attribute( $a->get_name() );
+		if ( '' === $match ) {
+			/* translators: %s: attribute name */
+			return new WP_Error( 'dox_pos_no_editable', sprintf( __( 'This product varies by "%s" (a custom attribute only on this product, not a global store attribute): edit it in WooCommerce.', 'dox-pos' ), $a->get_name() ) );
+		}
+		if ( isset( $global[ $match ] ) || isset( $targets[ $match ] ) ) {
+			return new WP_Error( 'dox_pos_no_editable', __( 'This product already has that global attribute: edit it in WooCommerce.', 'dox-pos' ) );
+		}
+		$targets[ $match ] = true;
+		$locals[ $key ]    = array( 'attr' => $a, 'tax' => $match );
+	}
+	if ( ! $locals ) {
+		return dox_pos_product_edit_data( $p->get_id() );
+	}
+	if ( count( $global ) + count( $locals ) > 2 ) {
+		return new WP_Error( 'dox_pos_no_editable', __( 'The register edits products that vary by up to two things. Edit this product in WooCommerce.', 'dox-pos' ) );
+	}
+
+	$pid        = $p->get_id();
+	$child_ids  = $p->get_children();
+	$variations = array();
+	foreach ( $child_ids as $vid ) {
+		$v = wc_get_product( $vid );
+		if ( $v && $v->is_type( 'variation' ) ) {
+			$variations[] = $v;
+		}
+	}
+
+	// 1) Crear o encontrar los términos globales para todos los valores usados en el padre y en sus variaciones.
+	$slug_maps  = array();
+	$tax_terms  = array();
+	foreach ( $locals as $local_key => $info ) {
+		$a    = $info['attr'];
+		$tax  = $info['tax'];
+		$vals = array();
+		foreach ( (array) $a->get_options() as $opt ) {
+			$val = trim( (string) $opt );
+			if ( '' !== $val ) {
+				$vals[ dox_pos_fold( $val ) ] = $val;
+			}
+		}
+		foreach ( $variations as $v ) {
+			$va  = $v->get_attributes();
+			$raw = trim( (string) ( $va[ $local_key ] ?? get_post_meta( $v->get_id(), 'attribute_' . $local_key, true ) ) );
+			if ( '' !== $raw ) {
+				$vals[ dox_pos_fold( $raw ) ] = $raw;
+			}
+		}
+		$term_ids  = array();
+		$slug_map  = array();
+		foreach ( $vals as $folded => $label ) {
+			$t = get_term_by( 'name', $label, $tax );
+			if ( ! $t ) {
+				$t = get_term_by( 'slug', sanitize_title( $label ), $tax );
+			}
+			if ( ! $t ) {
+				$ins = wp_insert_term( $label, $tax );
+				if ( is_wp_error( $ins ) ) {
+					if ( 'term_exists' === $ins->get_error_code() ) {
+						$t = get_term( (int) $ins->get_error_data(), $tax );
+					} else {
+						return $ins;
+					}
+				} else {
+					$t = get_term( (int) $ins['term_id'], $tax );
+				}
+			}
+			if ( $t instanceof WP_Term ) {
+				$term_ids[]          = (int) $t->term_id;
+				$slug_map[ $folded ] = $t->slug;
+			}
+		}
+		$slug_maps[ $local_key ] = $slug_map;
+		$tax_terms[ $tax ]       = array_values( array_unique( $term_ids ) );
+		$pos                     = $a->get_position();
+		unset( $attrs[ $local_key ] );
+		$attrs[ $tax ] = dox_pos_make_attribute( $tax, $tax_terms[ $tax ], $pos );
+	}
+
+	// 2) Migrar primero las variaciones escribiendo el nuevo atributo global (conservando el meta local mientras tanto),
+	// luego actualizar el padre (incluidos sus default_attributes), y al final borrar los metas locales viejos.
+	// Así, si algo se corta a mitad, el padre sigue reconociendo el atributo local y reintentar termina limpio.
+	dox_pos_stock_quiet( true );
+	try {
+		foreach ( $variations as $v ) {
+			$va      = $v->get_attributes();
+			$changed = false;
+			foreach ( $locals as $local_key => $info ) {
+				$tax = $info['tax'];
+				$raw = trim( (string) ( $va[ $local_key ] ?? get_post_meta( $v->get_id(), 'attribute_' . $local_key, true ) ) );
+				$va[ $tax ] = '' !== $raw ? (string) ( $slug_maps[ $local_key ][ dox_pos_fold( $raw ) ] ?? sanitize_title( $raw ) ) : '';
+				$changed    = true;
+			}
+			if ( $changed ) {
+				$v->set_attributes( $va );
+				$v->save();
+			}
+		}
+
+		// Migrar también _default_attributes del padre si apuntaba al atributo local.
+		$defs = $p->get_default_attributes( 'edit' );
+		if ( is_array( $defs ) && $defs ) {
+			$def_changed = false;
+			foreach ( $locals as $local_key => $info ) {
+				if ( isset( $defs[ $local_key ] ) ) {
+					$raw = trim( (string) $defs[ $local_key ] );
+					unset( $defs[ $local_key ] );
+					if ( '' !== $raw ) {
+						$defs[ $info['tax'] ] = (string) ( $slug_maps[ $local_key ][ dox_pos_fold( $raw ) ] ?? sanitize_title( $raw ) );
+					}
+					$def_changed = true;
+				}
+			}
+			if ( $def_changed ) {
+				$p->set_default_attributes( $defs );
+			}
+		}
+
+		foreach ( $tax_terms as $tax => $tids ) {
+			wp_set_object_terms( $pid, $tids, $tax, false );
+		}
+		$p->set_attributes( $attrs );
+		$p->save();
+
+		// Ya con padre y variaciones apuntando a la taxonomía global, limpiamos los metas locales obsoletos
+		// y volvemos a guardar cada variación solo con el atributo global para que WooCommerce regenere su título sin duplicados.
+		foreach ( $variations as $v ) {
+			$vid = $v->get_id();
+			foreach ( array_keys( $locals ) as $local_key ) {
+				delete_post_meta( $vid, 'attribute_' . $local_key );
+			}
+			wc_delete_product_transients( $vid );
+			$v2 = wc_get_product( $vid );
+			if ( $v2 && $v2->is_type( 'variation' ) ) {
+				$va2 = $v2->get_attributes();
+				foreach ( array_keys( $locals ) as $local_key ) {
+					unset( $va2[ $local_key ] );
+				}
+				$v2->set_attributes( $va2 );
+				$v2->set_name( '' ); // Fuerza a WooCommerce a regenerar el título limpio desde el atributo global.
+				$v2->save();
+			}
+			wc_delete_product_transients( $vid );
+		}
+	} finally {
+		dox_pos_stock_quiet( false );
+	}
+
+	WC_Product_Variable::sync( $pid );
+	wc_delete_product_transients( $pid );
+	delete_transient( 'dox_pos_product_form' );
+	delete_transient( 'dox_pos_variation_taxes' );
+	do_action( 'dox_pos_attributes_normalized', $pid ); // El Pro sincroniza traducciones de Polylang si existen.
+	do_action( 'litespeed_purge_post', $pid );
+
+	return dox_pos_product_edit_data( $pid );
+}
+
+/**
  * Por qué varía un producto que ya existe: los atributos de sus variaciones, colocados en filas y columnas.
  * Si son los mismos que los de su categoría, en el orden de la categoría; si no, el color en las columnas y
  * una talla en las filas. Sin variaciones todavía, lo de su categoría. Error si varía por más de dos cosas o
@@ -726,16 +932,43 @@ function dox_pos_product_axes( $p ) {
 	if ( ! $p->is_type( 'variable' ) ) {
 		return dox_pos_vary_axes( $cat );
 	}
-	$mine = array();
+	$mine         = array();
+	$local_names  = array();
+	$local_match  = array();
+	$local_unfix  = array();
 	foreach ( $p->get_attributes() as $a ) {
 		if ( ! $a instanceof WC_Product_Attribute || ! $a->get_variation() ) {
 			continue;
 		}
 		if ( ! $a->is_taxonomy() ) {
-			/* translators: %s: attribute name */
-			return new WP_Error( 'dox_pos_no_editable', sprintf( __( 'This product varies by "%s", which the register does not handle: edit it in WooCommerce.', 'dox-pos' ), $a->get_name() ) );
+			$lname = (string) $a->get_name();
+			$match = dox_pos_find_matching_global_attribute( $lname );
+			if ( '' !== $match && ! isset( $local_match[ $match ] ) ) {
+				$local_names[]         = $lname;
+				$local_match[ $match ] = $lname;
+			} else {
+				$local_unfix[] = $lname;
+			}
+			continue;
 		}
 		$mine[] = $a->get_name();
+	}
+	if ( $local_unfix ) {
+		/* translators: %s: attribute name */
+		return new WP_Error( 'dox_pos_no_editable', sprintf( __( 'This product varies by "%s" (a custom attribute only on this product, not a global store attribute): edit it in WooCommerce.', 'dox-pos' ), $local_unfix[0] ) );
+	}
+	if ( $local_match ) {
+		$overlap = array_intersect( $mine, array_keys( $local_match ) );
+		if ( ! $overlap && count( $mine ) + count( $local_match ) <= 2 ) {
+			return new WP_Error(
+				'dox_pos_local_attr',
+				/* translators: %s: custom attribute name(s) */
+				sprintf( __( 'This product uses a custom "%s" attribute created in WooCommerce instead of the store’s global attribute.', 'dox-pos' ), implode( ', ', $local_names ) ),
+				array( 'status' => 400, 'fixable' => true, 'product_id' => $p->get_id(), 'attrs' => $local_names )
+			);
+		}
+		/* translators: %s: attribute name */
+		return new WP_Error( 'dox_pos_no_editable', sprintf( __( 'This product varies by "%s" (a custom attribute only on this product, not a global store attribute): edit it in WooCommerce.', 'dox-pos' ), $local_names[0] ) );
 	}
 	if ( count( $mine ) > 2 ) {
 		/* translators: %s: list of attribute names */
@@ -2981,6 +3214,31 @@ function dox_pos_product_edit_data( $id ) {
 		if ( '' === $model['color_attr'] ) {
 			$add_col = $cat_axes['col'] !== $model['size_attr'] ? $cat_axes['col'] : '';
 		}
+	} elseif ( $p->is_type( 'simple' ) ) {
+		// Un producto simple se puede convertir en variable desde la caja usando los atributos de su categoría,
+		// los de fábrica de la tienda, o únicamente atributos globales de talla/color (nunca "Marca" u otros).
+		$add_row = $cat_axes['row'];
+		$add_col = $cat_axes['col'];
+		if ( '' === $add_row && '' === $add_col ) {
+			$ps       = dox_pos_products_settings();
+			$def_axes = dox_pos_vary_axes( array_values( array_filter( array( $ps['size_attr'], $ps['color_attr'] ) ) ) );
+			$add_row  = $def_axes['row'];
+			$add_col  = $def_axes['col'];
+		}
+		if ( '' === $add_row && '' === $add_col ) {
+			$guess = array();
+			foreach ( dox_pos_attribute_taxonomies() as $tx => $lbl ) {
+				$f = dox_pos_fold( $lbl . ' ' . preg_replace( '/^pa_/', '', (string) $tx ) );
+				if ( preg_match( '/\b(talla|tallas|size|sizes|color|colores|colour|colours)\b/', $f ) ) {
+					$guess[] = $tx;
+				}
+			}
+			if ( $guess ) {
+				$all_axes = dox_pos_vary_axes( array_slice( $guess, 0, 2 ) );
+				$add_row  = $all_axes['row'];
+				$add_col  = $all_axes['col'];
+			}
+		}
 	}
 	$images = array();
 	$ids    = array_merge( $p->get_image_id() ? array( (int) $p->get_image_id() ) : array(), array_map( 'intval', $p->get_gallery_image_ids() ) );
@@ -3229,9 +3487,24 @@ function dox_pos_update_product( $id, $data ) {
 	if ( ! $cats ) {
 		return new WP_Error( 'dox_pos_sin_categoria', __( 'Choose at least one category.', 'dox-pos' ) );
 	}
+	// Convertir un producto simple a variable desde la caja: conserva fotos, código, precio e historial.
+	$converted  = null;
+	$prev_price = '';
+	if ( $p->is_type( 'simple' ) && ! empty( $data['convert_to_variable'] ) ) {
+		$converted = dox_pos_convert_simple_to_variable( $p, $data );
+		if ( is_wp_error( $converted ) ) {
+			return $converted;
+		}
+		$p          = wc_get_product( $p->get_id() );
+		$model      = dox_pos_product_model( $p );
+		if ( is_wp_error( $model ) ) {
+			return $model;
+		}
+		$prev_price = (string) $converted['prev_price'];
+	}
 	// A un producto que no tiene una de las dos opciones (sin colores, o solo con colores) se le puede añadir: la que
 	// mande la caja. Sus variaciones de hoy pasan al valor que se elige primero (adopt_size, adopt_color).
-	$adopt = dox_pos_adopt_axis( $p, $model, $data ); // Puede cambiar la clave del color nuevo en $data por su id.
+	$adopt = $converted ? false : dox_pos_adopt_axis( $p, $model, $data ); // Puede cambiar la clave del color nuevo en $data por su id.
 	if ( is_wp_error( $adopt ) ) {
 		return $adopt;
 	}
@@ -3242,9 +3515,9 @@ function dox_pos_update_product( $id, $data ) {
 		}
 		$p = wc_get_product( $p->get_id() );
 	}
-	$size_tax  = $model['size_attr'];
-	$color_tax = $model['color_attr'];
-	$variable = $p->is_type( 'variable' );
+	$size_tax  = $converted ? $converted['size_attr'] : $model['size_attr'];
+	$color_tax = $converted ? $converted['color_attr'] : $model['color_attr'];
+	$variable  = $p->is_type( 'variable' );
 	// Qué tallas salen del total del producto (shared_cells, clave color|talla) y ese total (shared_stock), tal
 	// como lo manda el formulario desde la 0.30. Sin shared_cells, ninguna talla cambia de sitio y solo se
 	// escriben las que llevan las suyas; split_stock (0.27) equivale a "ninguna sale del total".
@@ -3257,9 +3530,9 @@ function dox_pos_update_product( $id, $data ) {
 
 	// Los valores de cada opción: los que ya tenía, más los nuevos. Una opción que el producto no tiene solo se
 	// añade con adopt (arriba): si no, sus variaciones quedarían para "cualquier" valor.
-	$sizes  = array();
-	$colors = array();
-	if ( $variable ) {
+	$sizes  = $converted ? $converted['sizes'] : array();
+	$colors = $converted ? $converted['colors'] : array();
+	if ( $variable && ! $converted ) {
 		foreach ( $model['sizes'] as $tid ) {
 			$t = get_term( $tid, $size_tax );
 			if ( $t && ! is_wp_error( $t ) ) {
@@ -3412,6 +3685,9 @@ function dox_pos_update_product( $id, $data ) {
 	try {
 		$pid = $p->save();
 	} catch ( Exception $e ) {
+		if ( $converted ) {
+			dox_pos_revert_simple_conversion( $p->get_id(), $converted );
+		}
 		dox_pos_stock_context_end( $ctx );
 		/* translators: %s: reason */
 		return new WP_Error( 'dox_pos_no_se_pudo', sprintf( __( 'WooCommerce would not save the product: %s', 'dox-pos' ), $e->getMessage() ) );
@@ -3554,7 +3830,7 @@ function dox_pos_update_product( $id, $data ) {
 		foreach ( $model['variations'] as $vr ) {
 			$existing[ $vr['color'] . '|' . $vr['size'] ] = true;
 		}
-		$base_price = '' !== $price ? $price : dox_pos_common_price( $model['variations'] );
+		$base_price = '' !== $price ? $price : ( '' !== $prev_price ? $prev_price : dox_pos_common_price( $model['variations'] ) );
 		$parent_sku = $p->get_sku( 'edit' );
 		$color_list = $colors ? $colors : array( '' => null );
 		$size_list  = $sizes ? $sizes : array( 0 => null );
@@ -3588,6 +3864,15 @@ function dox_pos_update_product( $id, $data ) {
 				}
 				if ( '' !== $base_price ) {
 					$v->set_regular_price( $base_price );
+				}
+				if ( $converted && '' !== (string) $converted['prev_sale_price'] && ( '' === $base_price || (float) $converted['prev_sale_price'] < (float) $base_price ) ) {
+					$v->set_sale_price( (string) $converted['prev_sale_price'] );
+					if ( ! empty( $converted['prev_sale_from'] ) ) {
+						$v->set_date_on_sale_from( $converted['prev_sale_from'] );
+					}
+					if ( ! empty( $converted['prev_sale_to'] ) ) {
+						$v->set_date_on_sale_to( $converted['prev_sale_to'] );
+					}
 				}
 				$g       = null !== $cells ? (int) ( $groups[ $ckey . '|' . $sid ] ?? 0 ) : ( null !== $model['shared'] ? 1 : 0 );
 				$inherit = $g > 0;
@@ -4516,6 +4801,202 @@ function dox_pos_color_remove( $p, $model, $tax, $from, $do, $confirm ) {
 	$out['removed'] = count( $rows );
 	$out['units']   = $units;
 	return $out;
+}
+
+/**
+ * Revierte una conversión de simple a variable si falla el guardado del padre antes de crear variaciones.
+ *
+ * @param int   $pid       ID del producto.
+ * @param array $converted Datos previos devueltos por dox_pos_convert_simple_to_variable().
+ */
+function dox_pos_revert_simple_conversion( $pid, $converted ) {
+	wp_set_object_terms( $pid, 'simple', 'product_type' );
+	clean_object_term_cache( $pid, 'product_type' );
+	wp_cache_delete( 'product-' . $pid, 'products' );
+	if ( class_exists( 'WC_Cache_Helper' ) ) {
+		WC_Cache_Helper::invalidate_cache_group( 'product_' . $pid );
+	}
+	wc_delete_product_transients( $pid );
+	$sp = new WC_Product_Simple( $pid );
+	if ( ! $sp->get_id() ) {
+		return;
+	}
+	dox_pos_stock_quiet( true );
+	try {
+		$sp->set_attributes( $converted['prev_attrs'] ?? array() );
+		if ( '' !== (string) ( $converted['prev_price'] ?? '' ) ) {
+			$sp->set_regular_price( (string) $converted['prev_price'] );
+		}
+		if ( '' !== (string) ( $converted['prev_sale_price'] ?? '' ) ) {
+			$sp->set_sale_price( (string) $converted['prev_sale_price'] );
+		}
+		if ( ! empty( $converted['prev_manage'] ) ) {
+			$sp->set_manage_stock( true );
+			$sp->set_stock_quantity( 0 );
+			$sp->set_stock_status( 'outofstock' );
+		}
+		$sp->save();
+	} finally {
+		dox_pos_stock_quiet( false );
+	}
+	// Devolver las unidades originales SIN modo silencioso para cuadrar el kardex contra la salida (-N) previa.
+	if ( ! empty( $converted['prev_manage'] ) && (int) ( $converted['prev_stock'] ?? 0 ) > 0 ) {
+		$ctx = dox_pos_stock_context( 'edit' );
+		try {
+			$sp = wc_get_product( $pid );
+			if ( $sp ) {
+				$sp->set_stock_quantity( (int) $converted['prev_stock'] );
+				$sp->set_stock_status( 'instock' );
+				$sp->save();
+			}
+		} finally {
+			dox_pos_stock_context_end( $ctx );
+		}
+	}
+	delete_post_meta( $pid, '_dox_pos_axes' );
+	wc_delete_product_transients( $pid );
+}
+
+/**
+ * Convierte un producto simple a variable conservando su ID, fotos, código, precio (normal y de oferta), costo e historial de ventas.
+ * Las variaciones concretas las crea después el flujo normal de dox_pos_update_product().
+ *
+ * @param WC_Product $p    Producto simple.
+ * @param array      $data Lo que manda la caja (por referencia: los colores nuevos cambian su clave temporal a term_id).
+ * @return array|WP_Error
+ */
+function dox_pos_convert_simple_to_variable( $p, &$data ) {
+	// Si el producto simple está reservado en un apartado abierto o pedido pendiente, no se puede cambiar a variable todavía.
+	$reserved = dox_pos_variations_reserved( array( $p->get_id() ), '_product_id' );
+	if ( $reserved ) {
+		/* translators: %s: order number(s) */
+		return new WP_Error( 'dox_pos_reservado', sprintf( __( 'This product is in an open layaway or pending order (%s). Finish or cancel it before making it variable.', 'dox-pos' ), implode( ', ', array_slice( $reserved, 0, 5 ) ) ) );
+	}
+	$all       = dox_pos_attribute_taxonomies();
+	$size_tax  = is_scalar( $data['size_attr'] ?? '' ) ? (string) ( $data['size_attr'] ?? '' ) : '';
+	$color_tax = is_scalar( $data['color_attr'] ?? '' ) ? (string) ( $data['color_attr'] ?? '' ) : '';
+	if ( '' !== $size_tax && ! isset( $all[ $size_tax ] ) ) {
+		$size_tax = '';
+	}
+	if ( '' !== $color_tax && ( ! isset( $all[ $color_tax ] ) || $color_tax === $size_tax ) ) {
+		$color_tax = '';
+	}
+	$sizes  = array();
+	$colors = array();
+	if ( '' !== $size_tax ) {
+		foreach ( (array) ( $data['sizes'] ?? array() ) as $sid ) {
+			$t = get_term( (int) $sid, $size_tax );
+			if ( $t && ! is_wp_error( $t ) ) {
+				$sizes[ (int) $t->term_id ] = $t;
+			}
+		}
+	}
+	if ( '' !== $color_tax ) {
+		foreach ( (array) ( $data['colors'] ?? array() ) as $c ) {
+			$c     = (array) $c;
+			$key   = sanitize_text_field( (string) ( $c['key'] ?? '' ) );
+			$cid   = (int) ( $c['id'] ?? 0 );
+			$cname = sanitize_text_field( (string) ( $c['name'] ?? '' ) );
+			if ( $cid ) {
+				$t = get_term( $cid, $color_tax );
+			} elseif ( '' !== $cname ) {
+				$t = dox_pos_create_color( $cname, (string) ( $c['hex'] ?? '' ), $color_tax );
+				if ( is_wp_error( $t ) ) {
+					return $t;
+				}
+			} else {
+				continue;
+			}
+			if ( $t && ! is_wp_error( $t ) ) {
+				$tid = (string) $t->term_id;
+				if ( '' !== $key && $key !== $tid ) {
+					$data = dox_pos_rename_column( $data, $key, $tid );
+				}
+				$colors[ $tid ] = $t;
+			}
+		}
+	}
+	if ( ! $sizes && ! $colors ) {
+		return new WP_Error( 'dox_pos_varia', __( 'Choose at least one size or color to make this product variable.', 'dox-pos' ) );
+	}
+	$pid             = $p->get_id();
+	$prev_price      = (string) $p->get_regular_price( 'edit' );
+	$prev_sale_price = (string) $p->get_sale_price( 'edit' );
+	$prev_sale_from  = $p->get_date_on_sale_from( 'edit' );
+	$prev_sale_to    = $p->get_date_on_sale_to( 'edit' );
+	$prev_manage     = $p->managing_stock();
+	$prev_stock      = $prev_manage ? (int) $p->get_stock_quantity() : 0;
+	$prev_attrs      = $p->get_attributes();
+	$attrs           = $prev_attrs;
+
+	// Registrar en el kardex la salida del stock del simple (de N a 0) antes de pasarlo a las variaciones,
+	// así las existencias nuevas en las variaciones cuadran neto y nunca crean unidades fantasma.
+	// Se silencian los correos de "agotado" / "pocas existencias" de WooCommerce durante este paso intermedio.
+	if ( $prev_manage && $prev_stock > 0 ) {
+		$ctx = dox_pos_stock_context( 'edit' );
+		add_filter( 'woocommerce_should_send_no_stock_notification', '__return_false', 999 );
+		add_filter( 'woocommerce_should_send_low_stock_notification', '__return_false', 999 );
+		try {
+			$p->set_stock_quantity( 0 );
+			$p->set_stock_status( 'outofstock' );
+			$p->save();
+		} finally {
+			remove_filter( 'woocommerce_should_send_no_stock_notification', '__return_false', 999 );
+			remove_filter( 'woocommerce_should_send_low_stock_notification', '__return_false', 999 );
+			dox_pos_stock_context_end( $ctx );
+		}
+	}
+
+	// Cambiar el tipo de producto en WooCommerce conservando el mismo post ID y toda su historia.
+	wp_set_object_terms( $pid, 'variable', 'product_type' );
+	clean_object_term_cache( $pid, 'product_type' );
+	wp_cache_delete( 'product-' . $pid, 'products' );
+	if ( class_exists( 'WC_Cache_Helper' ) ) {
+		WC_Cache_Helper::invalidate_cache_group( 'product_' . $pid );
+	}
+	wc_delete_product_transients( $pid );
+	$vp = new WC_Product_Variable( $pid );
+	if ( ! $vp->get_id() ) {
+		return new WP_Error( 'dox_pos_no_se_pudo', __( 'Could not convert this product to variable.', 'dox-pos' ) );
+	}
+	$pos = 0;
+	if ( $sizes ) {
+		$attrs[ $size_tax ] = dox_pos_make_attribute( $size_tax, array_keys( $sizes ), $pos++ );
+	}
+	if ( $colors ) {
+		$attrs[ $color_tax ] = dox_pos_make_attribute( $color_tax, array_map( fn( $t ) => (int) $t->term_id, array_values( $colors ) ), $pos );
+	}
+	dox_pos_stock_quiet( true );
+	try {
+		delete_post_meta( $pid, '_regular_price' );
+		delete_post_meta( $pid, '_sale_price' );
+		delete_post_meta( $pid, '_price' );
+		$vp->set_manage_stock( false );
+		$vp->set_stock_quantity( null );
+		$vp->set_attributes( $attrs );
+		$vp->save();
+	} finally {
+		dox_pos_stock_quiet( false );
+	}
+
+	$use_size  = $sizes ? $size_tax : '';
+	$use_color = $colors ? $color_tax : '';
+	update_post_meta( $pid, '_dox_pos_axes', array( $use_size, $use_color ) );
+	wc_delete_product_transients( $pid );
+
+	return array(
+		'sizes'           => $sizes,
+		'colors'          => $colors,
+		'size_attr'       => $use_size,
+		'color_attr'      => $use_color,
+		'prev_price'      => $prev_price,
+		'prev_sale_price' => $prev_sale_price,
+		'prev_sale_from'  => $prev_sale_from,
+		'prev_sale_to'    => $prev_sale_to,
+		'prev_manage'     => $prev_manage,
+		'prev_stock'      => $prev_stock,
+		'prev_attrs'      => $prev_attrs,
+	);
 }
 
 /**
