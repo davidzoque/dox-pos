@@ -149,6 +149,7 @@ function dox_pos_pool_forget() {
 	dox_pos_pool_members( 0, '', true );
 	dox_pos_pool_stock( 0, '', true );
 	dox_pos_pool_keys( 0, true );
+	dox_pos_share_group( null, true );
 }
 
 /**
@@ -404,7 +405,12 @@ function dox_pos_real_size_ids( $parent_id, $forget = false ) {
  * @param WC_Product $v Variación.
  * @return int[]
  */
-function dox_pos_share_group( $v ) {
+function dox_pos_share_group( $v, $forget = false ) {
+	static $cache = array();
+	if ( $forget ) {
+		$cache = array();
+		return array();
+	}
 	if ( ! $v instanceof WC_Product || ! $v->is_type( 'variation' ) ) {
 		return array();
 	}
@@ -415,7 +421,6 @@ function dox_pos_share_group( $v ) {
 	if ( 'parent' !== $v->get_manage_stock() ) {
 		return array();
 	}
-	static $cache = array();
 	$parent_id = (int) $v->get_parent_id();
 	if ( ! isset( $cache[ $parent_id ] ) ) {
 		global $wpdb;
@@ -548,4 +553,55 @@ function dox_pos_real_size_staff_only( $meta, $item ) {
 		}
 	}
 	return $meta;
+}
+
+add_action( 'woocommerce_check_cart_items', 'dox_pos_pool_check_cart_stock', 20 );
+/**
+ * En la tienda web, si el cliente mete en el mismo carrito dos tallas distintas de la misma bolsa
+ * (por ejemplo 1× S y 1× M cuando la bolsa solo tiene 1 unidad), WooCommerce las revisa por separado
+ * y dejaría sobrevender. Aquí sumamos las cantidades del carrito por bolsa y bloqueamos el checkout.
+ */
+function dox_pos_pool_check_cart_stock() {
+	if ( ! function_exists( 'WC' ) || ! WC()->cart ) {
+		return;
+	}
+	// Igual que WC_Cart::check_cart_item_stock(): no contamos contra la propia clienta el stock retenido por su pedido en curso.
+	$awaiting = WC()->session ? absint( WC()->session->get( 'order_awaiting_payment' ) ) : 0;
+	$exclude  = $awaiting ? $awaiting : ( WC()->session ? absint( WC()->session->get( 'store_api_draft_order', 0 ) ) : 0 );
+	$groups   = array();
+	foreach ( WC()->cart->get_cart() as $item ) {
+		$v = $item['data'] ?? null;
+		if ( ! $v instanceof WC_Product || ! $v->is_type( 'variation' ) || ! $v->managing_stock() || $v->backorders_allowed() ) {
+			continue;
+		}
+		$pool = dox_pos_pool_key( $v );
+		if ( '' === $pool ) {
+			continue;
+		}
+		$gid = (int) $v->get_parent_id() . '|' . $pool;
+		if ( ! isset( $groups[ $gid ] ) ) {
+			$groups[ $gid ] = array( 'qty' => 0, 'v' => $v, 'ids' => array() );
+		}
+		$groups[ $gid ]['qty'] += (int) ( $item['quantity'] ?? 0 );
+		$groups[ $gid ]['ids'][ (int) $v->get_id() ] = true;
+	}
+	foreach ( $groups as $g ) {
+		if ( count( $g['ids'] ) < 2 ) {
+			continue; // Con una sola talla en el carrito, WooCommerce ya validó sus existencias.
+		}
+		$v    = $g['v'];
+		$held = function_exists( 'wc_get_held_stock_quantity' ) ? (int) wc_get_held_stock_quantity( $v, $exclude ) : 0;
+		$free = max( 0, (int) $v->get_stock_quantity() - $held );
+		if ( $g['qty'] > $free ) {
+			wc_add_notice(
+				sprintf(
+					/* translators: 1: product and color, 2: units available */
+					__( 'There are not enough units of %1$s in stock (%2$d available across its shared sizes).', 'dox-pos' ),
+					dox_pos_pool_title( $v ),
+					$free
+				),
+				'error'
+			);
+		}
+	}
 }

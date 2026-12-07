@@ -253,8 +253,10 @@ function dox_pos_rest_permission( $request = null ) {
  */
 function dox_pos_rest_out( $result ) {
 	if ( is_wp_error( $result ) ) {
-		$data = $result->get_error_data();
-		return new WP_Error( $result->get_error_code(), $result->get_error_message(), array_merge( is_array( $data ) ? $data : array(), array( 'status' => 400 ) ) );
+		$data   = $result->get_error_data();
+		$data   = is_array( $data ) ? $data : array();
+		$status = isset( $data['status'] ) ? (int) $data['status'] : 400;
+		return new WP_Error( $result->get_error_code(), $result->get_error_message(), array_merge( $data, array( 'status' => $status ) ) );
 	}
 	return rest_ensure_response( $result );
 }
@@ -508,24 +510,10 @@ function dox_pos_rest_product_card( WP_REST_Request $request ) {
 
 function dox_pos_rest_update_product( WP_REST_Request $request ) {
 	$data = (array) $request->get_json_params();
-	return dox_pos_rest_out( dox_pos_real_qty_after( dox_pos_update_product( (int) $request['id'], $data ), $data ) );
+	return dox_pos_rest_out( dox_pos_update_product( (int) $request['id'], $data ) );
 }
 
 function dox_pos_rest_create_product( WP_REST_Request $request ) {
 	$data = (array) $request->get_json_params();
-	return dox_pos_rest_out( dox_pos_real_qty_after( dox_pos_create_product( $data ), $data ) );
-}
-
-/**
- * Después de guardar un producto desde el formulario: las prendas por talla real (includes/real-sizes.php).
- *
- * @param array|WP_Error $r    Lo que devolvió el guardado.
- * @param array          $data Lo que mandó el formulario.
- * @return array|WP_Error
- */
-function dox_pos_real_qty_after( $r, $data ) {
-	if ( is_array( $r ) && ! empty( $r['product']['id'] ) ) {
-		dox_pos_real_qty_save( (int) $r['product']['id'], $data );
-	}
-	return $r;
+	return dox_pos_rest_out( dox_pos_create_product( $data ) );
 }

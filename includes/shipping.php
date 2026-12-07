@@ -29,7 +29,7 @@ function dox_pos_shipping_rates( $state, $city, $address, $lines, $postcode = ''
 			continue;
 		}
 		$p = wc_get_product( (int) ( $l['id'] ?? 0 ) );
-		if ( ! $p ) {
+		if ( ! $p || ! $p->needs_shipping() ) {
 			continue;
 		}
 		$qty        = max( 1, (int) ( $l['qty'] ?? 1 ) );
@@ -87,9 +87,17 @@ function dox_pos_shipping_rates( $state, $city, $address, $lines, $postcode = ''
 			ob_end_clean(); // También si el método de otro plugin lanza una excepción: el búfer no se queda abierto.
 		}
 		$qty = dox_pos_package_qty( $package );
+		$idx = 0;
 		foreach ( $method->rates as $rate ) {
-			// Algunos plugins dan a todas sus tarifas el mismo id y se pisan entre sí: aquí cada instancia es una.
-			$key = $method->id . ':' . (int) $method->get_instance_id();
+			// Se respeta el id de cada tarifa (USPS/UPS/FedEx devuelven varias opciones bajo la misma instancia); si dos instancias chocan, se distingue con la instancia.
+			$key = (string) $rate->get_id();
+			if ( '' === $key ) {
+				$key = $method->id . ':' . (int) $method->get_instance_id();
+			}
+			if ( isset( $rates[ $key ] ) ) {
+				$alt = $key . ':' . (int) $method->get_instance_id();
+				$key = isset( $rates[ $alt ] ) ? $alt . ':' . ( ++$idx ) : $alt;
+			}
 			if ( (float) $rate->get_cost() <= 0 && false !== strpos( (string) $method->get_option( 'cost' ), '?' ) ) {
 				// Costos escritos como "[qty] > 2 ? 24000 : 12000": WooCommerce no sabe evaluarlos y da 0.
 				$manual = dox_pos_eval_ternary( (string) $method->get_option( 'cost' ), $qty, $cost );
@@ -177,7 +185,7 @@ function dox_pos_free_shipping_applies( $method, $cost ) {
 		return false;
 	}
 	$requires = (string) $method->get_option( 'requires' );
-	$min      = (float) $method->get_option( 'min_amount' );
+	$min      = (float) dox_pos_parse_money( $method->get_option( 'min_amount' ) );
 	if ( '' === $requires ) {
 		return true;
 	}

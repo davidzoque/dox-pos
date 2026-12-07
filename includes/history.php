@@ -675,7 +675,9 @@ function dox_pos_cash_xlsx( $d ) {
 		$rows[] = $row;
 	}
 	$n      = 1;
-	$sheet1 = dox_pos_xlsx_sheet( $cols, array( dox_pos_xlsx_rows( $cols, $rows, $n, $sum ) ), $n );
+	$xml1   = dox_pos_xlsx_rows( $cols, $rows, $n, $sum );
+	// La fila Total queda fuera del autoFilter para que ordenar/filtrar en Excel no rompa la fórmula SUM().
+	$sheet1 = dox_pos_xlsx_sheet( $cols, array( $xml1 ), max( 1, $rows ? $n - 1 : $n ) );
 
 	$cols2 = array(
 		array( __( 'Order', 'dox-pos' ), 'number', 'text', 9 ),
@@ -692,7 +694,8 @@ function dox_pos_cash_xlsx( $d ) {
 		$rows2[]   = $p;
 	}
 	$n      = 1;
-	$sheet2 = dox_pos_xlsx_sheet( $cols2, array( dox_pos_xlsx_rows( $cols2, $rows2, $n, array( 'total' ) ) ), $n );
+	$xml2   = dox_pos_xlsx_rows( $cols2, $rows2, $n, array( 'total' ) );
+	$sheet2 = dox_pos_xlsx_sheet( $cols2, array( $xml2 ), max( 1, $rows2 ? $n - 1 : $n ) );
 
 	return dox_pos_xlsx_workbook(
 		array(
@@ -739,7 +742,8 @@ function dox_pos_stock_xlsx( $d ) {
 		array( __( 'Out', 'dox-pos' ), 'out', 'int', 11 ),
 	);
 	$n      = 1;
-	$sheet2 = dox_pos_xlsx_sheet( $cols2, array( dox_pos_xlsx_rows( $cols2, $d['by_reason'], $n, array( 'n', 'in', 'out' ) ) ), $n );
+	$xml2   = dox_pos_xlsx_rows( $cols2, $d['by_reason'], $n, array( 'n', 'in', 'out' ) );
+	$sheet2 = dox_pos_xlsx_sheet( $cols2, array( $xml2 ), max( 1, ! empty( $d['by_reason'] ) ? $n - 1 : $n ) );
 	return dox_pos_xlsx_workbook(
 		array(
 			array( 'name' => __( 'Movements', 'dox-pos' ), 'xml' => $sheet1, 'links' => $links ),

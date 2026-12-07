@@ -399,7 +399,7 @@ tr.off,li.off{opacity:.5}
 .foto .st.ok{background:rgba(46,125,50,.78)}
 .foto.subiendo img{filter:saturate(.6) brightness(.9)}
 .foto select{position:absolute;left:0;right:0;bottom:0;width:100%;border-radius:0;border:0;border-top:1px solid var(--line);padding:6px 22px 6px 8px;font-size:11px;
-  background-color:rgba(255,255,255,.94);background-position:calc(100% - 9px) 50%,calc(100% - 5px) 50%;background-size:4px 4px}
+  background-color:color-mix(in srgb,var(--surface) 94%,transparent);color:var(--ink);background-position:calc(100% - 9px) 50%,calc(100% - 5px) 50%;background-size:4px 4px}
 .foto-add{appearance:none;border:1.5px dashed var(--faint);background:var(--surface);color:var(--primary-text);display:grid;place-content:center;gap:6px;
   font:500 12.5px var(--ui);padding:10px;text-align:center;justify-items:center;transition:var(--press)}
 .foto-add:active{transform:scale(.97)}
@@ -1506,8 +1506,8 @@ table.ped .lnk.items{white-space:normal}
 .saldo .mini+.mini{margin-left:0}
 .lin.libre .thumb{font-size:15px;font-weight:600}
 .lin.libre .qty button[aria-label]{font-size:16px}
-.chk{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer}
-.chk input{width:18px;height:18px;padding:0;flex:none;accent-color:var(--primary)}
+label.chk{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer}
+label.chk input{width:18px;height:18px;padding:0;flex:none;accent-color:var(--primary)}
 .bl.hs li{align-items:center;flex-wrap:wrap}
 .bl.hs li .sub{flex:1 1 160px;font-size:12px;color:var(--muted);white-space:normal}
 .bl.hs li .lnk{text-align:left}
@@ -1515,7 +1515,7 @@ table.ped .lnk.items{white-space:normal}
 table.ped.hsm{width:100%;min-width:0;margin-top:12px} /* el historial de saldo de una clienta: cabe en la ventana, sin el ancho mínimo de las tablas grandes */
 table.hsm td b{font-weight:500}
 table.hsm td.num{white-space:nowrap}
-.card .chk{border:0;padding:4px 0;background:none}
+.card label.chk{border:0;padding:4px 0;background:none}
 .cobro .fila a.go{display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
 
 /* ---------- apartados: plazo y abonos (0.51.0) ---------- */

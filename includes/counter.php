@@ -159,7 +159,7 @@ function dox_pos_counter_quote( $lines, $discount ) {
 	foreach ( $rows as $r ) {
 		$taxes[] = array_sum( WC_Tax::calc_tax( $r[0], $r[1], $included ) );
 		if ( $discount > 0 && $sub > 0 ) {
-			$fee += array_sum( WC_Tax::calc_tax( -$discount * $r[0] / $sub, $r[1], false ) );
+			$fee += array_sum( WC_Tax::calc_tax( -$discount * $r[0] / $sub, $r[1], $included ) );
 		}
 	}
 	$round = 'yes' === get_option( 'woocommerce_tax_round_at_subtotal' );
@@ -355,7 +355,7 @@ function dox_pos_counter_maybe_install() {
 		) {$charset};"
 	);
 	dox_pos_install_counter_role(); // Por si el plugin se subió por archivo sin cambiar de versión.
-	update_option( 'dox_pos_shifts_db', DOX_POS_SHIFTS_DB, false );
+	update_option( 'dox_pos_shifts_db', DOX_POS_SHIFTS_DB, true );
 }
 
 /**
@@ -407,7 +407,9 @@ function dox_pos_counter_open( $float ) {
 	global $wpdb;
 	// Dos toques a la vez (o dos equipos de la misma caja) no abren dos turnos.
 	$lock = 'dox_pos_shift_' . dox_pos_counter_register();
-	$wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $lock ) );
+	if ( ! $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $lock ) ) ) {
+		return new WP_Error( 'dox_pos_ocupado', __( 'The till is being updated on another device. Try again in a moment.', 'dox-pos' ) );
+	}
 	try {
 		return dox_pos_counter_open_locked( $float );
 	} finally {
@@ -514,32 +516,40 @@ function dox_pos_counter_summary( $shift ) {
  */
 function dox_pos_counter_close( $counted, $note = '' ) {
 	global $wpdb;
-	$shift = dox_pos_counter_open_shift();
-	if ( ! $shift ) {
-		return new WP_Error( 'dox_pos_caja_cerrada', __( 'The till is not open.', 'dox-pos' ) );
+	$lock = 'dox_pos_shift_' . dox_pos_counter_register();
+	if ( ! $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $lock ) ) ) {
+		return new WP_Error( 'dox_pos_ocupado', __( 'The till is being updated on another device. Try again in a moment.', 'dox-pos' ) );
 	}
-	$sum  = dox_pos_counter_summary( $shift );
-	$user = dox_pos_counter_actor();
-	$wpdb->update( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		$wpdb->prefix . 'dox_pos_shifts',
-		array(
-			'status'      => 'closed',
-			'closed_at'   => current_time( 'mysql', true ),
-			'closed_by'   => $user->ID,
-			'closed_name' => $user->display_name,
-			'expected'    => $sum['expected'],
-			'counted'     => max( 0, (float) $counted ),
-			'summary'     => wp_json_encode( $sum ),
-			'note'        => sanitize_textarea_field( $note ),
-		),
-		array( 'id' => (int) $shift->id, 'status' => 'open' ) // Si otro equipo la cerró un instante antes, este cierre no lo pisa.
-	);
-	if ( ! $wpdb->rows_affected ) {
-		return new WP_Error( 'dox_pos_caja_cerrada', __( 'The till is not open.', 'dox-pos' ) );
+	try {
+		$shift = dox_pos_counter_open_shift();
+		if ( ! $shift ) {
+			return new WP_Error( 'dox_pos_caja_cerrada', __( 'The till is not open.', 'dox-pos' ) );
+		}
+		$sum  = dox_pos_counter_summary( $shift );
+		$user = dox_pos_counter_actor();
+		$wpdb->update( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$wpdb->prefix . 'dox_pos_shifts',
+			array(
+				'status'      => 'closed',
+				'closed_at'   => current_time( 'mysql', true ),
+				'closed_by'   => $user->ID,
+				'closed_name' => $user->display_name,
+				'expected'    => $sum['expected'],
+				'counted'     => max( 0, (float) $counted ),
+				'summary'     => wp_json_encode( $sum ),
+				'note'        => sanitize_textarea_field( $note ),
+			),
+			array( 'id' => (int) $shift->id, 'status' => 'open' ) // Si otro equipo la cerró un instante antes, este cierre no lo pisa.
+		);
+		if ( ! $wpdb->rows_affected ) {
+			return new WP_Error( 'dox_pos_caja_cerrada', __( 'The till is not open.', 'dox-pos' ) );
+		}
+		$closed = dox_pos_counter_format_shift( dox_pos_counter_get_shift( (int) $shift->id ) );
+		do_action( 'dox_pos_counter_shift_closed', $closed );
+		return $closed;
+	} finally {
+		$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
 	}
-	$closed = dox_pos_counter_format_shift( dox_pos_counter_get_shift( (int) $shift->id ) );
-	do_action( 'dox_pos_counter_shift_closed', $closed );
-	return $closed;
 }
 
 /**
@@ -608,7 +618,17 @@ function dox_pos_counter_order_payments( $order ) {
 function dox_pos_counter_split( $parts, $pay_key, $total, $tendered ) {
 	$methods = dox_pos_counter_payments();
 	$dec     = dox_pos_decimals();
-	$out     = array();
+	$total   = round( max( 0.0, (float) $total ), $dec );
+	// Cortesía o 100 % de descuento (total $0 sin saldo): se registra en la forma elegida con $0.
+	if ( $total <= 0 ) {
+		$k = isset( $methods[ $pay_key ] ) ? $pay_key : array_key_first( $methods );
+		return array(
+			'parts'    => array( array( 'key' => $k, 'title' => $methods[ $k ]['title'], 'amount' => 0.0 ) ),
+			'change'   => 0.0,
+			'tendered' => null,
+		);
+	}
+	$grouped = array();
 	if ( ! $parts ) {
 		$parts = array( array( 'key' => $pay_key, 'amount' => 'efectivo' === $pay_key && null !== $tendered ? $tendered : $total ) );
 	}
@@ -624,8 +644,14 @@ function dox_pos_counter_split( $parts, $pay_key, $total, $tendered ) {
 		if ( 'efectivo' === $key ) {
 			$cash += $amt;
 		}
-		$out[] = array( 'key' => $key, 'title' => $methods[ $key ]['title'], 'amount' => $amt );
+		// Agrupar entradas repetidas de la misma forma de pago evita montos negativos al restar el cambio.
+		if ( isset( $grouped[ $key ] ) ) {
+			$grouped[ $key ]['amount'] = round( $grouped[ $key ]['amount'] + $amt, $dec );
+		} else {
+			$grouped[ $key ] = array( 'key' => $key, 'title' => $methods[ $key ]['title'], 'amount' => $amt );
+		}
 	}
+	$out  = array_values( $grouped );
 	$over = round( $sum - $total, $dec );
 	if ( ! $out || $over < 0 ) {
 		return new WP_Error( 'dox_pos_falta_dinero', sprintf( /* translators: %s: order total */ __( 'The total is %s and the money received does not cover it.', 'dox-pos' ), html_entity_decode( wp_strip_all_tags( wc_price( $total ) ) ) ), array( 'total' => $total ) );
@@ -794,11 +820,14 @@ function dox_pos_counter_refund( $order_id, $lines, $method, $reason = '', $extr
 		if ( is_wp_error( $order ) ) {
 			return $order;
 		}
+		$shift = dox_pos_counter_open_shift();
+		if ( ! $shift && ! current_user_can( 'manage_woocommerce' ) ) {
+			return new WP_Error( 'dox_pos_caja_cerrada', __( 'Open the till before charging.', 'dox-pos' ) );
+		}
 		$r = dox_pos_credit_return( $order->get_id(), $lines, array_merge( (array) $extra, array( 'note' => $reason ) ) );
 		if ( is_wp_error( $r ) ) {
 			return $r;
 		}
-		$shift = dox_pos_counter_open_shift();
 		return array_merge(
 			$r,
 			array(
@@ -848,7 +877,7 @@ function dox_pos_counter_refund_locked( $order_id, $lines, $method, $reason = ''
 	if ( is_wp_error( $order ) ) {
 		return $order;
 	}
-	if ( ! in_array( $order->get_status(), array( 'completed', 'processing' ), true ) ) {
+	if ( ! in_array( $order->get_status(), array( 'completed', 'processing' ), true ) || ( 'cod' === $order->get_payment_method() && ! $order->has_status( 'completed' ) ) ) {
 		return new WP_Error( 'dox_pos_no_devolver', __( 'This order was not paid: there is nothing to return.', 'dox-pos' ) );
 	}
 	$shift = dox_pos_counter_open_shift();
@@ -928,43 +957,63 @@ function dox_pos_counter_refund_locked( $order_id, $lines, $method, $reason = ''
 			return new WP_Error( 'dox_pos_no_efectivo', __( 'This sale was not paid in cash (or that part was already returned): give the money back by the same payment method.', 'dox-pos' ) );
 		}
 	}
-	$user   = dox_pos_counter_actor();
-	// Si se cobró en un lector conectado (el del Pro), el dinero vuelve a la tarjeta aquí, antes de
-	// registrar la devolución: si el banco no la acepta, no queda nada a medias.
-	$paid_back = apply_filters( 'dox_pos_counter_refund_payment', true, $order, $amount, $method );
-	if ( is_wp_error( $paid_back ) ) {
-		return $paid_back;
+	$user       = dox_pos_counter_actor();
+	// Si parte de la devolución vuelve al saldo, tomamos su candado ANTES de devolver dinero a la tarjeta: así un candado ocupado nunca deja una devolución en Stripe sin registrar.
+	$credit_key = $to_saldo > 0 ? (string) $order->get_meta( '_dox_pos_credit_key' ) : '';
+	if ( '' !== $credit_key && ! dox_pos_credit_lock( $credit_key ) ) {
+		return new WP_Error( 'dox_pos_ocupado', __( 'That balance is being used on another device. Try again in a moment.', 'dox-pos' ) );
 	}
-	// Una venta pagada entera con saldo tiene total 0, y WooCommerce la daría por reembolsada entera con
-	// la primera prenda devuelta. Mientras queden prendas por devolver, sigue como estaba.
-	$left_units = 0;
-	foreach ( $order->get_items() as $iid => $it ) {
-		$left_units += (int) $it->get_quantity() - abs( (int) $order->get_qty_refunded_for_item( $iid ) );
-	}
-	$left_units -= array_sum( $want );
-	$keep        = function ( $status ) use ( $left_units ) {
-		return $left_units > 0 ? false : $status;
-	};
-	add_filter( 'woocommerce_order_fully_refunded_status', $keep );
-	$ctx    = dox_pos_stock_context( 'refund', $order->get_id() ); // El kardex: "Reembolso #123".
-	$refund = wc_create_refund(
-		array(
-			'order_id'       => $order->get_id(),
-			'amount'         => $amount,
-			'reason'         => $reason ? sanitize_text_field( $reason ) : __( 'Returned at the counter', 'dox-pos' ),
-			'line_items'     => $items,
-			'restock_items'  => true,   // Las piezas vuelven al inventario.
-			'refund_payment' => false,  // El dinero lo da la tienda: del cajón o en el datáfono.
-		)
-	);
-	dox_pos_stock_context_end( $ctx );
-	remove_filter( 'woocommerce_order_fully_refunded_status', $keep );
-	if ( is_wp_error( $refund ) ) {
-		return $refund;
-	}
-	if ( $to_saldo > 0 ) {
-		/* translators: %s: order number */
-		$to_saldo = dox_pos_credit_give_back( $order, $to_saldo, sprintf( __( 'Return at the counter, order #%s: the part paid with store credit', 'dox-pos' ), $order->get_order_number() ) );
+	try {
+		// Si se cobró en un lector conectado (el del Pro), el dinero vuelve a la tarjeta aquí, antes de
+		// registrar la devolución: si el banco no la acepta, no queda nada a medias.
+		$paid_back = apply_filters( 'dox_pos_counter_refund_payment', true, $order, $amount, $method );
+		if ( is_wp_error( $paid_back ) ) {
+			return $paid_back;
+		}
+		// Leemos lo ya restaurado DESPUÉS de tomar el candado para evitar carreras estrechas.
+		$fresh_pre    = wc_get_order( $order->get_id() );
+		$restored_pre = $fresh_pre instanceof WC_Order ? (float) $fresh_pre->get_meta( '_dox_pos_credit_restored' ) : (float) $order->get_meta( '_dox_pos_credit_restored' );
+		// Una venta pagada entera con saldo tiene total 0, y WooCommerce la daría por reembolsada entera con
+		// la primera prenda devuelta. Mientras queden prendas por devolver, sigue como estaba.
+		$left_units = 0;
+		foreach ( $order->get_items() as $iid => $it ) {
+			$left_units += (int) $it->get_quantity() - abs( (int) $order->get_qty_refunded_for_item( $iid ) );
+		}
+		$left_units -= array_sum( array_map( fn( $it ) => (int) $it['qty'], $items ) ); // Solo las cantidades válidas de líneas de producto.
+		$keep        = function ( $status ) use ( $left_units ) {
+			return $left_units > 0 ? false : $status;
+		};
+		add_filter( 'woocommerce_order_fully_refunded_status', $keep );
+		$ctx = dox_pos_stock_context( 'refund', $order->get_id() ); // El kardex: "Reembolso #123".
+		try {
+			$refund = wc_create_refund(
+				array(
+					'order_id'       => $order->get_id(),
+					'amount'         => $amount,
+					'reason'         => $reason ? sanitize_text_field( $reason ) : __( 'Returned at the counter', 'dox-pos' ),
+					'line_items'     => $items,
+					'restock_items'  => true,   // Las piezas vuelven al inventario.
+					'refund_payment' => false,  // El dinero lo da la tienda: del cajón o en el datáfono.
+				)
+			);
+		} finally {
+			dox_pos_stock_context_end( $ctx );
+			remove_filter( 'woocommerce_order_fully_refunded_status', $keep );
+		}
+		if ( is_wp_error( $refund ) ) {
+			return $refund;
+		}
+		if ( $to_saldo > 0 ) {
+			$after_refund  = wc_get_order( $order->get_id() );
+			$auto_restored = $after_refund ? round( (float) $after_refund->get_meta( '_dox_pos_credit_restored' ) - $restored_pre, $dec ) : 0.0;
+			/* translators: %s: order number */
+			$manual   = dox_pos_credit_give_back( $order, max( 0.0, round( $to_saldo - $auto_restored, $dec ) ), sprintf( __( 'Return at the counter, order #%s: the part paid with store credit', 'dox-pos' ), $order->get_order_number() ) );
+			$to_saldo = round( max( 0.0, $auto_restored ) + $manual, $dec );
+		}
+	} finally {
+		if ( '' !== $credit_key ) {
+			dox_pos_credit_unlock( $credit_key );
+		}
 	}
 	$refund->update_meta_data( '_dox_pos_refund_method', 'efectivo' === $method ? 'efectivo' : 'original' );
 	$refund->update_meta_data( '_dox_pos_seller_name', $user->display_name );
@@ -1027,7 +1076,8 @@ function dox_pos_rest_counter_shift() {
 
 function dox_pos_rest_counter_shift_open( WP_REST_Request $request ) {
 	$b = (array) $request->get_json_params();
-	return rest_ensure_response( array( 'shift' => dox_pos_counter_format_shift( dox_pos_counter_open( (float) wc_format_decimal( $b['float'] ?? 0 ) ) ) ) );
+	$r = dox_pos_counter_open( (float) wc_format_decimal( $b['float'] ?? 0 ) );
+	return dox_pos_rest_out( is_wp_error( $r ) ? $r : array( 'shift' => dox_pos_counter_format_shift( $r ) ) );
 }
 
 function dox_pos_rest_counter_shift_close( WP_REST_Request $request ) {

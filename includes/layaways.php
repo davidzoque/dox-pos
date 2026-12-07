@@ -249,7 +249,8 @@ function dox_pos_layaway_add_deposit( $order_id, $amount, $payment, $ref = '' ) 
 	if ( ! dox_pos_is_layaway( $order ) || ( '' === (string) $ref && ! dox_pos_layaway_open( $order ) ) ) {
 		return new WP_Error( 'dox_pos_estado', __( 'That order is no longer on layaway.', 'dox-pos' ) );
 	}
-	$key = dox_pos_credit_key( $order->get_billing_phone() );
+	$key = (string) $order->get_meta( '_dox_pos_credit_key' );
+	$key = '' !== $key ? $key : dox_pos_credit_key( $order->get_billing_phone() );
 	if ( '' === $key ) {
 		return new WP_Error( 'dox_pos_telefono', __( 'A deposit on a layaway needs the customer’s phone number.', 'dox-pos' ) );
 	}
@@ -304,9 +305,10 @@ function dox_pos_layaway_add_deposit_locked( $order_id, $amount, $payment, $ref,
 		/* translators: %s: layaway order number */
 		'deposit'  => array( 'name' => sprintf( __( 'Deposit on layaway #%s', 'dox-pos' ), $num ), 'amount' => $amount ),
 		'channel'  => (string) $order->get_meta( '_dox_pos_channel' ),
-		'currency' => $order->get_currency(), // El abono se cobra en la moneda del apartado.
-		'payment'  => $pay_key,
-		'customer' => array(
+		'currency'   => $order->get_currency(), // El abono se cobra en la moneda del apartado.
+		'credit_key' => $key, // Misma clave de saldo del apartado aunque se haya editado el teléfono o sea extranjero.
+		'payment'    => $pay_key,
+		'customer'   => array(
 			'name'     => trim( $order->get_billing_first_name() . ' ' . $order->get_billing_last_name() ),
 			'phone'    => $order->get_billing_phone(),
 			'state'    => $order->get_billing_state(),

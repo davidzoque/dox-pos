@@ -2291,6 +2291,17 @@ function dox_pos_create_product( $data ) {
 		delete_post_meta( $im['id'], '_dox_pos_pending' );
 		wp_update_post( array( 'ID' => $im['id'], 'post_parent' => $pid ) );
 	}
+	// Si se crearon colores nuevos ("n:..."), traducimos sus claves en real_qty al term_id real antes de guardar tallas reales.
+	if ( ! empty( $data['real_qty'] ) && is_array( $data['real_qty'] ) ) {
+		foreach ( $colors as $ckey => $cterm ) {
+			if ( $cterm instanceof WP_Term && (string) $ckey !== (string) $cterm->term_id ) {
+				$data = dox_pos_rename_column( $data, (string) $ckey, (string) $cterm->term_id );
+			}
+		}
+	}
+	if ( function_exists( 'dox_pos_real_qty_save' ) ) {
+		dox_pos_real_qty_save( $pid, $data );
+	}
 	do_action( 'dox_pos_product_saved', $pid, $data, true ); // Los añadidos (el Pro: las traducciones, los precios por zona) guardan lo suyo.
 	delete_transient( 'dox_pos_product_form' );
 	delete_transient( 'dox_pos_variation_taxes' ); // Puede usar un atributo que hasta ahora no usaba ninguna variación.
@@ -3088,7 +3099,10 @@ function dox_pos_product_card( $id ) {
 	if ( ! $p ) {
 		return new WP_Error( 'dox_pos_no_existe', __( 'That product does not exist.', 'dox-pos' ) );
 	}
-	$card = dox_pos_format_product( $p->get_id() );
+	$card = dox_pos_format_product( $p->get_id(), true );
+	if ( ! $card ) {
+		return new WP_Error( 'dox_pos_no_existe', __( 'That product does not exist.', 'dox-pos' ) );
+	}
 	$cats = array();
 	foreach ( $p->get_category_ids() as $cid ) {
 		$t = get_term( $cid, 'product_cat' );
@@ -3179,7 +3193,7 @@ function dox_pos_common_price( $variations ) {
  */
 function dox_pos_update_product( $id, $data ) {
 	$p = wc_get_product( (int) $id );
-	if ( ! $p || ! in_array( $p->get_type(), array( 'simple', 'variable' ), true ) ) {
+	if ( ! $p || 'trash' === $p->get_status() || ! in_array( $p->get_type(), array( 'simple', 'variable' ), true ) ) {
 		return new WP_Error( 'dox_pos_no_editable', __( 'That product cannot be edited from the register.', 'dox-pos' ) );
 	}
 	$s     = dox_pos_products_settings();
@@ -3637,6 +3651,17 @@ function dox_pos_update_product( $id, $data ) {
 		// Lo editado desde la caja se queda con las filas y columnas con las que se editó (dox_pos_product_axes()).
 		update_post_meta( $pid, '_dox_pos_axes', array( (string) $model['size_attr'], (string) $model['color_attr'] ) );
 	}
+	// Traducimos claves temporales de colores nuevos ("n:...") al term_id real antes de guardar las prendas por talla real.
+	if ( ! empty( $data['real_qty'] ) && is_array( $data['real_qty'] ) ) {
+		foreach ( $colors as $ckey => $cterm ) {
+			if ( $cterm instanceof WP_Term && (string) $ckey !== (string) $cterm->term_id ) {
+				$data = dox_pos_rename_column( $data, (string) $ckey, (string) $cterm->term_id );
+			}
+		}
+	}
+	if ( function_exists( 'dox_pos_real_qty_save' ) ) {
+		dox_pos_real_qty_save( $pid, $data );
+	}
 	do_action( 'dox_pos_product_saved', $pid, $data, false ); // Los añadidos (el Pro: las traducciones, los precios por zona) guardan lo suyo.
 	delete_transient( 'dox_pos_product_form' );
 	delete_transient( 'dox_pos_variation_taxes' ); // Puede usar un atributo que hasta ahora no usaba ninguna variación.
@@ -3931,6 +3956,13 @@ function dox_pos_variations_reserved( $ids, $key = '_variation_id' ) {
 	foreach ( dox_pos_variations_orders( $ids, array( 'pending', 'on-hold' ), $key ) as $oid ) { // Apartados y pagos sin terminar.
 		$o       = wc_get_order( $oid );
 		$found[] = '#' . ( $o ? $o->get_order_number() : $oid );
+	}
+	// En estado fallido solo reservan los apartados aún abiertos (no pagos web rechazados viejos, que WooCommerce nunca cancela).
+	foreach ( dox_pos_variations_orders( $ids, array( 'failed' ), $key ) as $oid ) {
+		$o = wc_get_order( $oid );
+		if ( $o && function_exists( 'dox_pos_layaway_open' ) && dox_pos_layaway_open( $o ) ) {
+			$found[] = '#' . $o->get_order_number();
+		}
 	}
 	if ( ! $found && function_exists( 'wc_get_held_stock_quantity' ) ) {
 		foreach ( array_filter( array_map( 'intval', (array) $ids ) ) as $vid ) {

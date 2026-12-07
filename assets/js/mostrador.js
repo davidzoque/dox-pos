@@ -159,6 +159,7 @@
 		const tel = $("#m-tel").value.trim();
 		if (tel.replace(/\D/g, "").length < 7) { m.saldo = null; m.usar = 0; pintarSum(); return; }
 		if (tel === saldoPedido) return;
+		if (saldoPedido) m.usar = 0; // Al cambiar de teléfono, nunca se aplica sin confirmar el saldo de otra clienta.
 		saldoPedido = tel;
 		try {
 			const d = await api("credit?phone=" + encodeURIComponent(tel));
@@ -719,7 +720,7 @@
 		if (t.credit && t.total <= 0) return todoConSaldo(t);
 		if (cobroTarjeta) {
 			const ref = uuid();
-			return cobroTarjeta({ total: t.total, quote: t, ref: ref, lines: lineasPayload(), discount: descMonto(), lineas: m.lineas, registrar: (extra) => registrar("tarjeta", null, t.total, null, Object.assign({ ref: ref }, extra)) });
+			return cobroTarjeta({ total: t.total, credit: t.credit || 0, quote: t, ref: ref, lines: lineasPayload(), discount: descMonto(), lineas: m.lineas, registrar: (extra) => registrar("tarjeta", null, t.total, null, Object.assign({ ref: ref }, extra)) });
 		}
 		modal('<div class="total"><span>' + esc(PAGOS.tarjeta || __("Card", "dox-pos")) + "</span><b>" + dinero(t.total) + '</b></div><p class="mp">' + esc(__("Charge it on the shop’s card machine. When the payment goes through, record the sale.", "dox-pos")) + '</p><div class="fila"><button type="button" class="go alt" id="m-no">' + esc(__("Back", "dox-pos")) + '</button><button type="button" class="go" id="mc-ok">' + esc(__("Paid: record the sale", "dox-pos")) + "<kbd>Enter</kbd></button></div>", "cobro");
 		$("#m-no").onclick = () => cerrarModal(false);
@@ -1033,7 +1034,7 @@
 	// se lleva al campo del lector para que la lectura no se pierda.
 	function teclado(e) {
 		if (D.pestañaActual() !== "mostrador") return;
-		if (!$("#modal").hidden) return; // Las ventanas llevan sus propias teclas.
+		if (!$("#modal").hidden || ($("#sheet") && !$("#sheet").hidden) || ($("#masheet") && !$("#masheet").hidden) || ($("#gearmenu") && !$("#gearmenu").hidden)) return; // Las ventanas, hojas y menús llevan sus propias teclas.
 		const k = e.key;
 		const acciones = { F2: () => { $("#m-q").focus(); $("#m-q").select(); }, F3: () => devolucion(), F4: efectivo, F6: tarjeta, F7: otro, F8: verEspera, F9: descuento };
 		if (acciones[k]) { e.preventDefault(); acciones[k](); return; }

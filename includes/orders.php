@@ -257,7 +257,7 @@ function dox_pos_apply_backdate( $order, $backdate, $user ) {
 function dox_pos_create_order( $data, $hold ) {
 	// La moneda del pedido no la elige la caja: es la de su zona. Solo la pone el abono a un apartado (layaways.php),
 	// que no pasa por aquí. Así un cliente de la API no puede registrar una venta en otra moneda que sus precios.
-	unset( $data['currency'] );
+	unset( $data['currency'], $data['credit_key'] );
 	$cust = is_array( $data['customer'] ?? null ) ? $data['customer'] : array();
 	// El abono al apartar, revisado antes de crear nada (y antes del candado): con qué entra y a nombre de quién.
 	$hd     = $hold && is_array( $data['hold_deposit'] ?? null ) ? $data['hold_deposit'] : null;
@@ -275,7 +275,7 @@ function dox_pos_create_order( $data, $hold ) {
 	}
 	// Con pago con saldo, la clienta queda bloqueada mientras se crea el pedido: otra caja que quisiera
 	// gastar el mismo saldo a la vez espera a que este termine y ve lo que queda.
-	$key  = (float) ( $data['credit'] ?? 0 ) > 0 ? dox_pos_credit_key( (string) ( $cust['phone'] ?? '' ) ) : '';
+	$key  = (float) dox_pos_parse_money( $data['credit'] ?? 0 ) > 0 ? dox_pos_credit_key( (string) ( $cust['phone'] ?? '' ) ) : '';
 	if ( '' !== $key && ! dox_pos_credit_lock( $key ) ) {
 		return new WP_Error( 'dox_pos_ocupado', __( 'That balance is being used on another device. Try again in a moment.', 'dox-pos' ) );
 	}
@@ -429,7 +429,7 @@ function dox_pos_create_order_locked( $data, $hold ) {
 		'country'    => dox_pos_country(),
 	);
 	// El saldo se lleva por teléfono: sin él no hay a quién abonarle ni de quién gastar.
-	$credit_key = dox_pos_credit_key( $address['phone'] );
+	$credit_key = ! empty( $data['credit_key'] ) ? sanitize_text_field( (string) $data['credit_key'] ) : dox_pos_credit_key( $address['phone'] );
 	if ( ( $deposit || $credit_want > 0 ) && '' === $credit_key ) {
 		return new WP_Error( 'dox_pos_telefono', __( 'Store credit is kept by phone number: write the customer’s phone.', 'dox-pos' ) );
 	}
@@ -483,6 +483,7 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	}
 	// Las líneas sin producto. El precio escrito es lo que paga la clienta: si la tienda pone sus precios
 	// con impuesto incluido, la línea lleva el precio sin él, como hace WooCommerce con un producto.
+	$free_images = array();
 	foreach ( $free as $f ) {
 		$gross = $f['price'] * $f['qty'];
 		$net   = $gross;
@@ -497,18 +498,19 @@ function dox_pos_create_order_locked( $data, $hold ) {
 		$item->add_meta_data( '_dox_pos_free', 1, true );
 		if ( $f['image'] ) {
 			$item->add_meta_data( '_dox_pos_image', $f['image'], true );
-			delete_post_meta( $f['image'], '_dox_pos_pending' ); // Ya es de la venta: la limpieza diaria no la borra.
+			$free_images[] = $f['image']; // Se desmarca como pendiente solo cuando el pedido queda firme.
 		}
 		$order->add_item( $item );
 	}
+	$discount_fee = null;
 	if ( $discount > 0 ) {
-		$fee = new WC_Order_Item_Fee();
-		$fee->set_name( __( 'Discount', 'dox-pos' ) );
-		$fee->set_amount( -$discount );
-		$fee->set_total( -$discount );
-		$fee->set_tax_status( 'none' );
-		$fee->add_meta_data( '_dox_pos_fee', 'discount', true );
-		$order->add_item( $fee );
+		$discount_fee = new WC_Order_Item_Fee();
+		$discount_fee->set_name( __( 'Discount', 'dox-pos' ) );
+		$discount_fee->set_amount( -$discount );
+		$discount_fee->set_total( -$discount );
+		$discount_fee->set_tax_status( 'none' );
+		$discount_fee->add_meta_data( '_dox_pos_fee', 'discount', true );
+		$order->add_item( $discount_fee );
 	}
 	if ( $deposit ) {
 		dox_pos_add_deposit_fee( $order, $deposit['name'], $deposit['amount'] );
@@ -555,6 +557,19 @@ function dox_pos_create_order_locked( $data, $hold ) {
 		return new WP_Error( 'dox_pos_moneda', sprintf( __( 'This layaway is in %s and the register cannot charge in that currency now. Nothing was charged.', 'dox-pos' ), $want ) );
 	}
 	$order->calculate_totals();
+	// En tiendas con precios impuesto incluido, WooCommerce calcula impuesto negativo sobre el descuento en proporción a todas
+	// las líneas positivas (productos, envío, abonos). Ajustamos el monto neto usando esa tasa efectiva real para que descuento + impuesto = -$discount exacto.
+	if ( $discount_fee instanceof WC_Order_Item_Fee && wc_tax_enabled() && wc_prices_include_tax() ) {
+		// Usamos los impuestos crudos sin redondear y el total real del fee (por si WooCommerce recortó un descuento > 84 % en la primera pasada).
+		$fee_tax  = array_sum( array_map( 'floatval', (array) ( $discount_fee->get_taxes()['total'] ?? array() ) ) );
+		$fee_base = abs( (float) $discount_fee->get_total() );
+		if ( $fee_tax < 0 && $fee_base > 0 ) {
+			$fee_net = $discount / ( 1.0 + ( -$fee_tax / $fee_base ) );
+			$discount_fee->set_amount( -$fee_net );
+			$discount_fee->set_total( -$fee_net );
+			$order->calculate_totals();
+		}
+	}
 	// El pago con saldo, ya con el total (impuestos incluidos): como mucho lo que la clienta tiene y lo
 	// que cuesta la venta (un abono no se paga con saldo). Si mientras tanto gastó parte en otra caja,
 	// se avisa en vez de cobrar menos de lo que se dijo.
@@ -657,7 +672,10 @@ function dox_pos_create_order_locked( $data, $hold ) {
 		}
 	}
 
-	// El pedido ya quedó: ahora sí se apunta en el saldo lo que abona y lo que gasta.
+	// El pedido ya quedó firme: soltamos las fotos pendientes y apuntamos el saldo.
+	foreach ( $free_images as $img_id ) {
+		delete_post_meta( $img_id, '_dox_pos_pending' ); // Ya es de la venta: la limpieza diaria no la borra.
+	}
 	dox_pos_credit_post_order( $order );
 
 	$who = $counter
@@ -901,10 +919,12 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 	if ( is_wp_error( $order ) ) {
 		return $order;
 	}
-	// Un apartado se cobra, se libera o se cancela con la clienta bloqueada, como al abonar: así un abono
-	// que entra a la vez desde otro aparato no se queda fuera de lo que vuelve al saldo.
-	if ( ! $locked && in_array( $action, array( 'paid', 'release', 'cancel' ), true ) && dox_pos_is_layaway( $order ) ) {
-		$key = dox_pos_credit_key( $order->get_billing_phone() );
+	// Apartados, pedidos pagados con saldo y abonos al saldo se operan con la clienta bloqueada.
+	$needs_credit_lock = in_array( $action, array( 'paid', 'release', 'cancel' ), true )
+		&& ( dox_pos_is_layaway( $order ) || ( 'cancel' === $action && ( '' !== (string) $order->get_meta( '_dox_pos_credit_key' ) || dox_pos_order_credit_used( $order ) > 0 || dox_pos_order_deposit( $order ) > 0 ) ) );
+	if ( ! $locked && $needs_credit_lock ) {
+		$key = (string) $order->get_meta( '_dox_pos_credit_key' );
+		$key = '' !== $key ? $key : dox_pos_credit_key( $order->get_billing_phone() );
 		if ( '' !== $key ) {
 			if ( ! dox_pos_credit_lock( $key ) ) {
 				return new WP_Error( 'dox_pos_ocupado', __( 'That balance is being used on another device. Try again in a moment.', 'dox-pos' ) );
@@ -923,165 +943,179 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 	$boss = current_user_can( 'manage_woocommerce' ); // Administradores y gerentes de tienda.
 	// Los correos al administrador sobran también aquí: el cambio lo acaba de hacer la tienda misma
 	// desde la caja (WooCommerce avisa "Pedido cancelado" hasta cuando lo cancela uno mismo).
-	foreach ( array( 'new_order', 'cancelled_order', 'failed_order' ) as $mail ) {
+	$muted_mails = array( 'new_order', 'cancelled_order', 'failed_order' );
+	foreach ( $muted_mails as $mail ) {
 		add_filter( 'woocommerce_email_enabled_' . $mail, '__return_false' );
 	}
-	switch ( $action ) {
-		case 'paid':
-			// En la web, "fallido" es un pago que la pasarela rechazó y que puede haber entrado por otro lado.
-			if ( ! $order->has_status( array( 'on-hold', 'pending', 'failed' ) ) ) {
-				return new WP_Error( 'dox_pos_estado', $caja ? __( 'That order is no longer on layaway.', 'dox-pos' ) : __( 'That order is no longer awaiting payment.', 'dox-pos' ) );
-			}
-			// Dar por pagado un pedido de la web (un pago que la pasarela no confirmó) es decisión de quien administra.
-			if ( ! $caja && ! $boss ) {
-				return new WP_Error( 'dox_pos_permiso', __( 'Only administrators and shop managers can confirm the payment of a website order.', 'dox-pos' ) );
-			}
-			// Un apartado: se cobra lo que falta, con la forma de pago con que entró.
-			if ( $caja && dox_pos_is_layaway( $order ) ) {
-				$done = dox_pos_layaway_complete( $order, (string) ( $extra['payment'] ?? '' ) );
-				if ( is_wp_error( $done ) ) {
-					return $done;
+	try {
+		switch ( $action ) {
+			case 'paid':
+				// En la web, "fallido" es un pago que la pasarela rechazó y que puede haber entrado por otro lado.
+				if ( ! $order->has_status( array( 'on-hold', 'pending', 'failed' ) ) ) {
+					return new WP_Error( 'dox_pos_estado', $caja ? __( 'That order is no longer on layaway.', 'dox-pos' ) : __( 'That order is no longer awaiting payment.', 'dox-pos' ) );
+				}
+				// Dar por pagado un pedido de la web (un pago que la pasarela no confirmó) es decisión de quien administra.
+				if ( ! $caja && ! $boss ) {
+					return new WP_Error( 'dox_pos_permiso', __( 'Only administrators and shop managers can confirm the payment of a website order.', 'dox-pos' ) );
+				}
+				// Un apartado: se cobra lo que falta, con la forma de pago con que entró.
+				if ( $caja && dox_pos_is_layaway( $order ) ) {
+					$done = dox_pos_layaway_complete( $order, (string) ( $extra['payment'] ?? '' ) );
+					if ( is_wp_error( $done ) ) {
+						return $done;
+					}
+					break;
+				}
+				as_unschedule_all_actions( 'dox_pos_release_hold', array( 'order_id' => $order->get_id() ), 'dox-pos' );
+				$order->delete_meta_data( '_dox_pos_hold_until' );
+				$order->add_order_note( sprintf( /* translators: %s: who confirmed it */ __( 'Payment confirmed from the register by %s.', 'dox-pos' ), $who ) );
+				$order->payment_complete();
+				break;
+			case 'deposit':
+				$r = dox_pos_layaway_add_deposit( $order->get_id(), $extra['amount'] ?? '', (string) ( $extra['payment'] ?? '' ), (string) ( $extra['ref'] ?? '' ) );
+				if ( is_wp_error( $r ) ) {
+					return $r;
 				}
 				break;
-			}
-			as_unschedule_all_actions( 'dox_pos_release_hold', array( 'order_id' => $order->get_id() ), 'dox-pos' );
-			$order->delete_meta_data( '_dox_pos_hold_until' );
-			$order->add_order_note( sprintf( /* translators: %s: who confirmed it */ __( 'Payment confirmed from the register by %s.', 'dox-pos' ), $who ) );
-			$order->payment_complete();
-			break;
-		case 'deposit':
-			$r = dox_pos_layaway_add_deposit( $order->get_id(), $extra['amount'] ?? '', (string) ( $extra['payment'] ?? '' ), (string) ( $extra['ref'] ?? '' ) );
-			if ( is_wp_error( $r ) ) {
-				return $r;
-			}
-			break;
-		case 'deadline':
-			$r = dox_pos_layaway_change_deadline( $order, $extra['hours'] ?? null );
-			if ( is_wp_error( $r ) ) {
-				return $r;
-			}
-			break;
-		case 'release':
-			// Liberar es solo para los apartados de la caja; un pedido de la web se anula.
-			if ( ! $caja || ! $order->has_status( array( 'on-hold', 'pending', 'failed' ) ) ) {
-				return new WP_Error( 'dox_pos_estado', __( 'That order is no longer on layaway.', 'dox-pos' ) );
-			}
-			$ok = dox_pos_layaway_refund_check( $extra );
-			if ( is_wp_error( $ok ) ) {
-				return $ok;
-			}
-			as_unschedule_all_actions( 'dox_pos_release_hold', array( 'order_id' => $order->get_id() ), 'dox-pos' );
-			$ctx = dox_pos_stock_context( 'release', $order->get_id() );
-			$order->update_status( 'cancelled', sprintf( /* translators: %s: who released it */ __( 'Layaway released from the register by %s.', 'dox-pos' ), $who ) );
-			dox_pos_stock_context_end( $ctx );
-			// Sus abonos ya volvieron al saldo de la clienta (credit.php); si la tienda prefiere devolver el dinero, se devuelve.
-			if ( ! empty( $extra['refund'] ) ) {
-				$warn = dox_pos_layaway_refund_warning( dox_pos_layaway_refund_deposits( wc_get_order( $order->get_id() ), (string) ( $extra['refund_payment'] ?? '' ) ) );
-			}
-			break;
-		case 'shipped':
-			if ( ! $order->has_status( 'processing' ) ) {
-				return new WP_Error( 'dox_pos_estado', __( 'Only an order that is ready to ship can be marked as shipped.', 'dox-pos' ) );
-			}
-			$carrier  = sanitize_text_field( $extra['carrier'] ?? '' );
-			$guide    = sanitize_text_field( $extra['tracking'] ?? '' );
-			$tracking = trim( $carrier . ' ' . $guide );
-			if ( $tracking ) {
-				$order->update_meta_data( '_dox_pos_tracking', $tracking );
-				$order->update_meta_data( '_dox_pos_carrier', $carrier );
-				$order->update_meta_data( '_dox_pos_guide', $guide );
-				$url = dox_pos_tracking_url( $carrier, $guide );
-				if ( '' !== $url ) {
-					$order->update_meta_data( '_dox_pos_tracking_url', $url );
-				} else {
-					$order->delete_meta_data( '_dox_pos_tracking_url' );
+			case 'deadline':
+				$r = dox_pos_layaway_change_deadline( $order, $extra['hours'] ?? null );
+				if ( is_wp_error( $r ) ) {
+					return $r;
 				}
-			}
-			$order->update_status( 'enviado', sprintf( /* translators: 1: tracking number, 2: who marked it */ __( 'Shipped. %1$s Marked by %2$s.', 'dox-pos' ), $tracking, $who ) );
-			$ship = dox_pos_ship_notify( $order ); // El correo a la clienta (si tiene) y el WhatsApp listo.
-			break;
-		case 'delivered':
-			if ( ! $order->has_status( array( 'enviado', 'processing' ) ) ) {
-				return new WP_Error( 'dox_pos_estado', __( 'That order is not on its way.', 'dox-pos' ) );
-			}
-			$order->update_status( 'completed', sprintf( /* translators: %s: who marked it */ __( 'Delivered. Marked by %s.', 'dox-pos' ), $who ) );
-			break;
-		case 'cancel':
-			if ( $order->has_status( array( 'cancelled', 'refunded' ) ) ) {
-				return new WP_Error( 'dox_pos_estado', __( 'That order was already cancelled.', 'dox-pos' ) );
-			}
-			// El rol Caja anula lo que está abierto (apartados, sin pagar, por enviar); lo enviado o entregado, solo quien administra.
-			if ( ! $boss && ! $order->has_status( array( 'pending', 'on-hold', 'failed', 'processing' ) ) ) {
-				return new WP_Error( 'dox_pos_permiso', __( 'Only administrators and shop managers can cancel an order that was already shipped or delivered.', 'dox-pos' ) );
-			}
-			// Un abono de un apartado que sigue en pie no se anula suelto: se libera o se cancela el apartado.
-			$of = wc_get_order( (int) $order->get_meta( '_dox_pos_layaway_of' ) );
-			if ( $of && dox_pos_layaway_open( $of ) ) {
-				/* translators: %s: layaway order number */
-				return new WP_Error( 'dox_pos_estado', sprintf( __( 'This is a deposit on layaway #%s. To give it back, release the layaway.', 'dox-pos' ), $of->get_order_number() ) );
-			}
-			$layaway = $caja && dox_pos_is_layaway( $order );
-			if ( $layaway ) {
+				break;
+			case 'release':
+				// Liberar es solo para los apartados de la caja; un pedido de la web se anula.
+				if ( ! $caja || ! $order->has_status( array( 'on-hold', 'pending', 'failed' ) ) ) {
+					return new WP_Error( 'dox_pos_estado', __( 'That order is no longer on layaway.', 'dox-pos' ) );
+				}
 				$ok = dox_pos_layaway_refund_check( $extra );
 				if ( is_wp_error( $ok ) ) {
 					return $ok;
 				}
-			}
-			$can = dox_pos_credit_can_cancel( $order ); // Un abono cuyo saldo ya se gastó no se anula sin más.
-			if ( is_wp_error( $can ) ) {
-				return $can;
-			}
-			as_unschedule_all_actions( 'dox_pos_release_hold', array( 'order_id' => $order->get_id() ), 'dox-pos' );
-			$order->update_status( 'cancelled', sprintf( /* translators: %s: who voided it */ __( 'Cancelled from the register by %s. The stock goes back.', 'dox-pos' ), $who ) );
-			if ( $layaway && ! empty( $extra['refund'] ) ) {
-				$warn = dox_pos_layaway_refund_warning( dox_pos_layaway_refund_deposits( wc_get_order( $order->get_id() ), (string) ( $extra['refund_payment'] ?? '' ) ) );
-			}
-			break;
-		case 'loss':
-			// La pérdida: lo que ese pedido costó de más (un envío más caro de lo cobrado, un flete
-			// devuelto, un arreglo). En cualquier estado, que a veces se sabe después de entregar. Con
-			// 0 se quita. Solo quien administra la tienda.
-			if ( ! dox_pos_can_see_losses() ) {
-				return new WP_Error( 'dox_pos_permiso', __( 'Only administrators and shop managers can note a loss.', 'dox-pos' ) );
-			}
-			$amount = dox_pos_parse_money( $extra['amount'] ?? '' );
-			$amount = null === $amount ? 0.0 : max( 0.0, $amount );
-			$note   = sanitize_text_field( $extra['note'] ?? '' );
-			$was    = dox_pos_order_loss( $order );
-			if ( $amount > 0 ) {
-				$order->update_meta_data( '_dox_pos_loss', wc_format_decimal( $amount, 2 ) );
-				$order->update_meta_data( '_dox_pos_loss_note', $note );
-				$order->add_order_note( trim( sprintf( /* translators: 1: amount, 2: who noted it, 3: reason */ __( 'Loss of %1$s noted from the register by %2$s. %3$s', 'dox-pos' ), dox_pos_money( $amount, $order->get_currency() ), $who, $note ) ) );
-			} else {
-				$order->delete_meta_data( '_dox_pos_loss' );
-				$order->delete_meta_data( '_dox_pos_loss_note' );
-				if ( $was > 0 ) {
-					$order->add_order_note( sprintf( /* translators: %s: who removed it */ __( 'Loss removed from the register by %s.', 'dox-pos' ), $who ) );
+				as_unschedule_all_actions( 'dox_pos_release_hold', array( 'order_id' => $order->get_id() ), 'dox-pos' );
+				$ctx = dox_pos_stock_context( 'release', $order->get_id() );
+				try {
+					$order->update_status( 'cancelled', sprintf( /* translators: %s: who released it */ __( 'Layaway released from the register by %s.', 'dox-pos' ), $who ) );
+				} finally {
+					dox_pos_stock_context_end( $ctx );
 				}
-			}
-			$order->save();
-			break;
-		case 'photo':
-			// Poner o cambiar la foto de lo que se vendió sin producto (un personalizado) después de la venta.
-			// La foto ya subió por sale/image y sigue pendiente; aquí pasa a ser de la línea. La anterior se
-			// queda en la biblioteca de medios: no se borra nada.
-			$item = $order->get_item( (int) ( $extra['line'] ?? 0 ) );
-			if ( ! $item instanceof WC_Order_Item_Product || ! $item->get_meta( '_dox_pos_free' ) ) {
-				return new WP_Error( 'dox_pos_foto', __( 'Only what was sold without a product takes a photo here.', 'dox-pos' ) );
-			}
-			$image = (int) ( $extra['image'] ?? 0 );
-			if ( ! dox_pos_line_image_ok( $image ) ) {
-				return new WP_Error( 'dox_pos_foto', __( 'That photo is not pending.', 'dox-pos' ) );
-			}
-			$item->update_meta_data( '_dox_pos_image', $image );
-			$item->save();
-			delete_post_meta( $image, '_dox_pos_pending' ); // Ya es de la venta: la limpieza diaria no la borra.
-			/* translators: 1: line name, 2: who changed it */
-			$order->add_order_note( sprintf( __( 'Photo of “%1$s” added from the register by %2$s.', 'dox-pos' ), $item->get_name(), $who ) );
-			$order->save();
-			break;
-		default:
-			return new WP_Error( 'dox_pos_accion', __( 'Unknown action.', 'dox-pos' ) );
+				// Sus abonos ya volvieron al saldo de la clienta (credit.php); si la tienda prefiere devolver el dinero, se devuelve.
+				if ( ! empty( $extra['refund'] ) ) {
+					$warn = dox_pos_layaway_refund_warning( dox_pos_layaway_refund_deposits( wc_get_order( $order->get_id() ), (string) ( $extra['refund_payment'] ?? '' ) ) );
+				}
+				break;
+			case 'shipped':
+				if ( ! $order->has_status( 'processing' ) ) {
+					return new WP_Error( 'dox_pos_estado', __( 'Only an order that is ready to ship can be marked as shipped.', 'dox-pos' ) );
+				}
+				$carrier  = sanitize_text_field( $extra['carrier'] ?? '' );
+				$guide    = sanitize_text_field( $extra['tracking'] ?? '' );
+				$tracking = trim( $carrier . ' ' . $guide );
+				if ( $tracking ) {
+					$order->update_meta_data( '_dox_pos_tracking', $tracking );
+					$order->update_meta_data( '_dox_pos_carrier', $carrier );
+					$order->update_meta_data( '_dox_pos_guide', $guide );
+					$url = dox_pos_tracking_url( $carrier, $guide );
+					if ( '' !== $url ) {
+						$order->update_meta_data( '_dox_pos_tracking_url', $url );
+					} else {
+						$order->delete_meta_data( '_dox_pos_tracking_url' );
+					}
+				}
+				$order->update_status( 'enviado', sprintf( /* translators: 1: tracking number, 2: who marked it */ __( 'Shipped. %1$s Marked by %2$s.', 'dox-pos' ), $tracking, $who ) );
+				$ship = dox_pos_ship_notify( $order ); // El correo a la clienta (si tiene) y el WhatsApp listo.
+				break;
+			case 'delivered':
+				if ( ! $order->has_status( array( 'enviado', 'processing' ) ) ) {
+					return new WP_Error( 'dox_pos_estado', __( 'That order is not on its way.', 'dox-pos' ) );
+				}
+				$order->update_status( 'completed', sprintf( /* translators: %s: who marked it */ __( 'Delivered. Marked by %s.', 'dox-pos' ), $who ) );
+				break;
+			case 'cancel':
+				if ( $order->has_status( array( 'cancelled', 'refunded' ) ) ) {
+					return new WP_Error( 'dox_pos_estado', __( 'That order was already cancelled.', 'dox-pos' ) );
+				}
+				// El rol Caja anula lo abierto de la caja; lo enviado/entregado y los pedidos web ya pagados, solo quien administra.
+				if ( ! $boss && ( ! $order->has_status( array( 'pending', 'on-hold', 'failed', 'processing' ) ) || ( ! $caja && $order->has_status( 'processing' ) && 'cod' !== $order->get_payment_method() ) ) ) {
+					return new WP_Error( 'dox_pos_permiso', __( 'Only administrators and shop managers can cancel an order that was already shipped or delivered.', 'dox-pos' ) );
+				}
+				// Un abono ligado a un apartado abierto o ya pagado no se anula suelto; si el apartado ya se canceló/liberó, sí se deja limpiar (si el saldo no se gastó).
+				$of = wc_get_order( (int) $order->get_meta( '_dox_pos_layaway_of' ) );
+				if ( $of && dox_pos_layaway_open( $of ) ) {
+					/* translators: %s: layaway order number */
+					return new WP_Error( 'dox_pos_estado', sprintf( __( 'This is a deposit on layaway #%s. To give it back, release the layaway.', 'dox-pos' ), $of->get_order_number() ) );
+				}
+				if ( $of && ! $of->has_status( array( 'cancelled', 'refunded' ) ) ) {
+					/* translators: %s: layaway order number */
+					return new WP_Error( 'dox_pos_estado', sprintf( __( 'This deposit belongs to layaway #%s, which is already paid.', 'dox-pos' ), $of->get_order_number() ) );
+				}
+				$layaway = $caja && dox_pos_is_layaway( $order );
+				if ( $layaway ) {
+					$ok = dox_pos_layaway_refund_check( $extra );
+					if ( is_wp_error( $ok ) ) {
+						return $ok;
+					}
+				}
+				$can = dox_pos_credit_can_cancel( $order ); // Un abono cuyo saldo ya se gastó no se anula sin más.
+				if ( is_wp_error( $can ) ) {
+					return $can;
+				}
+				as_unschedule_all_actions( 'dox_pos_release_hold', array( 'order_id' => $order->get_id() ), 'dox-pos' );
+				$order->update_status( 'cancelled', sprintf( /* translators: %s: who voided it */ __( 'Cancelled from the register by %s. The stock goes back.', 'dox-pos' ), $who ) );
+				if ( $layaway && ! empty( $extra['refund'] ) ) {
+					$warn = dox_pos_layaway_refund_warning( dox_pos_layaway_refund_deposits( wc_get_order( $order->get_id() ), (string) ( $extra['refund_payment'] ?? '' ) ) );
+				}
+				break;
+			case 'loss':
+				// La pérdida: lo que ese pedido costó de más (un envío más caro de lo cobrado, un flete
+				// devuelto, un arreglo). En cualquier estado, que a veces se sabe después de entregar. Con
+				// 0 se quita. Solo quien administra la tienda.
+				if ( ! dox_pos_can_see_losses() ) {
+					return new WP_Error( 'dox_pos_permiso', __( 'Only administrators and shop managers can note a loss.', 'dox-pos' ) );
+				}
+				$amount = dox_pos_parse_money( $extra['amount'] ?? '' );
+				$amount = null === $amount ? 0.0 : max( 0.0, $amount );
+				$note   = sanitize_text_field( $extra['note'] ?? '' );
+				$was    = dox_pos_order_loss( $order );
+				if ( $amount > 0 ) {
+					$order->update_meta_data( '_dox_pos_loss', wc_format_decimal( $amount, 2 ) );
+					$order->update_meta_data( '_dox_pos_loss_note', $note );
+					$order->add_order_note( trim( sprintf( /* translators: 1: amount, 2: who noted it, 3: reason */ __( 'Loss of %1$s noted from the register by %2$s. %3$s', 'dox-pos' ), dox_pos_money( $amount, $order->get_currency() ), $who, $note ) ) );
+				} else {
+					$order->delete_meta_data( '_dox_pos_loss' );
+					$order->delete_meta_data( '_dox_pos_loss_note' );
+					if ( $was > 0 ) {
+						$order->add_order_note( sprintf( /* translators: %s: who removed it */ __( 'Loss removed from the register by %s.', 'dox-pos' ), $who ) );
+					}
+				}
+				$order->save();
+				break;
+			case 'photo':
+				// Poner o cambiar la foto de lo que se vendió sin producto (un personalizado) después de la venta.
+				// La foto ya subió por sale/image y sigue pendiente; aquí pasa a ser de la línea. La anterior se
+				// queda en la biblioteca de medios: no se borra nada.
+				$item = $order->get_item( (int) ( $extra['line'] ?? 0 ) );
+				if ( ! $item instanceof WC_Order_Item_Product || ! $item->get_meta( '_dox_pos_free' ) ) {
+					return new WP_Error( 'dox_pos_foto', __( 'Only what was sold without a product takes a photo here.', 'dox-pos' ) );
+				}
+				$image = (int) ( $extra['image'] ?? 0 );
+				if ( ! dox_pos_line_image_ok( $image ) ) {
+					return new WP_Error( 'dox_pos_foto', __( 'That photo is not pending.', 'dox-pos' ) );
+				}
+				$item->update_meta_data( '_dox_pos_image', $image );
+				$item->save();
+				delete_post_meta( $image, '_dox_pos_pending' ); // Ya es de la venta: la limpieza diaria no la borra.
+				/* translators: 1: line name, 2: who changed it */
+				$order->add_order_note( sprintf( __( 'Photo of “%1$s” added from the register by %2$s.', 'dox-pos' ), $item->get_name(), $who ) );
+				$order->save();
+				break;
+			default:
+				return new WP_Error( 'dox_pos_accion', __( 'Unknown action.', 'dox-pos' ) );
+		}
+	} finally {
+		foreach ( $muted_mails as $mail ) {
+			remove_filter( 'woocommerce_email_enabled_' . $mail, '__return_false' );
+		}
 	}
 	$out = dox_pos_format_order( wc_get_order( $order->get_id() ) );
 	if ( isset( $ship ) ) {

@@ -108,14 +108,38 @@ function dox_pos_handle_login() {
 	if ( ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['_wpnonce'] ?? '' ) ), 'dox_pos_login' ) ) {
 		return __( 'The page expired. Please try again.', 'dox-pos' );
 	}
-	$user = wp_signon( array(), is_ssl() );
-	if ( is_wp_error( $user ) ) {
+	// Conservamos correos con "+" (como ana+caja@gmail.com), igual que wp-login.php.
+	$log = trim( sanitize_text_field( wp_unslash( $_POST['log'] ?? '' ) ) );
+	$pwd = (string) wp_unslash( $_POST['pwd'] ?? '' ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Contraseña cruda para wp_authenticate.
+	// Tope por IP + usuario (10 intentos fallidos en 15 min) para no bloquear a toda la tienda si comparten Wi-Fi o Cloudflare.
+	$ip       = sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ?? '' ) );
+	$rl_key   = 'dox_pos_rl_' . md5( $ip . '|' . strtolower( $log ) );
+	$attempts = (int) get_transient( $rl_key );
+	if ( $attempts >= 10 ) {
+		return __( 'Too many failed attempts. Wait a few minutes and try again.', 'dox-pos' );
+	}
+	// Autenticamos primero sin crear cookie ni token: un usuario sin acceso a caja nunca abre sesión ni invalida las suyas de la tienda.
+	$auth = wp_authenticate( $log, $pwd );
+	if ( is_wp_error( $auth ) ) {
+		set_transient( $rl_key, $attempts + 1, 15 * MINUTE_IN_SECONDS );
 		return __( 'Wrong username or password.', 'dox-pos' );
 	}
-	if ( ! user_can( $user, DOX_POS_CAP ) ) {
-		wp_logout();
-		return __( 'That user does not have access to the register.', 'dox-pos' );
+	if ( ! user_can( $auth, DOX_POS_CAP ) ) {
+		return __( 'Your user does not have access to the register.', 'dox-pos' );
 	}
+	$user = wp_signon(
+		array(
+			'user_login'    => $log,
+			'user_password' => $pwd,
+			'remember'      => ! empty( $_POST['rememberme'] ),
+		),
+		is_ssl()
+	);
+	if ( is_wp_error( $user ) ) {
+		set_transient( $rl_key, $attempts + 1, 15 * MINUTE_IN_SECONDS );
+		return __( 'Wrong username or password.', 'dox-pos' );
+	}
+	delete_transient( $rl_key );
 	wp_safe_redirect( dox_pos_url() );
 	exit;
 }

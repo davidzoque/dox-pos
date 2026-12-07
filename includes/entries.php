@@ -68,6 +68,10 @@ function dox_pos_create_entry( $data ) {
 		if ( ! $p || $qty < 1 ) {
 			continue;
 		}
+		$parent = $p->is_type( 'variation' ) ? wc_get_product( $p->get_parent_id() ) : $p;
+		if ( 'trash' === $p->get_status() || ( $parent && 'trash' === $parent->get_status() ) ) {
+			return new WP_Error( 'dox_pos_papelera', __( 'That product is in the trash. Restore it first.', 'dox-pos' ) );
+		}
 		// Sin control de existencias no hay a qué sumar: la entrada quedaría apuntada sin mover nada.
 		if ( ! $p->managing_stock() ) {
 			return new WP_Error( 'dox_pos_sin_control', sprintf( /* translators: %s: product */ __( '%s does not track stock: turn it on in the product first.', 'dox-pos' ), dox_pos_item_name( $p ) ) );
@@ -179,21 +183,28 @@ function dox_pos_cancel_entry( $id ) {
 	if ( ! current_user_can( 'manage_woocommerce' ) && ( get_current_user_id() !== (int) $row['user_id'] || current_time( 'Y-m-d' ) !== substr( (string) $row['created_at'], 0, 10 ) ) ) {
 		return new WP_Error( 'dox_pos_permiso', __( 'Only administrators and shop managers can void an entry from another day or from another person.', 'dox-pos' ) );
 	}
+	// Marcado atómico antes de descontar inventario: dos clics simultáneos no pueden restar dos veces.
+	$changed = $wpdb->update( dox_pos_entries_table(), array( 'status' => 'anulada' ), array( 'id' => $id, 'status' => 'ok' ), array( '%s' ), array( '%d', '%s' ) );
+	if ( ! $changed ) {
+		return new WP_Error( 'dox_pos_ya_anulada', __( 'That stock entry was already voided.', 'dox-pos' ) );
+	}
 	// Una entrada de demostración (las crea Dox POS Pro) nunca sumó nada, así que tampoco resta.
 	if ( ! dox_pos_is_demo_ref( $row['ref'] ?? '' ) ) {
 		$ctx = dox_pos_stock_context( 'entry_undo', $id );
-		foreach ( (array) json_decode( $row['items'], true ) as $l ) {
-			$p = wc_get_product( (int) $l['id'] );
-			if ( $p ) {
-				wc_update_product_stock( $p, (int) $l['qty'], 'decrease' );
-				if ( ! empty( $l['real'] ) ) {
-					dox_pos_real_adjust( (int) $l['real'], -(int) $l['qty'] ); // Las prendas de esa etiqueta que había sumado.
+		try {
+			foreach ( (array) json_decode( $row['items'], true ) as $l ) {
+				$p = wc_get_product( (int) $l['id'] );
+				if ( $p ) {
+					wc_update_product_stock( $p, (int) $l['qty'], 'decrease' );
+					if ( ! empty( $l['real'] ) ) {
+						dox_pos_real_adjust( (int) $l['real'], -(int) $l['qty'] ); // Las prendas de esa etiqueta que había sumado.
+					}
 				}
 			}
+		} finally {
+			dox_pos_stock_context_end( $ctx );
 		}
-		dox_pos_stock_context_end( $ctx );
 	}
-	$wpdb->update( dox_pos_entries_table(), array( 'status' => 'anulada' ), array( 'id' => $id ), array( '%s' ), array( '%d' ) );
 	return dox_pos_get_entry( $id );
 }
 

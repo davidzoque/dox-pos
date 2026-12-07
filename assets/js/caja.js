@@ -1137,7 +1137,7 @@
 		if (!nav || tabs.length < 2) return; // Con una sola pestaña no hace falta barra.
 		// Las de todos los días primero; las que traigan los añadidos, detrás.
 		// Si la caja abre en el Panel (quien administra), el Panel va primero: el primer botón es el inicio.
-		const ORDEN = cfg.open_tab === "panel" ? ["panel", "vender", "pedidos", "entrada", "historial", "producto"] : ["vender", "pedidos", "entrada", "panel", "historial", "producto"];
+		const ORDEN = cfg.open_tab === "panel" ? ["panel", "vender", "mostrador", "pedidos", "entrada", "historial", "producto"] : ["vender", "mostrador", "pedidos", "entrada", "panel", "historial", "producto"];
 		const pos = (b) => { const i = ORDEN.indexOf(b.dataset.t); return i < 0 ? 99 : i; };
 		const orden = tabs.slice().sort((a, b) => pos(a) - pos(b));
 		const cabe = orden.length <= 5;
@@ -1630,8 +1630,7 @@
 					// con la misma referencia, así que si el corte llegó después de crearse, la tienda devuelve el mismo pedido.
 					toast(__("The connection failed and the sale from another day was not sent. It stays on screen: check the connection and try again.", "dox-pos"));
 				} else if (e.red) {
-					encolar(tipo, "orders", payload, resumen);
-					limpiarPedido();
+					if (encolar(tipo, "orders", payload, resumen)) limpiarPedido();
 				} else if (e.message !== "sesion") {
 					toast(e.message);
 				}
@@ -2110,8 +2109,7 @@
 				}
 			} catch (e) {
 				if (e.red) {
-					encolar("entrada", "entries", payload, resumen);
-					limpiar();
+					if (encolar("entrada", "entries", payload, resumen)) limpiar();
 				} else if (e.message !== "sesion") {
 					toast(e.message);
 				}
@@ -2223,16 +2221,26 @@
 		try { return JSON.parse(localStorage.getItem(COLA) || "[]"); } catch (e) { return []; }
 	}
 	function guardarCola(c) {
-		try { localStorage.setItem(COLA, JSON.stringify(c)); } catch (e) { /* sin espacio: se pierde el aviso, no la venta en curso */ }
-		pintarCola();
+		try {
+			localStorage.setItem(COLA, JSON.stringify(c));
+			pintarCola();
+			return true;
+		} catch (e) {
+			pintarCola();
+			return false;
+		}
 	}
 	function encolar(tipo, path, payload, resumen) {
 		const c = leerCola();
 		c.push({ id: payload.ref, tipo: tipo, path: path, payload: payload, resumen: resumen, creado: Date.now() });
-		guardarCola(c);
+		if (!guardarCola(c)) {
+			toast(__("No signal and this browser would not save the record locally. Keep this screen open and try again when the connection is back.", "dox-pos"));
+			return false;
+		}
 		toast(tipo === "entrada" ? __("No signal. The entry is kept on this phone and goes in on its own when the connection is back.", "dox-pos")
 			: tipo === "apartado" ? __("No signal. The layaway is kept on this phone and goes in on its own when the connection is back.", "dox-pos")
 			: __("No signal. The sale is kept on this phone and goes in on its own when the connection is back.", "dox-pos"));
+		return true;
 	}
 	function quitarDeCola(id) {
 		guardarCola(leerCola().filter((x) => x.id !== id));
@@ -3256,7 +3264,8 @@
 		const vistos = {};
 		return (p.variations || []).reduce((a, v) => {
 			if (!(v.stock > 0)) return a;
-			if (v.pool) { if (vistos[v.pool]) return a; vistos[v.pool] = 1; }
+			const b = bolsa(v); // Cubre tanto bolsas por color como el total compartido del producto ("*").
+			if (b) { if (vistos[b]) return a; vistos[b] = 1; }
 			return a + v.stock;
 		}, 0);
 	}
@@ -4716,14 +4725,14 @@
 		};
 		const evp = { payload, edicion: !!pr.edit, cancelar: "" };
 		emit("productoPayload", evp); // Los añadidos mandan lo suyo (el Pro: i18n, precios por zona). Con evp.cancelar = "texto" no se guarda y se avisa.
-		if (evp.cancelar) { toast(evp.cancelar); pr.creando = false; soltar(); return; }
+		if (evp.cancelar) { toast(evp.cancelar); pr.creando = false; soltar(); pintarResumenProducto(); return; }
 		try {
 			const eid = pr.edit ? pr.edit.id : 0;
 			const espera = { promesas: [], cancelar: "" }; // Los añadidos pueden pedir esperar a algo antes de guardar (el Pro: que "Crear ahora" termine), o cancelar con un aviso.
 			emit("productoAntesDeGuardar", espera);
 			if (espera.promesas.length) await Promise.all(espera.promesas);
-			if (espera.cancelar) { toast(espera.cancelar); pr.creando = false; soltar(); return; }
-			if ((pr.edit ? pr.edit.id : 0) !== eid) { soltar(); return; } // Mientras tanto se abrió otro producto: esto no es suyo.
+			if (espera.cancelar) { toast(espera.cancelar); pr.creando = false; soltar(); pintarResumenProducto(); return; }
+			if ((pr.edit ? pr.edit.id : 0) !== eid) { pr.creando = false; soltar(); pintarResumenProducto(); return; } // Mientras tanto se abrió otro producto: esto no es suyo.
 			const d = await post(eid ? "products/" + eid : "products", payload);
 			const rp = repartoPendiente(); // Se guarda igual; se avisa.
 			// Al editar, "Guardado" con "Listo"; al crear, el de "Crear otro". El aviso del reparto va aparte: antes se
@@ -5418,7 +5427,7 @@
 	// Cambiar de tramo: los cortos ya vienen con el Panel; el largo se pide una vez y se guarda.
 	async function verDias(n) {
 		if (!pa.data) return;
-		if (n > (pa.data.series || []).length && !pa.largo) {
+		if (n > (pa.data.series || []).length && (!pa.largo || pa.largo.length < n)) {
 			const caja = $("#pnl-graf");
 			if (caja) caja.style.opacity = ".6";
 			try {
@@ -5667,7 +5676,9 @@
 		// Mientras la ventana se cierra, un segundo toque (doble clic, dedo nervioso) no llega a sus botones:
 		// el primero ya hizo lo suyo y el segundo apuntaría el abono o la línea otra vez.
 		$("#modal").addEventListener("click", (e) => { if ($("#modal").classList.contains("out")) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
-		$("#modal").addEventListener("click", (e) => { if (e.target === $("#modal")) cerrarModal(); });
+		let modalFondo = false; // Evita cerrar la ventana al soltar fuera tras seleccionar texto dentro.
+		$("#modal").addEventListener("pointerdown", (e) => { modalFondo = e.target === $("#modal"); });
+		$("#modal").addEventListener("click", (e) => { if (e.target === $("#modal") && modalFondo) cerrarModal(); modalFondo = false; });
 		// Enter en un campo de la ventana hace lo del botón principal, como en el Mostrador.
 		$("#modal").addEventListener("keydown", (e) => {
 			if (e.key !== "Enter" || e.isComposing || e.target.tagName !== "INPUT" || /^(checkbox|radio|file)$/.test(e.target.type)) return;
@@ -5718,7 +5729,7 @@
 	window.DoxPOS = {
 		cfg, M, MSG, $, esc, num, uds, miles, redondear, dinero, iniciales, miniatura, kpi, ks, chip, chips, uuid, ocupar,
 		api, post, modal, cerrarModal, confirmar, preguntar, toast,
-		verPedido, verProducto, editarDesdeLista, cargarPedidos, accion, refrescarStock, fijarHash, hayProducto,
+		verPedido, verProducto, editarDesdeLista, cargarPedidos, accion, modalEnvio, refrescarStock, fijarHash, hayProducto,
 		producto: { // El formulario de producto, para los añadidos que le suman campos.
 			editado: () => pr.edit,                         // El producto abierto para editar (null al crear).
 			huella: huellaProducto,                         // Cómo está la ficha ahora...

@@ -21,23 +21,12 @@ if ( ! defined( 'ABSPATH' ) ) {
  * @return string Nombre del primero que se encuentra.
  */
 function dox_pos_international_plugin() {
+	// Solo los plugins que Dox POS Pro soporta realmente hoy (Polylang y Price Based on Country), para no prometer compatibilidad inexistente.
 	if ( function_exists( 'pll_languages_list' ) && function_exists( 'pll_default_language' ) ) {
 		return 'Polylang';
 	}
-	if ( defined( 'ICL_SITEPRESS_VERSION' ) ) {
-		return 'WPML';
-	}
 	if ( function_exists( 'wcpbc_get_zone_by_country' ) || class_exists( 'WC_Product_Price_Based_Country' ) || defined( 'WCPBC_PLUGIN_FILE' ) ) {
 		return 'Price Based on Country';
-	}
-	if ( defined( 'WOOMULTI_CURRENCY_F_VERSION' ) || defined( 'WOOMULTI_CURRENCY_VERSION' ) || class_exists( 'WOOMULTI_CURRENCY_F_Data' ) ) {
-		return 'CURCY';
-	}
-	if ( class_exists( 'WOOCS' ) || defined( 'WOOCS_VERSION' ) ) {
-		return 'WOOCS';
-	}
-	if ( class_exists( 'Aelia\WC\CurrencySwitcher\WC_Aelia_CurrencySwitcher' ) || isset( $GLOBALS['woocommerce-aelia-currencyswitcher'] ) ) {
-		return 'Aelia Currency Switcher';
 	}
 	return '';
 }

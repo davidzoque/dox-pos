@@ -175,9 +175,9 @@ function dox_pos_fold( $s ) {
  * @param int $pid ID del producto padre (o del simple).
  * @return array|null
  */
-function dox_pos_format_product( $pid ) {
+function dox_pos_format_product( $pid, $any_status = false ) {
 	$p = wc_get_product( $pid );
-	if ( ! $p || 'publish' !== $p->get_status() ) {
+	if ( ! $p || ( ! $any_status && 'publish' !== $p->get_status() ) ) {
 		return null;
 	}
 	$image = $p->get_image_id() ? wp_get_attachment_image_url( $p->get_image_id(), 'woocommerce_thumbnail' ) : '';

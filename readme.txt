@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.65.0
+Stable tag: 0.65.1
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -111,6 +111,14 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 == Changelog ==
 
+= 0.65.1 =
+* Fix: amounts with a dot as thousands separator (such as 85.000 in COP) are now parsed properly in costs, shipping minimums, weight tiers and store credit checks instead of being read as decimals.
+* Fix: in stores with tax-inclusive prices, discounts now calculate exact totals down to the cent with or without shipping (including untaxed shipping, mixed tax rates, deposits and discounts above 84%).
+* Fix: returning a mixed order (paid partly with store credit and partly with money) in two steps now tracks restored store credit proportionally, so the customer receives the exact full amount.
+* Fix: shared stock pools now prevent overselling in the web cart/checkout when two sizes of the same pool are added together, while respecting backorders and the customer's own pending order on payment retry.
+* Fix: hardened register permissions, locks and safety checks (cashier role cannot cancel paid web orders, cash refunds blocked on unpaid COD orders, credit lock taken before card refunds, atomic stock entry cancellation, shift open/close locks, login rate limit per IP and user supporting "+" in emails, and blocking edits on trashed products).
+* Fix: UI and report fixes (90-day report button after 30 days, real-size counts saved when creating new colors, multiple carrier shipping rates preserved, dashboard cache separated by currency, Excel currency format and Total row excluded from autofilter, offline queue preservation on storage errors, and dark-mode select contrast).
+
 = 0.65.0 =
 * New: in "Edit this product" in the register, a color the product already has can now be tapped to change it or remove it, just like sizes. Change it for another color (from the list or typed, with its shade): every size of that color keeps its SKU, price, stock, photos, shared stock pool and sales history. Remove it: before deleting, it says how many units leave the stock and whether that color has past sales, asks to confirm, and logs the units in the stock ledger. It cannot remove the last color of a product, nor a color that is in an open layaway or order, and if the units change while the notice is open nothing is deleted.
 * Technical: new POST /products/{id}/color {action: change|preview|remove, from, to or to_name, to_hex, confirm} with the same permission as editing a product (dox_pos_color_edit(), dox_pos_color_change(), dox_pos_color_remove()). Changing a color also updates _dox_pos_pool keys to the new color slug; removing sets stock to 0 through the stock ledger (note "Color removed") before deleting variations and restores units if anything fails. New actions dox_pos_color_changed( $product_id, $from_term_id, $to_term_id ) and dox_pos_color_removed( $product_id, $term_id ).
@@ -125,7 +133,3 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 = 0.63.0 =
 * New: in "Edit this product" in the register, a size the product already has can be tapped to change it or remove it. Change it for another size (from the list or typed): the variations keep their SKU, price, stock and sales, only the size changes. It is refused if that color already has the new size, and if something fails half way everything goes back as it was. Remove it: before deleting, it says how many units leave the stock and whether that size has past sales, asks to confirm, and records the units in the stock ledger. It cannot remove the last size of a product, nor a size that is in an open layaway, and if the units change while the notice is open nothing is deleted.
 * Technical: new POST /products/{id}/size {action: change|preview|remove, from, to or to_name, confirm} with the same permission as editing a product. preview returns the units, the past orders and a fingerprint; remove needs confirm equal to that fingerprint. Removing sets the stock to 0 through the stock ledger (note "Size removed") and then deletes the variations; if that fails it puts the units back. A size typed in to_name is created only after the checks, and only for users with manage_product_terms. New actions dox_pos_size_changed ( $product_id, $from_term_id, $to_term_id ) and dox_pos_size_removed ( $product_id, $term_id ).
-
-= 0.62.2 =
-* Fix: on a PC where Chrome says there is no connection while the network works (navigator.onLine is false), the register showed "No signal" and kept sales, layaways and stock entries on the PC without ever sending them. Now the register always tries to send; it only keeps a record on the PC when the request really fails because of the network. The "No signal" notice follows a real check of the connection (a small request every 30 seconds while something is waiting, and when the browser says the connection is back). A queued record is kept (not discarded) when the server answers with a 5xx, 429 or a non-JSON page, and requests without their own abort signal time out after 40 seconds and count as a network failure. Records already kept on a PC by older versions are sent on their own when the register opens. The sale reference already stops a retry from creating the same sale twice.
-* Technical: new GET /ping (same permission as the rest of the register). In assets/js/caja.js, the state `conectado` follows real requests (api() and ping()); `navigator.onLine` is no longer read. vaciarCola() pings first and sends in the same order and format of dox_pos_cola; api() starts it after any answer from the server when the queue has items. A sale paid with store credit is not queued when the network fails: it stays on screen with the same ref. In assets/js/mostrador.js, the navigator.onLine check before paying with store credit was removed.

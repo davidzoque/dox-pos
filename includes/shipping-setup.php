@@ -99,8 +99,8 @@ function dox_pos_parse_weight_tiers( $text ) {
 			continue; // Sin precio, o con un número negativo: esa línea no vale.
 		}
 		$up   = str_replace( ',', '.', preg_replace( '/[^\d.,]/', '', $parts[0] ) );
-		$cost = str_replace( ',', '.', preg_replace( '/[^\d.,]/', '', $parts[1] ) );
-		if ( ! is_numeric( $up ) || ! is_numeric( $cost ) || (float) $up <= 0 ) {
+		$cost = dox_pos_parse_money( $parts[1] );
+		if ( ! is_numeric( $up ) || null === $cost || (float) $up <= 0 ) {
 			continue;
 		}
 		$out[ (string) (float) $up ] = array( 'up_to' => (float) $up, 'cost' => max( 0.0, (float) $cost ) );
@@ -608,10 +608,18 @@ function dox_pos_shipping_save_rate( $zone_id, $instance_id, $data ) {
 				if ( isset( $data['tiers'] ) || $created ) {
 					$tiers = array();
 					foreach ( (array) ( $data['tiers'] ?? array() ) as $t ) {
-						$t  = array_values( (array) $t );
-						$up = round( (float) str_replace( ',', '.', (string) ( $t[0] ?? '' ) ), 3 ); // Con los tres decimales con que se guarda.
+						$t = (array) $t;
+						if ( array_key_exists( 'up_to', $t ) || array_key_exists( 'cost', $t ) ) {
+							$raw_up   = $t['up_to'] ?? '';
+							$raw_cost = $t['cost'] ?? 0;
+						} else {
+							$vals     = array_values( $t );
+							$raw_up   = $vals[0] ?? '';
+							$raw_cost = $vals[1] ?? 0;
+						}
+						$up = round( (float) str_replace( ',', '.', (string) $raw_up ), 3 ); // Con los tres decimales con que se guarda.
 						if ( $up > 0 ) {
-							$tiers[ (string) $up ] = array( 'up_to' => $up, 'cost' => max( 0.0, (float) dox_pos_parse_money( $t[1] ?? 0 ) ) );
+							$tiers[ (string) $up ] = array( 'up_to' => $up, 'cost' => max( 0.0, (float) dox_pos_parse_money( $raw_cost ) ) );
 						}
 					}
 					uasort( $tiers, fn( $a, $b ) => $a['up_to'] <=> $b['up_to'] );
@@ -634,6 +642,7 @@ function dox_pos_shipping_save_rate( $zone_id, $instance_id, $data ) {
 	if ( isset( $data['enabled'] ) ) {
 		$on = ! empty( $data['enabled'] );
 		if ( $on !== $now['enabled'] && $wpdb->update( "{$wpdb->prefix}woocommerce_shipping_zone_methods", array( 'is_enabled' => $on ? 1 : 0 ), array( 'instance_id' => $instance_id ) ) ) {
+			WC_Cache_Helper::invalidate_cache_group( 'shipping_zones' );
 			do_action( 'woocommerce_shipping_zone_method_status_toggled', $instance_id, $method->id, (int) $zone->get_id(), $on ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- El gancho es de WooCommerce.
 		}
 	}

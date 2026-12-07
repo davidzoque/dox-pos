@@ -53,10 +53,15 @@ function dox_pos_write_off( $data ) {
 			continue;
 		}
 		$seen[ $p->get_id() ] = true;
+		$parent = $p->is_type( 'variation' ) ? wc_get_product( $p->get_parent_id() ) : $p;
+		if ( 'trash' === $p->get_status() || ( $parent && 'trash' === $parent->get_status() ) ) {
+			return new WP_Error( 'dox_pos_papelera', __( 'That product is in the trash. Restore it first.', 'dox-pos' ) );
+		}
 		if ( ! $p->managing_stock() ) {
 			return new WP_Error( 'dox_pos_sin_control', sprintf( /* translators: %s: product */ __( '%s does not track stock: turn it on in the product first.', 'dox-pos' ), dox_pos_item_name( $p ) ) );
 		}
-		$have = (int) $p->get_stock_quantity();
+		$held = function_exists( 'wc_get_held_stock_quantity' ) ? (int) wc_get_held_stock_quantity( $p ) : 0;
+		$have = max( 0, (int) $p->get_stock_quantity() - $held );
 		if ( $qty > $have ) {
 			return new WP_Error( 'dox_pos_no_alcanza', sprintf( /* translators: 1: product, 2: units in stock */ __( '%1$s only has %2$d in stock.', 'dox-pos' ), dox_pos_item_name( $p ), $have ) );
 		}
@@ -69,6 +74,13 @@ function dox_pos_write_off( $data ) {
 	}
 	if ( ! $lines ) {
 		return new WP_Error( 'dox_pos_sin_lineas', __( 'There is nothing to record.', 'dox-pos' ) );
+	}
+	// Si dos tallas de la baja comparten la misma bolsa o el total del producto, su suma no puede superar el stock libre.
+	if ( function_exists( 'dox_pos_shared_stock_problem' ) ) {
+		$shared_err = dox_pos_shared_stock_problem( $lines );
+		if ( is_wp_error( $shared_err ) ) {
+			return $shared_err;
+		}
 	}
 	$note  = trim( $reasons[ $reason ] . ' · ' . sanitize_text_field( $data['note'] ?? '' ), ' ·' );
 	$ctx   = dox_pos_stock_context( 'writeoff', 0, $note, $costs );

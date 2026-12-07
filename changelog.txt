@@ -2,6 +2,14 @@
 
 Every version, newest first. The readme on WordPress.org shows only the recent ones.
 
+= 0.65.1 =
+* Fix: amounts with a dot as thousands separator (such as 85.000 in COP) are now parsed properly in costs, shipping minimums, weight tiers and store credit checks instead of being read as decimals.
+* Fix: in stores with tax-inclusive prices, discounts now calculate exact totals down to the cent with or without shipping (including untaxed shipping, mixed tax rates, deposits and discounts above 84%).
+* Fix: returning a mixed order (paid partly with store credit and partly with money) in two steps now tracks restored store credit proportionally, so the customer receives the exact full amount.
+* Fix: shared stock pools now prevent overselling in the web cart/checkout when two sizes of the same pool are added together, while respecting backorders and the customer's own pending order on payment retry.
+* Fix: hardened register permissions, locks and safety checks (cashier role cannot cancel paid web orders, cash refunds blocked on unpaid COD orders, credit lock taken before card refunds, atomic stock entry cancellation, shift open/close locks, login rate limit per IP and user supporting "+" in emails, and blocking edits on trashed products).
+* Fix: UI and report fixes (90-day report button after 30 days, real-size counts saved when creating new colors, multiple carrier shipping rates preserved, dashboard cache separated by currency, Excel currency format and Total row excluded from autofilter, offline queue preservation on storage errors, and dark-mode select contrast).
+
 = 0.65.0 =
 * New: in "Edit this product" in the register, a color the product already has can now be tapped to change it or remove it, just like sizes. Change it for another color (from the list or typed, with its shade): every size of that color keeps its SKU, price, stock, photos, shared stock pool and sales history. Remove it: before deleting, it says how many units leave the stock and whether that color has past sales, asks to confirm, and logs the units in the stock ledger. It cannot remove the last color of a product, nor a color that is in an open layaway or order, and if the units change while the notice is open nothing is deleted.
 * Technical: new POST /products/{id}/color {action: change|preview|remove, from, to or to_name, to_hex, confirm} with the same permission as editing a product (dox_pos_color_edit(), dox_pos_color_change(), dox_pos_color_remove()). Changing a color also updates _dox_pos_pool keys to the new color slug; removing sets stock to 0 through the stock ledger (note "Color removed") before deleting variations and restores units if anything fails. New actions dox_pos_color_changed( $product_id, $from_term_id, $to_term_id ) and dox_pos_color_removed( $product_id, $term_id ).

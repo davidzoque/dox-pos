@@ -278,8 +278,19 @@ function dox_pos_cost_snapshot( $item_id, $item, $order_id ) { // phpcs:ignore G
 	if ( '' !== (string) $item->get_meta( '_dox_pos_unit_cost', true, 'edit' ) ) {
 		return;
 	}
-	$product = $item->get_product();
-	$cost    = $product ? dox_pos_product_cost( $product ) : null;
+	$cost = null;
+	// En un reembolso (cantidad negativa), se conserva el costo congelado del pedido original en vez del costo promedio de hoy.
+	$ref_item_id = (int) $item->get_meta( '_refunded_item_id', true, 'edit' );
+	if ( $ref_item_id > 0 ) {
+		$orig = wc_get_order_item_meta( $ref_item_id, '_dox_pos_unit_cost', true );
+		if ( '' !== (string) $orig ) {
+			$cost = (float) $orig;
+		}
+	}
+	if ( null === $cost ) {
+		$product = $item->get_product();
+		$cost    = $product ? dox_pos_product_cost( $product ) : null;
+	}
 	if ( null === $cost ) {
 		return;
 	}
@@ -514,12 +525,14 @@ function dox_pos_parse_money( $v ) {
 	if ( '' === $s ) {
 		return null;
 	}
-	if ( is_numeric( $s ) ) {
-		return (float) $s;
-	}
 	$th = wc_get_price_thousand_separator();
 	$de = wc_get_price_decimal_separator();
-	$s  = preg_replace( '/[^\d.,\-]/u', '', $s );
+	// Si el separador de miles de la tienda es el punto ("85.000", "1.250.000"), is_numeric() lo leería como 85.
+	$looks_thousands = ( '.' === $th && '.' !== $de && preg_match( '/^-?\d{1,3}(\.\d{3})+$/', $s ) );
+	if ( is_numeric( $s ) && ! $looks_thousands ) {
+		return (float) $s;
+	}
+	$s = preg_replace( '/[^\d.,\-]/u', '', $s );
 	if ( '' !== $th ) {
 		$s = str_replace( $th, '', $s );
 	}
@@ -574,8 +587,12 @@ function dox_pos_costs_import( $file ) {
 	if ( null === $cols['sku'] && null === $cols['ref'] ) {
 		return new WP_Error( 'dox_pos_sin_columna', __( 'The Excel file has neither a "SKU" nor a "Ref." column, so there is no way to tell which product each cost belongs to.', 'dox-pos' ) );
 	}
-	$out = array( 'updated' => 0, 'same' => 0, 'skipped' => 0, 'missing' => 0, 'missing_list' => array(), 'rows' => count( $rows ) - 1 );
-	$did = array(); // Un producto no se toca dos veces en la misma carga.
+	if ( function_exists( 'dox_pos_big_job' ) ) {
+		dox_pos_big_job(); // Un catálogo grande puede traer miles de filas de variaciones.
+	}
+	$out            = array( 'updated' => 0, 'same' => 0, 'skipped' => 0, 'missing' => 0, 'missing_list' => array(), 'rows' => count( $rows ) - 1 );
+	$did            = array(); // Un producto no se toca dos veces en la misma carga.
+	$parent_changed = array(); // Si la fila padre cambió el costo de un variable, sus variaciones con el costo viejo del Excel no lo pisan.
 	foreach ( array_slice( $rows, 1 ) as $r ) {
 		$cost = dox_pos_parse_money( $r[ $cols['cost'] ] ?? '' );
 		if ( null === $cost || $cost < 0 ) {
@@ -602,12 +619,24 @@ function dox_pos_costs_import( $file ) {
 			continue;
 		}
 		$did[ $p->get_id() ] = true;
+		// Si es variación de un producto padre cuya fila superior acaba de actualizar el costo y esta fila conserva el costo viejo, se respeta el cambio del padre.
+		if ( $p->is_type( 'variation' ) ) {
+			$parent_id = (int) $p->get_parent_id();
+			if ( isset( $parent_changed[ $parent_id ] ) ) {
+				$prev = $parent_changed[ $parent_id ]['old'];
+				if ( null !== $prev && abs( $prev - $cost ) < 0.005 ) {
+					$out['same']++;
+					continue;
+				}
+			}
+		}
 		$cur = $p->is_type( 'variable' ) ? dox_pos_product_cost_summary( $p )['cost'] : dox_pos_product_cost( $p );
 		if ( is_float( $cur ) && abs( $cur - $cost ) < 0.005 ) {
 			$out['same']++;
 			continue;
 		}
 		if ( $p->is_type( 'variable' ) ) {
+			$parent_changed[ $p->get_id() ] = array( 'old' => is_float( $cur ) ? $cur : null, 'new' => $cost );
 			dox_pos_set_cost_all( $p, $cost );
 		} else {
 			dox_pos_set_product_cost( $p, $cost );
