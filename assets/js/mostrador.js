@@ -216,6 +216,29 @@
 		["#m-efectivo", "#m-tarjeta", "#m-otro"].forEach((s2) => { $(s2).disabled = vacio; });
 		$("#m-desc").disabled = !m.lineas.length;
 		$("#m-vaciar").disabled = !m.lineas.length;
+		if ($("#m-vaciar2")) $("#m-vaciar2").disabled = !m.lineas.length;
+		// Barra inferior flotante del Mostrador en celular: igual que en Vender (y si está vacía pero hay ventas en espera, permite retomarlas).
+		const cesta = $("#m-cesta");
+		if (cesta) {
+			const uds = m.lineas.reduce((a, l) => a + l.n, 0);
+			const esp = leer(MEM_ESPERA, []).length;
+			if (!uds) {
+				verVentaMovil(false);
+				if (esp > 0) {
+					cesta.hidden = false;
+					cesta.dataset.modo = "espera";
+					cesta.innerHTML = '<span class="t"><b>' + esc(sprintf(_n("%d sale on hold", "%d sales on hold", esp, "dox-pos"), esp)) + "</b><small>" + esc(__("Tap to pick up", "dox-pos")) + '</small></span><span class="ir">' + esc(__("On hold", "dox-pos")) + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></span>';
+				} else {
+					cesta.hidden = true;
+					cesta.dataset.modo = "";
+				}
+			} else {
+				const totTxt = t ? dinero(t.total - cr) : "…";
+				cesta.hidden = false;
+				cesta.dataset.modo = "venta";
+				cesta.innerHTML = '<span class="t"><b>' + totTxt + "</b><small>" + esc(sprintf(_n("%d item", "%d items", uds, "dox-pos"), uds)) + '</small></span><span class="ir">' + esc(__("Charge", "dox-pos")) + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></span>';
+			}
+		}
 		if (C.taxes && m.lineas.length && !t) {
 			clearTimeout(cotTimer);
 			cotTimer = setTimeout(() => { cotizar().then(pintarSum).catch((e) => { if (e.message !== "sesion") $("#m-sum").querySelector(".tot span:last-child").textContent = "?"; }); }, 200);
@@ -356,9 +379,14 @@
 		estadoListo();
 		enfocar();
 	}
+	function verVentaMovil(abrir) {
+		const cols = document.querySelector("#t-mostrador .cols.most");
+		if (cols) cols.classList.toggle("en-ord", !!abrir);
+	}
 	const editable = (el) => !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
 	function enfocar() {
 		if (D.pestañaActual() !== "mostrador" || !$("#modal").hidden) return;
+		if (matchMedia("(pointer: coarse)").matches) return; // En celular no levantar el teclado solo al abrir o tocar botones rápidos.
 		if (editable(document.activeElement) && document.activeElement.id !== "m-q") return; // Escribiendo el cliente: no se le quita el foco.
 		$("#m-q").focus({ preventScroll: true });
 	}
@@ -955,8 +983,8 @@
 		estadoListo();
 		pintar();
 	}
-	function vaciar() {
-		if ($("#m-q").value) { $("#m-q").value = ""; cerrarResultados(); estadoListo(); return; }
+	function vaciar(forzar) {
+		if ($("#m-q").value) { $("#m-q").value = ""; cerrarResultados(); estadoListo(); if (!forzar) return; }
 		if (!m.lineas.length) return;
 		preguntar(__("Empty this sale? Nothing is recorded.", "dox-pos"), __("Empty", "dox-pos"), __("Cancel", "dox-pos")).then((ok) => { if (ok) limpiar(); enfocar(); });
 	}
@@ -1117,7 +1145,10 @@
 		$("#m-otro").onclick = otro;
 		$("#m-espera").onclick = verEspera;
 		$("#m-desc").onclick = descuento;
-		$("#m-vaciar").onclick = vaciar;
+		$("#m-vaciar").onclick = () => vaciar(false);
+		if ($("#m-vaciar2")) $("#m-vaciar2").onclick = () => vaciar(true);
+		if ($("#m-cesta")) $("#m-cesta").onclick = () => { if ($("#m-cesta").dataset.modo === "espera") verEspera(); else verVentaMovil(true); };
+		if ($("#m-volver")) $("#m-volver").onclick = () => verVentaMovil(false);
 		$("#m-atajos").onclick = esteEquipo;
 		$("#m-devolver").onclick = () => devolucion();
 		$("#m-cerrar").onclick = cerrarCaja;

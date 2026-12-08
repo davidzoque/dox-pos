@@ -344,8 +344,16 @@ function dox_pos_rest_shipping_delete_rate( WP_REST_Request $request ) {
 }
 
 function dox_pos_rest_orders( WP_REST_Request $request ) {
-	$q = sanitize_text_field( (string) $request->get_param( 'q' ) ); // La lupa de Pedidos: nombre, teléfono, correo, producto o número.
-	return rest_ensure_response( array( 'items' => dox_pos_is_counter_only() ? array() : dox_pos_list_orders( 80, $q ) ) ); // El cajero de mostrador no ve los pedidos.
+	if ( dox_pos_is_counter_only() ) {
+		return rest_ensure_response( array( 'items' => array(), 'counts' => array() ) ); // El cajero de mostrador no ve los pedidos.
+	}
+	$q      = sanitize_text_field( (string) $request->get_param( 'q' ) );      // La lupa de Pedidos: nombre, teléfono, correo, producto o número.
+	$status = sanitize_key( (string) $request->get_param( 'status' ) );       // Filtro por estado de caja (servidor).
+	$out    = array( 'items' => dox_pos_list_orders( 80, $q, $status ) );
+	if ( '' === $q ) {
+		$out['counts'] = dox_pos_order_status_counts();
+	}
+	return rest_ensure_response( $out );
 }
 
 function dox_pos_rest_order_detail( WP_REST_Request $request ) {

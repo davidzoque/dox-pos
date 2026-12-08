@@ -443,6 +443,7 @@ function dox_pos_js_config() {
 		'rest'            => esc_url_raw( rest_url( 'dox-pos/v1/' ) ),
 		'nonce'           => wp_create_nonce( 'wp_rest' ),
 		'user'            => $user->display_name ? $user->display_name : $user->user_login,
+		'user_id'         => (int) $user->ID,
 		'logout'          => dox_pos_logout_url(),
 		'site'            => dox_pos_brand_name(),
 		'screen'          => dox_pos_screen_name(),

@@ -430,7 +430,7 @@ select.dp-unit{border:0;border-left:1px solid var(--dp-line);border-radius:0;fon
 .dp-ticket-vista iframe{display:block;width:302px;height:520px;border:0;background:#fff;box-shadow:0 8px 24px rgba(0,0,0,.12)}
 .dp-ticket-pro{display:flex;gap:10px;align-items:flex-start;margin:16px 0 0;padding:12px 14px;border:1px dashed var(--dp-line-2,var(--dp-line));border-radius:12px;font-size:13px;color:var(--dp-muted,#50575e)}
 .dp-ticket-pro .dp-i{width:18px;height:18px;flex:none;margin-top:1px}
-@media screen and (max-width:900px){.dp-ticket-ed{grid-template-columns:1fr}.dp-ticket-vista{position:static;justify-self:start}.dp-ticket-show{grid-template-columns:1fr}}
+@media screen and (max-width:900px){.dp-ticket-ed{grid-template-columns:minmax(0,1fr)}.dp-ticket-vista{position:static;justify-self:stretch;max-width:100%;overflow-x:auto;box-sizing:border-box}.dp-ticket-vista iframe{margin:0 auto}.dp-ticket-show{grid-template-columns:1fr}}
 /* Apariencia (Marca): tres opciones en un control segmentado. */
 .dp-seg{display:inline-grid;grid-auto-flow:column;gap:4px;padding:4px;background:var(--dp-sunk);border:1px solid var(--dp-line);border-radius:12px}
 .dp-seg label{position:relative;cursor:pointer}

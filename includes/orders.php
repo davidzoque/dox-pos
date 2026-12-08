@@ -1141,20 +1141,65 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 }
 
 /**
+ * Conteo real de pedidos pendientes por estado de caja (coincide con el Panel aunque haya más de 80 pedidos).
+ *
+ * @return array<string,int>
+ */
+function dox_pos_order_status_counts() {
+	$args = array(
+		'limit'  => 300, // Mismo tope que el Panel (dashboard.php): evita cargar miles de pedidos web sin pagar.
+		'type'   => 'shop_order',
+		'status' => array( 'wc-pending', 'wc-on-hold', 'wc-processing', 'wc-enviado', 'wc-failed' ),
+	);
+	if ( ! dox_pos_show_web_orders() ) {
+		$args['created_via'] = DOX_POS_VIA;
+	}
+	$out = array(
+		'por_enviar'    => 0,
+		'enviado'       => 0,
+		'apartado'      => 0,
+		'por_confirmar' => 0,
+		'sin_pagar'     => 0,
+	);
+	foreach ( wc_get_orders( $args ) as $o ) {
+		if ( $o->get_meta( '_dox_pos_layaway_of' ) ) {
+			continue;
+		}
+		$st = $o->get_status();
+		if ( 'processing' === $st ) {
+			++$out['por_enviar'];
+		} elseif ( 'enviado' === $st ) {
+			++$out['enviado'];
+		} elseif ( 'caja' === dox_pos_order_origin( $o ) ) {
+			++$out['apartado'];
+		} elseif ( 'on-hold' === $st ) {
+			++$out['por_confirmar'];
+		} elseif ( 'pending' === $st ) {
+			++$out['sin_pagar'];
+		}
+	}
+	return $out;
+}
+
+/**
  * Los pedidos, los más recientes primero: los de la caja y, si el ajuste lo dice
  * (de fábrica sí), también los de la página web y los hechos a mano en WooCommerce.
  * Con $q, solo los que coinciden (de cualquier fecha, no solo los últimos).
+ * Con $status, solo los de ese estado de caja (por_enviar, apartado, por_confirmar, enviado, sin_pagar, entregado).
  *
- * @param int    $limit Cuántos como mucho.
- * @param string $q     Lo que se busca: nombre, teléfono, correo, dirección, producto o número de pedido.
+ * @param int    $limit  Cuántos como mucho.
+ * @param string $q      Lo que se busca: nombre, teléfono, correo, dirección, producto o número de pedido.
+ * @param string $status Estado de caja opcional.
  */
-function dox_pos_list_orders( $limit = 80, $q = '' ) {
-	$args = array(
+function dox_pos_list_orders( $limit = 80, $q = '', $status = '' ) {
+	$all_statuses = array( 'wc-pending', 'wc-on-hold', 'wc-processing', 'wc-enviado', 'wc-completed', 'wc-cancelled', 'wc-failed', 'wc-refunded' );
+	$status       = in_array( $status, array( 'por_enviar', 'apartado', 'por_confirmar', 'enviado', 'sin_pagar', 'entregado' ), true ) ? $status : '';
+	$args         = array(
 		'limit'   => $limit,
 		'type'    => 'shop_order', // Sin esto entran también los reembolsos, que no son pedidos.
 		'orderby' => 'date',
 		'order'   => 'DESC',
-		'status'  => array( 'wc-pending', 'wc-on-hold', 'wc-processing', 'wc-enviado', 'wc-completed', 'wc-cancelled', 'wc-failed', 'wc-refunded' ),
+		'status'  => $all_statuses,
 	);
 	if ( ! dox_pos_show_web_orders() ) {
 		$args['created_via'] = DOX_POS_VIA;
@@ -1177,6 +1222,25 @@ function dox_pos_list_orders( $limit = 80, $q = '' ) {
 		}
 		return array_map( 'dox_pos_format_order', $out );
 	}
+	// Filtro por estado de caja en servidor: no se queda cortado a los últimos 80 pedidos totales.
+	$origin_filter = '';
+	if ( 'por_enviar' === $status ) {
+		$args['status'] = array( 'wc-processing' );
+	} elseif ( 'enviado' === $status ) {
+		$args['status'] = array( 'wc-enviado' );
+	} elseif ( 'entregado' === $status ) {
+		$args['status'] = array( 'wc-completed' );
+	} elseif ( 'apartado' === $status ) {
+		$args['status']      = array( 'wc-on-hold', 'wc-pending', 'wc-failed' );
+		$args['created_via'] = DOX_POS_VIA;
+		$origin_filter       = 'caja';
+	} elseif ( 'por_confirmar' === $status ) {
+		$args['status'] = array( 'wc-on-hold' );
+		$origin_filter  = 'web';
+	} elseif ( 'sin_pagar' === $status ) {
+		$args['status'] = array( 'wc-pending' );
+		$origin_filter  = 'web';
+	}
 	// Los abonos de un apartado no son ventas aparte: se quitan en PHP, porque con los pedidos guardados como
 	// entradas (sin HPOS) WooCommerce ignora meta_query. Se piden por páginas hasta juntar el límite.
 	$out   = array();
@@ -1187,23 +1251,32 @@ function dox_pos_list_orders( $limit = 80, $q = '' ) {
 		$batch         = wc_get_orders( $args );
 		$more          = count( $batch ) >= $limit;
 		foreach ( $batch as $o ) {
-			if ( ! $o->get_meta( '_dox_pos_layaway_of' ) ) {
-				$out[] = $o;
-				++$count;
+			if ( $o->get_meta( '_dox_pos_layaway_of' ) ) {
+				continue;
 			}
+			if ( 'caja' === $origin_filter && 'caja' !== dox_pos_order_origin( $o ) ) {
+				continue;
+			}
+			if ( 'web' === $origin_filter && 'caja' === dox_pos_order_origin( $o ) ) {
+				continue;
+			}
+			$out[] = $o;
+			++$count;
 		}
 		++$page;
 	} while ( $more && $count < $limit && $page <= 10 );
 	$out = array_slice( $out, 0, $limit );
 	// Las ventas de otro día de la última semana: por su fecha caen más abajo, y sin esto quien la acaba de registrar no la vería.
-	$have = array_map( fn( $o ) => $o->get_id(), $out );
-	foreach ( (array) get_option( 'dox_pos_recent_backdated', array() ) as $rid => $at ) {
-		if ( (int) $at < time() - 7 * DAY_IN_SECONDS || in_array( (int) $rid, $have, true ) ) {
-			continue;
-		}
-		$o = wc_get_order( (int) $rid );
-		if ( $o instanceof WC_Order && DOX_POS_VIA === $o->get_created_via() && in_array( 'wc-' . $o->get_status(), $args['status'], true ) ) {
-			$out[] = $o;
+	if ( '' === $status || 'por_enviar' === $status || 'entregado' === $status ) {
+		$have = array_map( fn( $o ) => $o->get_id(), $out );
+		foreach ( (array) get_option( 'dox_pos_recent_backdated', array() ) as $rid => $at ) {
+			if ( (int) $at < time() - 7 * DAY_IN_SECONDS || in_array( (int) $rid, $have, true ) ) {
+				continue;
+			}
+			$o = wc_get_order( (int) $rid );
+			if ( $o instanceof WC_Order && DOX_POS_VIA === $o->get_created_via() && in_array( 'wc-' . $o->get_status(), $args['status'], true ) ) {
+				$out[] = $o;
+			}
 		}
 	}
 	// Una venta de otro día se ordena por cuándo se registró de verdad (arriba, recién hecha); en la lista sigue con la fecha de la venta.

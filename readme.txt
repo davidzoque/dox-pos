@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.66.0
+Stable tag: 0.67.0
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -110,6 +110,13 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 9. The receipt editor, with its live preview.
 
 == Changelog ==
+
+= 0.67.0 =
+* New: status filter chips with live server counts in Orders (All, To ship, Layaways, To confirm, On the way, Unpaid, Delivered), linked directly from the Dashboard "Orders to handle" cards and querying the full order list rather than only the last 80 orders.
+* New: automatic draft saving in Sell (per store and user, with instant flush when switching apps on mobile) so carts and customer details survive tab reloads on iOS/Android, preserving the anti-duplicate order reference while a sale is in flight.
+* New: recoverable offline queue viewer ("View queue"): records rejected by the store when the connection returns (for example, out of stock) stay saved with the error message instead of being dropped, with Retry, Edit in Sell (for regular sales) and Discard actions.
+* Improved: mobile Counter UX (390px) with a floating bottom bar to open the sale and charge without scrolling (and quick access to sales on hold when the cart is empty), a "Keep scanning" header, single-tap clear and no automatic keyboard pop-up on touch devices.
+* Fix: Save button bar in Edit/New product now hides only while the virtual keyboard is actually open (via visualViewport, ignoring pinch-zoom), plus 390px overflow fixes for cash bill buttons, return modal actions, product review table and receipt preview in wp-admin.
 
 = 0.66.0 =
 * New: customer ID / Tax ID field on register orders (Sell, Counter and on-hold sales). Off by default in Settings > Sales, with optional or required mode (layaways remain optional), country-aware default label (Cédula / NIT in CO, RFC in MX, RUT in CL, DNI / RUC in PE, Tax ID elsewhere, editable) and automatic detection of the store's existing checkout field so shipping carriers and invoicing plugins find it in the same order meta key. Auto-fills from the customer's previous orders by phone, displays on order details and supports searching orders by document (with or without dots/hyphens).

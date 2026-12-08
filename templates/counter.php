@@ -38,8 +38,10 @@ if ( ! defined( 'ABSPATH' ) ) {
 							<div class="rapidos" id="m-rapidos"></div>
 						</div>
 					</div>
+					<button type="button" class="cesta" id="m-cesta" hidden></button>
 				</div>
 				<div class="col ord">
+					<div class="volver"><button type="button" class="atras" id="m-volver"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg><?php esc_html_e( 'Keep scanning', 'dox-pos' ); ?></button><button type="button" class="vaciar" id="m-vaciar2"><?php esc_html_e( 'Empty all', 'dox-pos' ); ?></button></div>
 					<div class="scroll">
 						<div class="grp">
 							<h4><?php esc_html_e( 'This sale', 'dox-pos' ); ?> <span id="m-n" class="cnt"></span></h4>

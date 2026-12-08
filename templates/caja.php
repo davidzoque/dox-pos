@@ -215,6 +215,7 @@ dox_pos_enqueue_caja( $cfg );
 		<!-- ================= PEDIDOS ================= -->
 		<section class="tab" id="t-pedidos" hidden>
 			<div class="searchwrap"><input id="ped-q" type="search" placeholder="<?php esc_attr_e( 'Name, phone, product or order number', 'dox-pos' ); ?>" autocomplete="off" aria-label="<?php esc_attr_e( 'Search orders', 'dox-pos' ); ?>"></div>
+			<div class="chips ped-filtros" id="ped-filtros" hidden></div>
 			<div class="wrapx">
 				<table class="ped">
 					<thead><tr>

@@ -123,6 +123,8 @@
 		sinTarifa: false,                         // se preguntó por ese destino y la tienda no cobra nada ahí
 		rate: null,                               // la elegida
 		pedidos: [],
+		pedEstado: "",                            // filtro de estado activo en Pedidos ("" = todos)
+		pedCounts: null,                          // conteos reales del servidor por estado abierto
 		entradas: [],
 		ocupado: false,                           // mientras se guarda algo
 		sincronizando: false,                     // mientras se vacía la cola sin señal
@@ -869,6 +871,7 @@
 		pintarSum();
 		pintarCestas();
 		programarEnvio();
+		programarBorradorVenta();
 	}
 
 	// ---------- envío: lo calcula la tienda con sus zonas ----------
@@ -879,6 +882,7 @@
 	}
 	const codigoPostal = () => ($("#f-cp") ? $("#f-cp").value.trim() : "");
 	let envioSeq = 0;
+	let envioRestaurado = null; // Evita que la primera respuesta de cargarEnvio() tras restaurar pise tarifa o costo manual.
 	async function cargarEnvio() {
 		const seq = ++envioSeq; // Si mientras tanto se pregunta otra vez, esta respuesta ya no vale.
 		const state = $("#f-dep").value;
@@ -887,20 +891,24 @@
 			st.rates = [];
 			st.rate = null;
 			st.sinTarifa = false;
+			envioRestaurado = null;
 			pintarEnvio();
 			return;
 		}
 		try {
 			const data = await post("shipping", { state: state, city: city, postcode: codigoPostal(), address: $("#f-dir").value.trim(), lines: st.lineas.map((l) => ({ id: l.vid, qty: l.n })) });
 			if (seq !== envioSeq) return;
+			const rest = envioRestaurado;
+			envioRestaurado = null;
 			st.rates = data.rates || [];
 			st.sinTarifa = !st.rates.length; // Se preguntó y la tienda no cobra nada a ese destino: se dice, en vez de seguir pidiendo la ciudad.
-			st.rate = st.rates.find((r) => st.rate && r.id === st.rate.id) || st.rates[0] || null;
-			if (st.rate) $("#f-env").value = miles(redondear(st.rate.cost)) || "0";
+			const matchRest = rest && rest.rate ? st.rates.find((r) => (rest.rate.id && r.id === rest.rate.id) || (rest.rate.method_id && r.method_id === rest.rate.method_id && String(r.instance_id || 0) === String(rest.rate.instance_id || 0))) : null;
+			st.rate = matchRest || st.rates.find((r) => st.rate && r.id === st.rate.id) || st.rates[0] || null;
+			if (st.rate && !(rest && rest.mantenerCosto)) $("#f-env").value = miles(redondear(st.rate.cost)) || "0";
 			pintarEnvio();
 			pintarSum();
 		} catch (e) {
-			if (e.message !== "sesion" && seq === envioSeq) { st.rates = []; st.sinTarifa = false; pintarEnvio(); } // No se sabe si cobra o no: no se dice que no.
+			if (e.message !== "sesion" && seq === envioSeq) { st.rates = []; st.sinTarifa = false; envioRestaurado = null; pintarEnvio(); } // No se sabe si cobra o no: no se dice que no.
 		}
 	}
 	function pintarEnvio() {
@@ -918,9 +926,11 @@
 		st.rates.forEach((r) => {
 			const b = chip(r.label + " · " + dinero(r.cost), st.rate && st.rate.id === r.id, () => {
 				st.rate = r;
+				envioRestaurado = null;
 				$("#f-env").value = miles(redondear(r.cost)) || "0";
 				pintarEnvio();
 				pintarSum();
+				programarBorradorVenta();
 			});
 			box.appendChild(b);
 		});
@@ -1620,6 +1630,9 @@
 		const huella = JSON.stringify(Object.assign({}, payload, { ref: "" }));
 		if (st.refVenta && st.refVenta[0] === huella) payload.ref = st.refVenta[1];
 		else st.refVenta = [huella, payload.ref];
+		// Guardamos st.refVenta en el borrador antes de enviar: si el celular recarga en medio de la petición,
+		// un reintento usa la misma referencia y el servidor devuelve el pedido ya creado sin duplicar.
+		guardarBorradorVenta();
 		const tipo = hold ? "apartado" : "venta";
 		const resumen = [resumenLineas(st.lineas)].concat(st.libres.map((l) => l.name + (l.n > 1 ? " ×" + l.n : "")), st.abono ? [st.abono.name || __("Deposit", "dox-pos")] : []).filter(Boolean).join(" + ");
 		// Siempre se intenta mandar de verdad; solo si la petición falla por la red se guarda en el teléfono.
@@ -1679,11 +1692,13 @@
 		st.rate = null;
 		st.rates = [];
 		st.sinTarifa = false;
+		envioRestaurado = null;
 		["#f-nom", "#f-tel", "#f-doc", "#f-dir", "#f-nota", "#f-ciu", "#f-cp"].forEach((s) => { if ($(s)) $(s).value = ""; });
 		docAuto = "";
 		ponerOtroDia(false);
 		$("#f-desc").value = "0";
 		$("#f-env").value = "0";
+		borrarBorradorVenta();
 		pintarTodo();
 		verPane("#paneseg", "buscar");
 	}
@@ -1703,11 +1718,16 @@
 	let pedTurno = 0;
 	async function cargarPedidos() {
 		const q = $("#ped-q") ? $("#ped-q").value.trim() : "";
+		const est = q ? "" : (st.pedEstado || "");
 		const turno = ++pedTurno;
+		const qs = [];
+		if (q) qs.push("q=" + encodeURIComponent(q));
+		if (est) qs.push("status=" + encodeURIComponent(est));
 		try {
-			const d = await api("orders" + (q ? "?q=" + encodeURIComponent(q) : ""));
+			const d = await api("orders" + (qs.length ? "?" + qs.join("&") : ""));
 			if (turno !== pedTurno) return; // Llegó tarde: ya se pidió otra búsqueda.
 			st.pedidos = d.items || [];
+			if (!q && d.counts) st.pedCounts = d.counts;
 			st.pedQ = q;
 			pintarPedidos();
 		} catch (e) { /* se queda lo que había */ }
@@ -1715,6 +1735,7 @@
 	if ($("#ped-q")) {
 		let pedEspera = 0;
 		$("#ped-q").addEventListener("input", () => {
+			if ($("#ped-q").value.trim() && st.pedEstado) { st.pedEstado = ""; fijarHash(); }
 			clearTimeout(pedEspera);
 			pedEspera = setTimeout(cargarPedidos, 350);
 		});
@@ -2017,13 +2038,51 @@
 	function pintarPedidos() {
 		const tb = $("#tped");
 		tb.innerHTML = "";
-		const pend = st.pedidos.filter((p) => p.status === "apartado" || p.status === "por_enviar" || p.status === "por_confirmar").length;
-		if (!st.pedQ) $("#npend").textContent = pend ? "· " + pend : ""; // El número de la pestaña cuenta la lista entera, no lo buscado.
+		const cSrv = st.pedCounts;
+		const pend = cSrv
+			? ((cSrv.apartado || 0) + (cSrv.por_enviar || 0) + (cSrv.por_confirmar || 0))
+			: st.pedidos.filter((p) => p.status === "apartado" || p.status === "por_enviar" || p.status === "por_confirmar").length;
+		if (!st.pedQ) $("#npend").textContent = pend ? "· " + pend : ""; // El número de la pestaña refleja todos los abiertos del servidor.
+		// Barra de filtros por estado con conteo real del servidor (coincide con el Panel aunque haya más de 80 pedidos).
+		const fbox = $("#ped-filtros");
+		if (fbox) {
+			const ESTADOS = [
+				["", __("All", "dox-pos")],
+				["por_enviar", __("To ship", "dox-pos")],
+				["apartado", __("Layaways", "dox-pos")],
+				["por_confirmar", __("To confirm", "dox-pos")],
+				["enviado", __("On the way", "dox-pos")],
+				["sin_pagar", __("Unpaid", "dox-pos")],
+				["entregado", __("Delivered", "dox-pos")],
+			];
+			const cuenta = (k) => (cSrv && Object.prototype.hasOwnProperty.call(cSrv, k) ? +cSrv[k] : null);
+			const visibles = ESTADOS.filter(([k]) => !k || k === "entregado" || st.pedEstado === k || (cuenta(k) || 0) > 0);
+			const hayAbiertos = ESTADOS.some(([k]) => k && k !== "entregado" && (cuenta(k) || 0) > 0);
+			if (!st.pedQ && (st.pedidos.length || hayAbiertos || st.pedEstado)) {
+				fbox.hidden = false;
+				chips(fbox, visibles.map(([k, lab]) => {
+					const n = k ? cuenta(k) : null;
+					return [k, n !== null ? lab + " (" + n + ")" : lab];
+				}), st.pedEstado, (k) => {
+					if (st.pedEstado === k) return;
+					st.pedEstado = k;
+					fijarHash();
+					pintarPedidos(); // Marca el chip elegido al instante aunque la red vaya lenta.
+					cargarPedidos();
+				});
+			} else {
+				fbox.hidden = true;
+				fbox.innerHTML = "";
+			}
+		}
+		const lista = st.pedidos;
 		const vacio = $("#ped-empty");
 		if (!vacio.dataset.base) vacio.dataset.base = vacio.textContent;
-		vacio.textContent = st.pedQ ? sprintf(__("No order matches “%s”.", "dox-pos"), st.pedQ) : vacio.dataset.base;
-		vacio.hidden = !!st.pedidos.length;
-		st.pedidos.forEach((p) => {
+		vacio.textContent = st.pedQ
+			? sprintf(__("No order matches “%s”.", "dox-pos"), st.pedQ)
+			: (st.pedEstado ? __("No orders in this status.", "dox-pos") : vacio.dataset.base);
+		vacio.hidden = !!lista.length;
+		lista.forEach((p) => {
 			const tr = document.createElement("tr");
 			if (p.status === "anulado" || p.status === "reembolsado") tr.className = "off";
 			// Toda la fila (la tarjeta en el celular) abre el detalle, también la de un pedido anulado.
@@ -2231,6 +2290,85 @@
 		});
 	}
 
+	// ---------- autoguardado de la venta en curso (sobrevive cambios a WhatsApp en celular) ----------
+	const BORR_VENTA = "dox_pos_borrador_venta:" + (cfg.url || "") + ":" + (cfg.user_id || cfg.user || "");
+	let borrVentaTimer = 0;
+	let restaurandoVenta = false;
+	function snapshotVars(lineas) {
+		const out = {};
+		(lineas || []).forEach((l) => { if (l && l.vid && st.vars[l.vid]) out[l.vid] = st.vars[l.vid]; });
+		return out;
+	}
+	function borrarBorradorVenta() {
+		clearTimeout(borrVentaTimer);
+		try { localStorage.removeItem(BORR_VENTA); } catch (e) { /* sin memoria */ }
+	}
+	function guardarBorradorVenta() {
+		if (restaurandoVenta || cfg.counter_only || !$("#f-nom")) return;
+		const nom = $("#f-nom").value;
+		const tel = $("#f-tel") ? $("#f-tel").value : "";
+		const doc = $("#f-doc") ? $("#f-doc").value : "";
+		const dep = $("#f-dep") ? $("#f-dep").value : "";
+		const ciu = $("#f-ciu") ? $("#f-ciu").value : "";
+		const dir = $("#f-dir") ? $("#f-dir").value : "";
+		const cp = $("#f-cp") ? $("#f-cp").value : "";
+		const nota = $("#f-nota") ? $("#f-nota").value : "";
+		const desc = $("#f-desc") ? $("#f-desc").value : "0";
+		const env = $("#f-env") ? $("#f-env").value : "0";
+		const tiene = st.lineas.length || st.libres.length || st.abono || nom.trim() || tel.trim() || doc.trim() || dir.trim() || nota.trim();
+		if (!tiene) { borrarBorradorVenta(); return; }
+		try {
+			localStorage.setItem(BORR_VENTA, JSON.stringify({
+				at: Date.now(),
+				lineas: st.lineas,
+				libres: st.libres,
+				abono: st.abono,
+				vars: snapshotVars(st.lineas),
+				canal: st.canal,
+				pago: st.pago,
+				rate: st.rate ? { id: st.rate.id, method_id: st.rate.method_id, instance_id: st.rate.instance_id } : null,
+				refVenta: st.refVenta || null,
+				nom, tel, doc, dep, ciu, dir, cp, nota, desc, env,
+			}));
+		} catch (e) { /* sin memoria */ }
+	}
+	function programarBorradorVenta() {
+		if (restaurandoVenta) return;
+		clearTimeout(borrVentaTimer);
+		borrVentaTimer = setTimeout(guardarBorradorVenta, 350);
+	}
+	function restaurarBorradorVenta() {
+		if (cfg.counter_only || !$("#f-nom")) return;
+		let b = null;
+		try { b = JSON.parse(localStorage.getItem(BORR_VENTA) || "null"); } catch (e) { b = null; }
+		if (!b || !b.at || Date.now() - b.at > 86400000) { borrarBorradorVenta(); return; }
+		restaurandoVenta = true;
+		try {
+			Object.keys(b.vars || {}).forEach((k) => { if (b.vars[k]) st.vars[k] = b.vars[k]; });
+			st.lineas = (b.lineas || []).filter((l) => l && st.vars[l.vid]);
+			st.libres = Array.isArray(b.libres) ? b.libres : [];
+			st.abono = b.abono || null;
+			if (Array.isArray(b.refVenta) && b.refVenta.length === 2) st.refVenta = b.refVenta;
+			if (b.canal && CANALES.some((c) => c.name === b.canal)) st.canal = b.canal;
+			if (b.pago && PAGOS.some((x) => x[0] === b.pago)) st.pago = b.pago;
+			if ($("#f-nom")) $("#f-nom").value = b.nom || "";
+			if ($("#f-tel")) $("#f-tel").value = b.tel || "";
+			if ($("#f-doc")) $("#f-doc").value = b.doc || "";
+			if ($("#f-dep") && b.dep) { $("#f-dep").value = b.dep; pintarCiudades(); }
+			if ($("#f-ciu")) $("#f-ciu").value = b.ciu || "";
+			if ($("#f-dir")) $("#f-dir").value = b.dir || "";
+			if ($("#f-cp")) $("#f-cp").value = b.cp || "";
+			if ($("#f-nota")) $("#f-nota").value = b.nota || "";
+			if ($("#f-desc") && b.desc !== undefined) $("#f-desc").value = b.desc;
+			if ($("#f-env") && b.env !== undefined) $("#f-env").value = b.env;
+			if (b.rate || (b.env !== undefined && String(b.env).trim() !== "")) envioRestaurado = { rate: b.rate || null, mantenerCosto: true };
+			if (b.tel && b.tel.trim()) programarSaldo();
+			if (st.lineas.length || st.libres.length || st.abono) toast(__("Restored the sale in progress.", "dox-pos"));
+		} finally {
+			restaurandoVenta = false;
+		}
+	}
+
 	// ---------- cola sin señal: lo que no pudo salir se guarda en el teléfono y se reintenta ----------
 	const COLA = "dox_pos_cola";
 	function leerCola() {
@@ -2248,7 +2386,8 @@
 	}
 	function encolar(tipo, path, payload, resumen) {
 		const c = leerCola();
-		c.push({ id: payload.ref, tipo: tipo, path: path, payload: payload, resumen: resumen, creado: Date.now() });
+		const vars = tipo === "venta" || tipo === "apartado" ? snapshotVars(st.lineas) : undefined;
+		c.push({ id: payload.ref, tipo: tipo, path: path, payload: payload, resumen: resumen, vars: vars, creado: Date.now(), error: "" });
 		if (!guardarCola(c)) {
 			toast(__("No signal and this browser would not save the record locally. Keep this screen open and try again when the connection is back.", "dox-pos"));
 			return false;
@@ -2261,31 +2400,154 @@
 	function quitarDeCola(id) {
 		guardarCola(leerCola().filter((x) => x.id !== id));
 	}
+	function marcarErrorCola(id, msg) {
+		const c = leerCola();
+		const it = c.find((x) => x.id === id);
+		if (!it) return;
+		it.error = String(msg || __("Could not be recorded.", "dox-pos"));
+		guardarCola(c);
+	}
+	function limpiarErrorCola(id) {
+		const c = leerCola();
+		const it = c.find((x) => x.id === id);
+		if (!it) return;
+		it.error = "";
+		guardarCola(c);
+	}
+	async function cargarDesdeCola(item) {
+		const p = item.payload || {};
+		const varsSnap = item.vars || {};
+		const lineasPrev = (p.lines || []).map((l) => ({ vid: l.id, n: l.qty || 1, real: l.real || 0 })).filter((l) => l.vid && (varsSnap[l.vid] || st.vars[l.vid]));
+		if (lineasPrev.length !== (p.lines || []).length) {
+			toast(__("This older record cannot be edited in Sell; use Retry or Discard.", "dox-pos"));
+			return;
+		}
+		if (st.lineas.length || st.libres.length || st.abono) {
+			if (!(await preguntar(__("There is already a sale in Sell. Replace it with this one from the queue?", "dox-pos"), __("Yes, replace it", "dox-pos"), __("Keep current", "dox-pos")))) {
+				modalCola();
+				return;
+			}
+		}
+		restaurandoVenta = true;
+		try {
+			limpiarPedido();
+			Object.keys(varsSnap).forEach((k) => { if (varsSnap[k]) st.vars[k] = varsSnap[k]; });
+			st.lineas = lineasPrev;
+			st.libres = (p.free || []).map((f) => ({ name: f.name || "", price: +f.price || 0, n: f.qty || 1, image: f.image || 0, url: f.url || "" }));
+			st.abono = p.deposit && +p.deposit.amount > 0 ? { name: p.deposit.name || "", amount: +p.deposit.amount } : null;
+			if (p.channel && CANALES.some((c) => c.name === p.channel)) st.canal = p.channel;
+			if (p.payment && PAGOS.some((x) => x[0] === p.payment)) st.pago = p.payment;
+			const cu = p.customer || {};
+			if ($("#f-nom")) $("#f-nom").value = cu.name || "";
+			if ($("#f-tel")) $("#f-tel").value = cu.phone || "";
+			if ($("#f-doc")) $("#f-doc").value = cu.tax_id || "";
+			if ($("#f-dep")) { $("#f-dep").value = cu.state || ""; pintarCiudades(); }
+			if ($("#f-ciu")) $("#f-ciu").value = cu.city || "";
+			if ($("#f-dir")) $("#f-dir").value = cu.address || "";
+			if ($("#f-cp")) $("#f-cp").value = cu.postcode || "";
+			if ($("#f-nota")) $("#f-nota").value = p.note || "";
+			if ($("#f-desc")) $("#f-desc").value = p.discount ? (miles(redondear(p.discount)) || "0") : "0";
+			if ($("#f-env")) $("#f-env").value = p.shipping && p.shipping.cost ? (miles(redondear(p.shipping.cost)) || "0") : "0";
+			envioRestaurado = { rate: p.shipping ? { method_id: p.shipping.method_id, instance_id: p.shipping.instance_id } : null, mantenerCosto: true };
+		} finally {
+			restaurandoVenta = false;
+		}
+		quitarDeCola(item.id);
+		pintarChips();
+		pintarEnvio();
+		pintarTodo();
+		if (p.customer && p.customer.phone) programarSaldo();
+		cerrarModal();
+		ir("vender");
+		verPane("#paneseg", "pedido");
+		toast(__("Loaded in Sell so you can fix and record it again.", "dox-pos"));
+	}
+	function modalCola() {
+		const c = leerCola();
+		if (!c.length) { cerrarModal(); return; }
+		const hora = (t) => (t ? new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
+		let h = "<h3>" + esc(__("Records saved on this phone", "dox-pos")) + '</h3><ul class="cola-lista">';
+		c.forEach((it) => {
+			const esVenta = !cfg.counter_only && it.tipo === "venta";
+			h += '<li class="cola-it' + (it.error ? " err" : "") + '"><div class="cola-cab"><b>' + esc(it.resumen || it.tipo) + "</b><small>" + esc(hora(it.creado)) + "</small></div>" +
+				(it.error ? '<div class="cola-err">' + esc(it.error) + "</div>" : '<div class="sub">' + esc(__("Waiting for connection to be sent.", "dox-pos")) + "</div>") +
+				'<div class="cola-acc"><button type="button" class="mini main" data-cq-retry="' + esc(it.id) + '">' + esc(__("Retry", "dox-pos")) + "</button>" +
+				(esVenta ? '<button type="button" class="mini" data-cq-edit="' + esc(it.id) + '">' + esc(__("Edit in Sell", "dox-pos")) + "</button>" : "") +
+				'<button type="button" class="mini sec" data-cq-del="' + esc(it.id) + '">' + esc(__("Discard", "dox-pos")) + "</button></div></li>";
+		});
+		h += '</ul><div class="mbtn"><button type="button" class="go alt" id="m-no">' + esc(__("Close", "dox-pos")) + "</button></div>";
+		modal(h, "wide");
+		$("#m-no").onclick = cerrarModal;
+		$("#modal-card").querySelectorAll("[data-cq-retry]").forEach((b) => {
+			b.onclick = async () => {
+				const id = b.dataset.cqRetry;
+				limpiarErrorCola(id);
+				b.disabled = true;
+				await vaciarCola(id);
+				if (!$("#modal").hidden) {
+					if (leerCola().length) modalCola(); else cerrarModal();
+				}
+			};
+		});
+		$("#modal-card").querySelectorAll("[data-cq-edit]").forEach((b) => {
+			b.onclick = () => {
+				const it = leerCola().find((x) => x.id === b.dataset.cqEdit);
+				if (it) cargarDesdeCola(it);
+			};
+		});
+		$("#modal-card").querySelectorAll("[data-cq-del]").forEach((b) => {
+			b.onclick = async () => {
+				const id = b.dataset.cqDel;
+				const it = leerCola().find((x) => x.id === id);
+				if (!it) return;
+				if (!(await preguntar(sprintf(__("Discard “%s”? It was not recorded in the store.", "dox-pos"), it.resumen || it.tipo), __("Yes, discard", "dox-pos"), __("Keep", "dox-pos")))) {
+					modalCola();
+					return;
+				}
+				quitarDeCola(id);
+				if (leerCola().length) modalCola();
+			};
+		});
+	}
 	function pintarCola() {
 		const c = leerCola();
 		const bar = $("#cola");
 		if (!bar) return;
-		if (!c.length && conectado) { bar.hidden = true; return; }
+		if (!c.length && conectado) { bar.hidden = true; bar.classList.remove("con-err"); return; }
 		bar.hidden = false;
 		const n = c.length;
-		let txt = "<b>" + esc(conectado ? __("Waiting to be sent.", "dox-pos") : __("No signal.", "dox-pos")) + "</b> ";
+		const conErr = c.filter((x) => x.error).length;
+		const pend = n - conErr;
+		bar.classList.toggle("con-err", conErr > 0);
+		let txt = "<b>" + esc(conErr > 0 ? __("Needs review.", "dox-pos") : (conectado ? __("Waiting to be sent.", "dox-pos") : __("No signal.", "dox-pos"))) + "</b> ";
 		if (n) {
-			txt += esc(sprintf(_n("%d record kept on this phone", "%d records kept on this phone", n, "dox-pos"), n)) + esc(conectado ? __(", sending\u2026", "dox-pos") : __("; they go in on their own when the connection is back.", "dox-pos"));
-			if (conectado) txt += ' <button type="button" class="mini" id="cola-reintentar">' + esc(__("Send now", "dox-pos")) + "</button>";
+			if (conErr > 0) {
+				txt += esc(sprintf(_n("%d record could not be sent and is still saved on this phone.", "%d records could not be sent and are still saved on this phone.", conErr, "dox-pos"), conErr));
+				if (pend > 0) txt += " " + esc(sprintf(_n("%d more waiting.", "%d more waiting.", pend, "dox-pos"), pend));
+			} else {
+				txt += esc(sprintf(_n("%d record kept on this phone", "%d records kept on this phone", n, "dox-pos"), n)) + esc(conectado ? __(", sending\u2026", "dox-pos") : __("; they go in on their own when the connection is back.", "dox-pos"));
+			}
+			txt += ' <button type="button" class="mini" id="cola-ver">' + esc(__("View queue", "dox-pos")) + "</button>";
+			if (conectado && pend > 0) txt += ' <button type="button" class="mini" id="cola-reintentar">' + esc(__("Send now", "dox-pos")) + "</button>";
 		} else {
 			txt += esc(__("Whatever you record is kept on this phone and goes in on its own when the connection is back.", "dox-pos"));
 		}
 		bar.innerHTML = txt;
+		const bv = $("#cola-ver");
+		if (bv) bv.onclick = modalCola;
 		const b = $("#cola-reintentar");
-		if (b) b.onclick = vaciarCola;
+		if (b) b.onclick = () => vaciarCola();
 	}
-	async function vaciarCola() {
+	async function vaciarCola(soloId) {
 		if (st.sincronizando) { pintarCola(); return; }
-		if (!leerCola().length) { pintarCola(); return; }
+		const ini = leerCola();
+		const listaIni = soloId ? ini.filter((x) => x.id === soloId) : ini.filter((x) => !x.error);
+		if (!listaIni.length) { pintarCola(); return; }
 		st.sincronizando = true;
 		// Se manda cuando la red responde de verdad, no cuando navigator.onLine lo dice.
 		if (!(await ping())) { st.sincronizando = false; pintarCola(); return; }
-		const c = leerCola(); // Se vuelve a leer: mientras se comprobaba la red pudo cambiar. Mismo orden y formato de siempre.
+		const actual = leerCola(); // Se vuelve a leer: mientras se comprobaba la red pudo cambiar.
+		const c = soloId ? actual.filter((x) => x.id === soloId) : actual.filter((x) => !x.error);
 		let hechos = 0;
 		for (const item of c) {
 			try {
@@ -2314,8 +2576,9 @@
 				// Un fallo del servidor o de lo que hay en medio (5xx, 429, HTML de Cloudflare, un error sin código HTTP):
 				// no es que la tienda lo rechazara, así que se conserva y se reintenta (la ref evita duplicados).
 				if (e.sinJson || e.status === undefined || e.status >= 500 || e.status === 429) break;
-				quitarDeCola(item.id);                        // la tienda lo rechazó de verdad (4xx, por ejemplo, ya no queda stock)
-				toast(sprintf(__("%1$s could not be recorded: %2$s", "dox-pos"), item.resumen, e.message));
+				// La tienda lo rechazó (4xx, por ejemplo sin stock): se conserva marcado con el error para corregirlo o descartarlo.
+				marcarErrorCola(item.id, e.message);
+				toast(sprintf(__("%1$s needs review: %2$s", "dox-pos"), item.resumen, e.message));
 			}
 		}
 		st.sincronizando = false;
@@ -2375,8 +2638,8 @@
 	};
 	const iconoChip = (k) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICONO_CHIP[k] || ICONO_CHIP.otro) + "</svg>";
 	function pintarChips() {
-		chips($("#f-canal"), CANALES.map((c) => c.name), st.canal, (x) => { st.canal = x; pintarChips(); pintarSum(); pintarEnvio(); programarEnvio(); });
-		chips($("#f-pago"), PAGOS, st.pago, (x) => { st.pago = x; pintarChips(); });
+		chips($("#f-canal"), CANALES.map((c) => c.name), st.canal, (x) => { st.canal = x; pintarChips(); pintarSum(); pintarEnvio(); programarEnvio(); programarBorradorVenta(); });
+		chips($("#f-pago"), PAGOS, st.pago, (x) => { st.pago = x; pintarChips(); programarBorradorVenta(); });
 	}
 	function pintarDepartamentos() {
 		const sel = $("#f-dep");
@@ -5451,9 +5714,9 @@
 				esc(x.deposited ? sprintf(__("deposited %s", "dox-pos"), dinero(x.deposited)) : __("no deposit", "dox-pos")) + "</span></span>" +
 				"<span><b>" + esc(sprintf(__("left %s", "dox-pos"), dinero(x.remaining))) + "</b>" + (x.whatsapp ? ' <a class="mini sec" href="' + esc(x.whatsapp) + '" target="_blank" rel="noopener">' + esc(MSG.name) + "</a>" : "") + "</span></li>").join("") + "</ul></div>";
 		}
-		const pend = [[__("To ship", "dox-pos"), p.por_enviar], [__("On the way", "dox-pos"), p.enviado], [__("Layaways", "dox-pos"), p.apartado], [__("Payments to confirm", "dox-pos"), p.por_confirmar], [__("Website orders unpaid", "dox-pos"), p.sin_pagar]].filter((f) => f[1] > 0);
+		const pend = [[__("To ship", "dox-pos"), p.por_enviar, "por_enviar"], [__("On the way", "dox-pos"), p.enviado, "enviado"], [__("Layaways", "dox-pos"), p.apartado, "apartado"], [__("Payments to confirm", "dox-pos"), p.por_confirmar, "por_confirmar"], [__("Website orders unpaid", "dox-pos"), p.sin_pagar, "sin_pagar"]].filter((f) => f[1] > 0);
 		h += '<div class="pcard"><h4>' + esc(__("Orders to handle", "dox-pos")) + "</h4>" +
-			(pend.length ? '<ul class="bl">' + pend.map((f) => '<li><button type="button" class="lnk" data-go="pedidos">' + esc(f[0]) + "</button><span><b>" + f[1] + "</b></span></li>").join("") + "</ul>" : '<p class="empty">' + esc(__("Nothing pending.", "dox-pos")) + "</p>") + "</div>";
+			(pend.length ? '<ul class="bl">' + pend.map((f) => '<li><button type="button" class="lnk" data-go="pedidos/' + f[2] + '">' + esc(f[0]) + "</button><span><b>" + f[1] + "</b></span></li>").join("") + "</ul>" : '<p class="empty">' + esc(__("Nothing pending.", "dox-pos")) + "</p>") + "</div>";
 		h += '<div class="pcard"><h4>' + esc(__("Stock", "dox-pos")) + '</h4><ul class="bl"><li><button type="button" class="lnk" data-go="entrada">' + esc(__("Units in stock", "dox-pos")) + "</button><span><b>" + (miles(d.stock.units) || "0") + "</b></span></li><li><span>" + esc(__("Products out of stock", "dox-pos")) + "</span><span><b>" + (miles(d.stock.out) || "0") + "</b></span></li></ul></div>";
 		h += "</div></div>";
 		const box = $("#panel");
@@ -5533,7 +5796,16 @@
 	function on(ev, fn) { (oyentes[ev] = oyentes[ev] || []).push(fn); }
 	function emit(ev, d) { (oyentes[ev] || []).forEach((fn) => { try { fn(d); } catch (e) { console.error(e); } }); }
 	pestaña({ id: "entrada", abrir: () => { cargarEntradas(); if (!st.cat.items.length && !inputDe("entrada").value.trim()) mostrarCatalogo(); } }); // El catálogo se pide la primera vez que se abre.
-	pestaña({ id: "pedidos", abrir: cargarPedidos });
+	pestaña({
+		id: "pedidos",
+		abrir: cargarPedidos,
+		hash: () => st.pedEstado || "",
+		desdeHash(est) {
+			const validos = ["por_enviar", "apartado", "por_confirmar", "enviado", "sin_pagar", "entregado"];
+			st.pedEstado = validos.includes(est) ? est : "";
+			if (st.pedEstado && $("#ped-q") && $("#ped-q").value.trim()) { $("#ped-q").value = ""; st.pedQ = ""; }
+		},
+	});
 	pestaña({ id: "producto", abrir: () => {
 		abrirProducto();
 		// Abre con la lista: la primera vez se pide (luego se queda como estaba, también la ficha abierta).
@@ -5732,7 +6004,9 @@
 		$("#q2").addEventListener("input", () => programar("entrada"));
 		// Inventario: al llegar abajo de la lista del catálogo, la siguiente página.
 		listaDe("entrada").parentElement.addEventListener("scroll", (e) => { const el = e.target; if (st.catOn && st.cat.more && !st.cat.loading && el.scrollTop + el.clientHeight >= el.scrollHeight - 240) mostrarCatalogo(true); });
-		["#f-desc", "#f-env"].forEach((s) => $(s).addEventListener("input", () => pintarSum()));
+		["#f-desc", "#f-env"].forEach((s) => $(s).addEventListener("input", () => { pintarSum(); programarBorradorVenta(); }));
+		["#f-nom", "#f-tel", "#f-doc", "#f-ciu", "#f-dir", "#f-cp", "#f-nota"].forEach((s) => { if ($(s)) $(s).addEventListener("input", programarBorradorVenta); });
+		if ($("#f-dep")) $("#f-dep").addEventListener("change", programarBorradorVenta);
 		$("#f-tel").addEventListener("input", programarSaldo);
 		$("#f-libre").onclick = modalLibre;
 		["#f-ciu", "#f-dir", "#f-cp"].forEach((s) => { if ($(s)) $(s).addEventListener("input", programarEnvio); });
@@ -5797,10 +6071,24 @@
 		document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#modal").hidden) cerrarModal(); });
 		const hoy = new Date();
 		$("#e-fec").value = hoy.getFullYear() + "-" + String(hoy.getMonth() + 1).padStart(2, "0") + "-" + String(hoy.getDate()).padStart(2, "0");
-		pintarChips();
 		pintarDepartamentos();
+		restaurarBorradorVenta();
+		pintarChips();
 		pintarTodo();
 		pintarEnvio();
+		// Guardar el borrador inmediatamente si el usuario cambia a WhatsApp o cierra la pestaña antes del debounce.
+		const flushBorrador = () => { if (borrVentaTimer) { clearTimeout(borrVentaTimer); borrVentaTimer = 0; guardarBorradorVenta(); } };
+		window.addEventListener("pagehide", flushBorrador);
+		document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushBorrador(); });
+		// En móvil, detectar cuándo el teclado virtual está realmente abierto (sin falsos positivos por pinch-zoom) para ocultar #p-foot.
+		if (window.visualViewport) {
+			const kb = () => {
+				const vv = window.visualViewport;
+				document.body.classList.toggle("kb-open", (vv.scale || 1) < 1.05 && window.innerHeight - vv.height > 120);
+			};
+			window.visualViewport.addEventListener("resize", kb);
+			window.addEventListener("orientationchange", () => setTimeout(kb, 250));
+		}
 		mostrarTop(); // Lo más vendido, mientras no se busque nada.
 		listaDe("entrada").innerHTML = vacio(__("Search what arrived by name or SKU.", "dox-pos"));
 		cargarPedidos();
