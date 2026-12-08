@@ -59,6 +59,249 @@ function dox_pos_history_range( $from, $to ) {
 }
 
 /**
+ * ¿WooCommerce usa las tablas propias de pedidos (HPOS)?
+ *
+ * @return bool
+ */
+function dox_pos_hpos_enabled() {
+	return class_exists( '\Automattic\WooCommerce\Utilities\OrderUtil' )
+		&& \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
+}
+
+/**
+ * IDs de los pedidos del periodo, ordenados por su fecha efectiva de venta (más recientes primero).
+ * Usa una sola consulta SQL directa compatible con HPOS (wc_orders) y almacenamiento clásico (wp_posts),
+ * evitando el doble wc_get_orders(['limit' => -1]) y filtrando estado, origen, moneda y vendedora en SQL.
+ *
+ * @param array      $range    Lo que devuelve dox_pos_history_range().
+ * @param int        $seller   Usuario, o 0 para todos.
+ * @param array|null $statuses Estados a incluir (con o sin prefijo wc-); null = todos los del historial.
+ * @return int[]
+ */
+function dox_pos_history_order_ids( $range, $seller = 0, $statuses = null ) {
+	global $wpdb;
+	$seller   = (int) $seller;
+	$only_pos = ! dox_pos_show_web_orders() || $seller > 0;
+	$currency = (string) dox_pos_report_currency();
+	if ( null === $statuses ) {
+		$statuses = array( 'wc-pending', 'wc-on-hold', 'wc-processing', 'wc-enviado', 'wc-completed', 'wc-cancelled', 'wc-failed', 'wc-refunded' );
+	} else {
+		$statuses = array_values(
+			array_unique(
+				array_map(
+					fn( $s ) => 0 === strpos( (string) $s, 'wc-' ) ? (string) $s : 'wc-' . (string) $s,
+					(array) $statuses
+				)
+			)
+		);
+	}
+	if ( ! $statuses ) {
+		return array();
+	}
+
+	// Caché por petición: el Panel consulta ventas y caja del mismo día seguidos.
+	static $req_cache = array();
+	$ck = md5( $range['start'] . '|' . $range['end'] . '|' . $seller . '|' . ( $only_pos ? '1' : '0' ) . '|' . $currency . '|' . implode( ',', $statuses ) . '|' . ( dox_pos_hpos_enabled() ? 'h' : 'c' ) );
+	if ( isset( $req_cache[ $ck ] ) ) {
+		return $req_cache[ $ck ];
+	}
+
+	$start_ts  = (int) $range['start'];
+	$end_ts    = (int) $range['end'];
+	$start_gmt = gmdate( 'Y-m-d H:i:s', $start_ts );
+	$end_gmt   = gmdate( 'Y-m-d H:i:s', $end_ts );
+	$st_ph     = implode( ',', array_fill( 0, count( $statuses ), '%s' ) );
+	$open_sql  = "'wc-on-hold','wc-pending','wc-failed'";
+
+	if ( dox_pos_hpos_enabled() ) {
+		$orders_t = $wpdb->prefix . 'wc_orders';
+		$op_t     = $wpdb->prefix . 'wc_order_operational_data';
+		$meta_t   = $wpdb->prefix . 'wc_orders_meta';
+
+		$joins      = "INNER JOIN {$op_t} op ON op.order_id = o.id";
+		$join_args  = array();
+		$where      = "o.type = 'shop_order' AND o.status IN ({$st_ph})";
+		$where_args = $statuses;
+		if ( $only_pos ) {
+			$where       .= ' AND op.created_via = %s';
+			$where_args[] = DOX_POS_VIA;
+		}
+		if ( '' !== $currency ) {
+			$where       .= ' AND o.currency = %s';
+			$where_args[] = $currency;
+		}
+		if ( $seller > 0 ) {
+			$joins      .= " INNER JOIN {$meta_t} sel ON sel.order_id = o.id AND sel.meta_key = '_dox_pos_seller' AND sel.meta_value = %s";
+			$join_args[] = (string) $seller;
+		}
+		// Los placeholders de $joins aparecen ANTES de los de $where en el SQL.
+		$base = array_merge( $join_args, $where_args );
+
+		// Rama 1: pedidos cuya fecha efectiva es date_created_gmt (no apartados, apartados sin pagar o en estado abierto).
+		$sql1  = "SELECT o.id, o.date_created_gmt AS dt, 0 AS ts
+			FROM {$orders_t} o
+			{$joins}
+			LEFT JOIN {$meta_t} lay ON lay.order_id = o.id AND lay.meta_key = '_dox_pos_layaway' AND lay.meta_value <> '' AND lay.meta_value <> '0'
+			WHERE {$where}
+			  AND o.date_created_gmt BETWEEN %s AND %s
+			  AND ( lay.id IS NULL OR op.date_paid_gmt IS NULL OR o.status IN ({$open_sql}) )";
+		$args1 = array_merge( $base, array( $start_gmt, $end_gmt ) );
+
+		// Rama 2: apartados ya pagados en este rango (cuentan el día del pago, aunque se apartaran antes).
+		$sql2  = "SELECT o.id, op.date_paid_gmt AS dt, 0 AS ts
+			FROM {$orders_t} o
+			{$joins}
+			INNER JOIN {$meta_t} lay ON lay.order_id = o.id AND lay.meta_key = '_dox_pos_layaway' AND lay.meta_value <> '' AND lay.meta_value <> '0'
+			WHERE {$where}
+			  AND op.date_paid_gmt BETWEEN %s AND %s
+			  AND o.status NOT IN ({$open_sql})";
+		$args2 = array_merge( $base, array( $start_gmt, $end_gmt ) );
+	} else {
+		$joins      = '';
+		$join_args  = array();
+		$where      = "p.post_type = 'shop_order' AND p.post_status IN ({$st_ph})";
+		$where_args = $statuses;
+		if ( $only_pos ) {
+			$joins      .= " INNER JOIN {$wpdb->postmeta} via ON via.post_id = p.ID AND via.meta_key = '_created_via' AND via.meta_value = %s";
+			$join_args[] = DOX_POS_VIA;
+		}
+		if ( '' !== $currency ) {
+			$base_cur = strtoupper( (string) get_woocommerce_currency() );
+			if ( strtoupper( $currency ) === $base_cur ) {
+				// En pedidos clásicos sin fila _order_currency, WooCommerce asume la moneda base de la tienda.
+				$joins       .= " LEFT JOIN {$wpdb->postmeta} cur ON cur.post_id = p.ID AND cur.meta_key = '_order_currency'";
+				$where       .= " AND ( cur.meta_id IS NULL OR cur.meta_value = '' OR cur.meta_value = %s )";
+				$where_args[] = $currency;
+			} else {
+				$joins      .= " INNER JOIN {$wpdb->postmeta} cur ON cur.post_id = p.ID AND cur.meta_key = '_order_currency' AND cur.meta_value = %s";
+				$join_args[] = $currency;
+			}
+		}
+		if ( $seller > 0 ) {
+			$joins      .= " INNER JOIN {$wpdb->postmeta} sel ON sel.post_id = p.ID AND sel.meta_key = '_dox_pos_seller' AND sel.meta_value = %s";
+			$join_args[] = (string) $seller;
+		}
+		$base = array_merge( $join_args, $where_args );
+
+		// Rama 1: fecha efectiva = post_date_gmt.
+		$sql1  = "SELECT p.ID AS id, p.post_date_gmt AS dt, 0 AS ts
+			FROM {$wpdb->posts} p
+			{$joins}
+			LEFT JOIN {$wpdb->postmeta} lay ON lay.post_id = p.ID AND lay.meta_key = '_dox_pos_layaway' AND lay.meta_value <> '' AND lay.meta_value <> '0'
+			LEFT JOIN {$wpdb->postmeta} dp ON dp.post_id = p.ID AND dp.meta_key = '_date_paid' AND dp.meta_value <> '' AND dp.meta_value <> '0'
+			WHERE {$where}
+			  AND p.post_date_gmt BETWEEN %s AND %s
+			  AND ( lay.meta_id IS NULL OR dp.meta_id IS NULL OR p.post_status IN ({$open_sql}) )";
+		$args1 = array_merge( $base, array( $start_gmt, $end_gmt ) );
+
+		// Rama 2: apartados pagados en el rango (_date_paid en clásico es timestamp Unix).
+		$sql2  = "SELECT p.ID AS id, '' AS dt, CAST(dp.meta_value AS UNSIGNED) AS ts
+			FROM {$wpdb->posts} p
+			{$joins}
+			INNER JOIN {$wpdb->postmeta} lay ON lay.post_id = p.ID AND lay.meta_key = '_dox_pos_layaway' AND lay.meta_value <> '' AND lay.meta_value <> '0'
+			INNER JOIN {$wpdb->postmeta} dp ON dp.post_id = p.ID AND dp.meta_key = '_date_paid' AND dp.meta_value <> '' AND dp.meta_value <> '0'
+			WHERE {$where}
+			  AND CAST(dp.meta_value AS UNSIGNED) BETWEEN %d AND %d
+			  AND p.post_status NOT IN ({$open_sql})";
+		$args2 = array_merge( $base, array( $start_ts, $end_ts ) );
+	}
+
+	// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- Consulta dinámica armada con placeholders preparados para HPOS y clásico.
+	$rows = $wpdb->get_results(
+		$wpdb->prepare( "({$sql1}) UNION ALL ({$sql2})", array_merge( $args1, $args2 ) ),
+		ARRAY_A
+	);
+	// phpcs:enable
+
+	$byid = array();
+	foreach ( (array) $rows as $r ) {
+		$id = (int) $r['id'];
+		$ts = (int) $r['ts'];
+		if ( ! $ts && ! empty( $r['dt'] ) ) {
+			$ts = (int) strtotime( $r['dt'] . ' UTC' );
+		}
+		if ( $id > 0 && ( ! isset( $byid[ $id ] ) || $ts > $byid[ $id ] ) ) {
+			$byid[ $id ] = $ts;
+		}
+	}
+	$list = array();
+	foreach ( $byid as $id => $ts ) {
+		$list[] = array( $id, $ts );
+	}
+	usort( $list, fn( $a, $b ) => ( $b[1] <=> $a[1] ) ?: ( $b[0] <=> $a[0] ) );
+	$req_cache[ $ck ] = array_column( $list, 0 );
+	return $req_cache[ $ck ];
+}
+
+/**
+ * Carga un lote de pedidos por ID usando priming de caché (clásico) o lectura directa (HPOS),
+ * manteniendo el orden de $ids.
+ *
+ * @param int[] $ids IDs de pedido.
+ * @return WC_Order[]
+ */
+function dox_pos_load_orders_chunk( $ids ) {
+	$ids = array_values( array_unique( array_filter( array_map( 'intval', (array) $ids ) ) ) );
+	if ( ! $ids ) {
+		return array();
+	}
+	$hpos = dox_pos_hpos_enabled();
+	if ( ! $hpos ) {
+		_prime_post_caches( $ids, false, true );
+	}
+	// Precargar en bloque las tablas de WooCommerce (metas, líneas, reembolsos y totales reembolsados)
+	// para evitar decenas de consultas N+1 al leer items y reembolsos por pedido.
+	try {
+		$store = WC_Data_Store::load( 'order' );
+		$cls   = $store->get_current_class_name();
+		if ( method_exists( $cls, 'prime_caches_for_orders' ) ) {
+			$store->prime_caches_for_orders( $ids, array( 'type' => 'shop_order', 'return' => 'objects' ) );
+		}
+	} catch ( Throwable $e ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- Respaldo seguro si una versión futura cambia los métodos internos de priming.
+	}
+	// Con HPOS, cargar el lote completo vía order_factory->get_orders() evita N llamadas sueltas a wc_get_order().
+	if ( $hpos && function_exists( 'WC' ) && isset( WC()->order_factory ) && method_exists( WC()->order_factory, 'get_orders' ) ) {
+		$loaded = WC()->order_factory->get_orders( $ids );
+		$by_id  = array();
+		foreach ( (array) $loaded as $o ) {
+			if ( $o instanceof WC_Order ) {
+				$by_id[ $o->get_id() ] = $o;
+			}
+		}
+		$out = array();
+		foreach ( $ids as $id ) {
+			if ( isset( $by_id[ $id ] ) ) {
+				$out[] = $by_id[ $id ];
+			}
+		}
+		return $out;
+	}
+	$out = array();
+	foreach ( $ids as $id ) {
+		$o = wc_get_order( $id );
+		if ( $o instanceof WC_Order ) {
+			$out[] = $o;
+		}
+	}
+	return $out;
+}
+
+/**
+ * Recorre los pedidos de una lista de IDs en lotes de 100 para no disparar el uso de memoria
+ * en tiendas con miles de ventas en el rango.
+ *
+ * @param int[]    $ids IDs de pedido.
+ * @param callable $fn  Función que recibe cada WC_Order.
+ */
+function dox_pos_history_each_order( $ids, $fn ) {
+	foreach ( array_chunk( (array) $ids, 100 ) as $chunk ) {
+		foreach ( dox_pos_load_orders_chunk( $chunk ) as $o ) {
+			$fn( $o );
+		}
+	}
+}
+
+/**
  * Los pedidos del periodo, los más recientes primero: los de la caja y, si el ajuste lo dice,
  * los de la web y los manuales. Con $seller, solo los que registró esa persona.
  *
@@ -67,42 +310,17 @@ function dox_pos_history_range( $from, $to ) {
  * @return WC_Order[]
  */
 function dox_pos_history_orders( $range, $seller = 0 ) {
-	$args = array(
-		'limit'        => -1,
-		'type'         => 'shop_order',
-		'orderby'      => 'date',
-		'order'        => 'DESC',
-		'date_created' => $range['start'] . '...' . $range['end'],
-		'status'       => array( 'wc-pending', 'wc-on-hold', 'wc-processing', 'wc-enviado', 'wc-completed', 'wc-cancelled', 'wc-failed', 'wc-refunded' ),
-	);
-	if ( ! dox_pos_show_web_orders() || $seller ) {
-		$args['created_via'] = DOX_POS_VIA;
+	$ids = dox_pos_history_order_ids( $range, $seller );
+	if ( ! $ids ) {
+		return array();
 	}
-	$orders = wc_get_orders( $args );
-	// Un apartado cuenta el día que se paga, no el día que se apartó (sus abonos ya contaron cada uno
-	// el suyo): salen los pagados fuera del periodo y entran los pagados en él aunque se apartaran antes.
-	$paid = $args;
-	unset( $paid['date_created'] );
-	$paid['date_paid'] = $range['start'] . '...' . $range['end'];
-	// Solo los apartados, filtrados en PHP (sin HPOS, WooCommerce ignora meta_query).
-	$layaways = array_filter( wc_get_orders( $paid ), fn( $o ) => (bool) $o->get_meta( '_dox_pos_layaway' ) );
-	$byid     = array();
-	foreach ( array_merge( $orders, $layaways ) as $o ) {
-		$t = dox_pos_order_sale_date( $o );
-		if ( $t && $t->getTimestamp() >= $range['start'] && $t->getTimestamp() <= $range['end'] ) {
-			$byid[ $o->get_id() ] = $o;
+	$orders = array();
+	dox_pos_history_each_order(
+		$ids,
+		function ( $o ) use ( &$orders ) {
+			$orders[] = $o;
 		}
-	}
-	$orders = array_values( $byid );
-	usort( $orders, fn( $a, $b ) => dox_pos_order_sale_date( $b )->getTimestamp() <=> dox_pos_order_sale_date( $a )->getTimestamp() );
-	if ( $seller ) {
-		$orders = array_values( array_filter( $orders, fn( $o ) => (int) $o->get_meta( '_dox_pos_seller' ) === (int) $seller ) );
-	}
-	// Una moneda a la vez: nunca se suman pedidos de monedas distintas (de fábrica, vacío: todos).
-	$currency = dox_pos_report_currency();
-	if ( '' !== $currency ) {
-		$orders = array_values( array_filter( $orders, fn( $o ) => $o->get_currency() === $currency ) );
-	}
+	);
 	return $orders;
 }
 
@@ -138,18 +356,83 @@ function dox_pos_order_units( $order ) {
  * @return array [{day, amount, method, order}]
  */
 function dox_pos_history_refunds( $range ) {
+	global $wpdb;
+	$only_pos     = ! dox_pos_show_web_orders();
+	$currency     = (string) dox_pos_report_currency();
+	$start_gmt    = gmdate( 'Y-m-d H:i:s', (int) $range['start'] );
+	$end_gmt      = gmdate( 'Y-m-d H:i:s', (int) $range['end'] );
+	$parent_valid = "'wc-pending','wc-on-hold','wc-processing','wc-enviado','wc-completed','wc-cancelled','wc-failed','wc-refunded'";
+
+	if ( dox_pos_hpos_enabled() ) {
+		$orders_t   = $wpdb->prefix . 'wc_orders';
+		$op_t       = $wpdb->prefix . 'wc_order_operational_data';
+		$joins      = "INNER JOIN {$orders_t} p ON p.id = r.parent_order_id AND p.type = 'shop_order' AND p.status IN ({$parent_valid})";
+		$join_args  = array();
+		$where      = "r.type = 'shop_order_refund' AND r.status NOT IN ('trash','draft','auto-draft') AND r.date_created_gmt BETWEEN %s AND %s AND ABS(r.total_amount) > 0";
+		$where_args = array( $start_gmt, $end_gmt );
+		if ( $only_pos ) {
+			$joins      .= " INNER JOIN {$op_t} op ON op.order_id = p.id AND op.created_via = %s";
+			$join_args[] = DOX_POS_VIA;
+		}
+		if ( '' !== $currency ) {
+			$where       .= ' AND p.currency = %s';
+			$where_args[] = $currency;
+		}
+		$args = array_merge( $join_args, $where_args );
+		$sql  = "SELECT DISTINCT r.id, r.parent_order_id AS parent_id FROM {$orders_t} r {$joins} WHERE {$where} ORDER BY r.date_created_gmt DESC, r.id DESC";
+	} else {
+		$joins      = "INNER JOIN {$wpdb->posts} p ON p.ID = r.post_parent AND p.post_type = 'shop_order' AND p.post_status IN ({$parent_valid})
+			INNER JOIN {$wpdb->postmeta} ra ON ra.post_id = r.ID AND ra.meta_key = '_refund_amount' AND ABS(CAST(ra.meta_value AS DECIMAL(19,4))) > 0";
+		$join_args  = array();
+		$where      = "r.post_type = 'shop_order_refund' AND r.post_status NOT IN ('trash','draft','auto-draft') AND r.post_date_gmt BETWEEN %s AND %s";
+		$where_args = array( $start_gmt, $end_gmt );
+		if ( $only_pos ) {
+			$joins      .= " INNER JOIN {$wpdb->postmeta} via ON via.post_id = p.ID AND via.meta_key = '_created_via' AND via.meta_value = %s";
+			$join_args[] = DOX_POS_VIA;
+		}
+		if ( '' !== $currency ) {
+			$base_cur = strtoupper( (string) get_woocommerce_currency() );
+			if ( strtoupper( $currency ) === $base_cur ) {
+				$joins       .= " LEFT JOIN {$wpdb->postmeta} cur ON cur.post_id = p.ID AND cur.meta_key = '_order_currency'";
+				$where       .= " AND ( cur.meta_id IS NULL OR cur.meta_value = '' OR cur.meta_value = %s )";
+				$where_args[] = $currency;
+			} else {
+				$joins      .= " INNER JOIN {$wpdb->postmeta} cur ON cur.post_id = p.ID AND cur.meta_key = '_order_currency' AND cur.meta_value = %s";
+				$join_args[] = $currency;
+			}
+		}
+		$args = array_merge( $join_args, $where_args );
+		$sql  = "SELECT DISTINCT r.ID AS id, r.post_parent AS parent_id FROM {$wpdb->posts} r {$joins} WHERE {$where} ORDER BY r.post_date_gmt DESC, r.ID DESC";
+	}
+
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
+	$rows = $wpdb->get_results( $wpdb->prepare( $sql, $args ), ARRAY_A );
+	if ( ! $rows ) {
+		return array();
+	}
+	if ( ! dox_pos_hpos_enabled() ) {
+		$all_ids = array_values( array_unique( array_merge( array_map( 'intval', array_column( $rows, 'id' ) ), array_map( 'intval', array_column( $rows, 'parent_id' ) ) ) ) );
+		_prime_post_caches( $all_ids, false, true );
+	}
 	$out    = array();
+	$seen   = array();
 	$titles = function_exists( 'dox_pos_counter_payments' ) ? wp_list_pluck( dox_pos_counter_payments(), 'title' ) : array();
-	foreach ( wc_get_orders( array( 'type' => 'shop_order_refund', 'limit' => -1, 'date_created' => $range['start'] . '...' . $range['end'] ) ) as $r ) {
+	foreach ( $rows as $row ) {
+		$rid = (int) $row['id'];
+		if ( isset( $seen[ $rid ] ) ) {
+			continue;
+		}
+		$seen[ $rid ] = true;
+		$r            = wc_get_order( $rid );
+		if ( ! $r ) {
+			continue;
+		}
 		$amount = abs( (float) $r->get_amount() );
 		if ( $amount <= 0 ) {
 			continue;
 		}
-		$parent = wc_get_order( $r->get_parent_id() );
-		if ( ! $parent instanceof WC_Order || ( ! dox_pos_show_web_orders() && DOX_POS_VIA !== $parent->get_created_via() ) ) {
-			continue;
-		}
-		if ( '' !== dox_pos_report_currency() && $parent->get_currency() !== dox_pos_report_currency() ) {
+		$parent = wc_get_order( (int) $row['parent_id'] );
+		if ( ! $parent instanceof WC_Order ) {
 			continue;
 		}
 		$out[] = array(
@@ -182,20 +465,21 @@ function dox_pos_refund_method_title( $refund, $parent, $titles ) {
 /**
  * Las ventas del periodo: totales, el reparto por canal, forma de pago, vendedora y día, y la lista.
  *
- * @param string $from   AAAA-MM-DD.
- * @param string $to     AAAA-MM-DD.
- * @param int    $seller Solo las de esta persona (0 = todas).
- * @param int    $limit  Cuántos pedidos van en la lista (0 = todos, para el Excel).
+ * @param string $from          AAAA-MM-DD.
+ * @param string $to            AAAA-MM-DD.
+ * @param int    $seller        Solo las de esta persona (0 = todas).
+ * @param int    $limit         Cuántos pedidos van en la lista (0 = todos, para el Excel).
+ * @param bool   $include_items False cuando solo se necesitan totales/desgloses (Panel): evita formatear cada pedido.
  * @return array
  */
-function dox_pos_history_sales( $from, $to, $seller = 0, $limit = 300 ) {
-	$range  = dox_pos_history_range( $from, $to );
-	$orders = dox_pos_history_orders( $range, $seller );
-	$see    = dox_pos_can_see_costs(); // El costo y la ganancia: solo para quien administra.
-	$losses = dox_pos_can_see_losses(); // Las pérdidas anotadas en los pedidos: también solo para quien administra.
+function dox_pos_history_sales( $from, $to, $seller = 0, $limit = 300, $include_items = true ) {
+	$range     = dox_pos_history_range( $from, $to );
+	$order_ids = dox_pos_history_order_ids( $range, $seller );
+	$see       = dox_pos_can_see_costs(); // El costo y la ganancia: solo para quien administra.
+	$losses    = dox_pos_can_see_losses(); // Las pérdidas anotadas en los pedidos: también solo para quien administra.
 	// sold: lo vendido, ya sin lo devuelto en dinero. credit_used: lo que se pagó con saldo a favor (no
 	// suma: contó cuando entró como abono o cuando se pagó la venta devuelta). deposits: lo que entró como abono.
-	$t      = array( 'orders' => 0, 'units' => 0, 'sold' => 0.0, 'avg' => 0.0, 'pending_n' => 0, 'pending' => 0.0, 'cancelled_n' => 0, 'refunded' => 0.0, 'credit_used' => 0.0, 'deposits' => 0.0 );
+	$t         = array( 'orders' => 0, 'units' => 0, 'sold' => 0.0, 'avg' => 0.0, 'pending_n' => 0, 'pending' => 0.0, 'cancelled_n' => 0, 'refunded' => 0.0, 'credit_used' => 0.0, 'deposits' => 0.0 );
 	if ( $see ) {
 		// La ganancia suma solo las ventas con el costo de todas sus líneas; las que no lo tienen se cuentan aparte.
 		$t += array( 'cost' => 0.0, 'profit' => 0.0, 'revenue' => 0.0, 'margin' => null, 'profit_n' => 0, 'no_cost_n' => 0 );
@@ -217,61 +501,112 @@ function dox_pos_history_sales( $from, $to, $seller = 0, $limit = 300 ) {
 		}
 	};
 	$items = array();
-	foreach ( $orders as $o ) {
-		$f          = dox_pos_format_order( $o );
-		$f['units'] = dox_pos_order_units( $o );
-		$f['day']   = dox_pos_order_sale_date( $o ) ? dox_pos_order_sale_date( $o )->date_i18n( 'Y-m-d' ) : $range['from'];
-		$status     = $o->get_status();
-		$pr         = null;
-		if ( $see ) {
-			$pr                = dox_pos_order_profit( $o );
-			$f['cost']         = $pr['cost'];
-			$f['profit']       = $pr['profit'];
-			$f['margin']       = null === $pr['profit'] ? null : dox_pos_margin( $pr['profit'], $pr['revenue'] );
-			$f['cost_missing'] = $pr['missing']; // Líneas sin costo: con alguna, la ganancia de esa venta no se sabe.
-		}
-		if ( $losses ) {
-			$f['loss']      = dox_pos_order_loss( $o );
-			$f['loss_note'] = (string) $o->get_meta( '_dox_pos_loss_note' );
-		}
-		$f['net'] = round( $f['total'] - $f['refunded'], 2 ); // Lo que quedó de la venta después de lo devuelto en dinero.
-		if ( in_array( $status, DOX_POS_SOLD, true ) ) {
-			$t['orders']++;
-			$t['units']       += $f['units'];
-			$t['sold']        += $f['net'];
-			$t['refunded']    += $f['refunded'];
-			$t['credit_used'] += $f['credit_used'];
-			$t['deposits']    += $f['deposit'];
-			if ( $losses && $f['loss'] > 0 ) {
-				$t['loss'] += $f['loss'];
-				$t['loss_n']++;
-			}
-			$profit      = null;
-			if ( $pr ) {
-				if ( null !== $pr['profit'] ) {
-					$t['cost']    += $pr['cost'];
-					$t['profit']  += $pr['profit'];
-					$t['revenue'] += $pr['revenue'];
-					$t['profit_n']++;
-					$profit = $pr['profit'];
+	$count = 0;
+	dox_pos_history_each_order(
+		$order_ids,
+		function ( $o ) use ( $range, $see, $losses, $limit, $include_items, &$t, &$by, &$items, &$count, $add ) {
+			$count++;
+			$need_item = $include_items && ( ! $limit || count( $items ) < $limit );
+			$status    = $o->get_status();
+			$sale_dt   = dox_pos_order_sale_date( $o );
+			$day       = $sale_dt ? $sale_dt->date_i18n( 'Y-m-d' ) : $range['from'];
+			$is_sold   = in_array( $status, DOX_POS_SOLD, true );
+			$is_open   = ! $is_sold && in_array( $status, DOX_POS_OPEN, true );
+
+			if ( $need_item ) {
+				$f          = dox_pos_format_order( $o );
+				$f['units'] = dox_pos_order_units( $o );
+				$f['day']   = $day;
+				$total      = $f['total'];
+				$refunded   = $f['refunded'];
+				$units      = $f['units'];
+				$credit     = $f['credit_used'];
+				$deposit    = $f['deposit'];
+				$channel    = $f['channel'];
+				$payment    = $f['payment'];
+				$seller_key = $f['seller'] ? $f['seller'] : ( 'caja' === $f['origin'] ? '' : $f['origin_label'] );
+			} else {
+				$f        = null;
+				$total    = (float) $o->get_total();
+				$refunded = $is_sold ? (float) $o->get_total_refunded() : 0.0;
+				$units    = $is_sold ? dox_pos_order_units( $o ) : 0;
+				$credit   = $is_sold ? dox_pos_order_credit_used( $o ) : 0.0;
+				$deposit  = $is_sold ? dox_pos_order_deposit( $o ) : 0.0;
+				if ( $is_sold ) {
+					$origin     = dox_pos_order_origin( $o );
+					$caja       = 'caja' === $origin;
+					$orig_label = dox_pos_origin_label( $origin );
+					$channel    = $caja ? $o->get_meta( '_dox_pos_channel' ) : $orig_label;
+					$payment    = $o->get_payment_method_title();
+					$sel_name   = $o->get_meta( '_dox_pos_seller_name' );
+					$seller_key = $sel_name ? $sel_name : ( $caja ? '' : $orig_label );
 				} else {
-					$t['no_cost_n']++;
+					$channel    = '';
+					$payment    = '';
+					$seller_key = '';
 				}
 			}
-			$add( $by['channel'], $f['channel'], $f['net'], $f['units'], $profit );
-			$add( $by['payment'], $f['payment'], $f['net'], $f['units'], $profit );
-			$add( $by['seller'], $f['seller'] ? $f['seller'] : ( 'caja' === $f['origin'] ? '' : $f['origin_label'] ), $f['net'], $f['units'], $profit );
-			$add( $by['day'], $f['day'], $f['net'], $f['units'], $profit );
-		} elseif ( in_array( $status, DOX_POS_OPEN, true ) ) {
-			$t['pending_n']++;
-			$t['pending'] += $f['total'];
-		} else {
-			$t['cancelled_n']++;
+
+			$pr = null;
+			if ( $see && ( $is_sold || $need_item ) ) {
+				$pr = dox_pos_order_profit( $o );
+				if ( $need_item ) {
+					$f['cost']         = $pr['cost'];
+					$f['profit']       = $pr['profit'];
+					$f['margin']       = null === $pr['profit'] ? null : dox_pos_margin( $pr['profit'], $pr['revenue'] );
+					$f['cost_missing'] = $pr['missing']; // Líneas sin costo: con alguna, la ganancia de esa venta no se sabe.
+				}
+			}
+			$loss = 0.0;
+			if ( $losses && ( $is_sold || $need_item ) ) {
+				$loss = dox_pos_order_loss( $o );
+				if ( $need_item ) {
+					$f['loss']      = $loss;
+					$f['loss_note'] = (string) $o->get_meta( '_dox_pos_loss_note' );
+				}
+			}
+			$net = round( $total - $refunded, 2 ); // Lo que quedó de la venta después de lo devuelto en dinero.
+			if ( $need_item ) {
+				$f['net'] = $net;
+			}
+			if ( $is_sold ) {
+				$t['orders']++;
+				$t['units']       += $units;
+				$t['sold']        += $net;
+				$t['refunded']    += $refunded;
+				$t['credit_used'] += $credit;
+				$t['deposits']    += $deposit;
+				if ( $losses && $loss > 0 ) {
+					$t['loss'] += $loss;
+					$t['loss_n']++;
+				}
+				$profit = null;
+				if ( $pr ) {
+					if ( null !== $pr['profit'] ) {
+						$t['cost']    += $pr['cost'];
+						$t['profit']  += $pr['profit'];
+						$t['revenue'] += $pr['revenue'];
+						$t['profit_n']++;
+						$profit = $pr['profit'];
+					} else {
+						$t['no_cost_n']++;
+					}
+				}
+				$add( $by['channel'], $channel, $net, $units, $profit );
+				$add( $by['payment'], $payment, $net, $units, $profit );
+				$add( $by['seller'], $seller_key, $net, $units, $profit );
+				$add( $by['day'], $day, $net, $units, $profit );
+			} elseif ( $is_open ) {
+				$t['pending_n']++;
+				$t['pending'] += $total;
+			} else {
+				$t['cancelled_n']++;
+			}
+			if ( $need_item ) {
+				$items[] = $f;
+			}
 		}
-		if ( ! $limit || count( $items ) < $limit ) {
-			$items[] = $f;
-		}
-	}
+	);
 	$t['avg'] = $t['orders'] ? $t['sold'] / $t['orders'] : 0.0;
 	if ( $see ) {
 		$t['margin'] = dox_pos_margin( $t['profit'], $t['revenue'] );
@@ -290,7 +625,7 @@ function dox_pos_history_sales( $from, $to, $seller = 0, $limit = 300 ) {
 		'by_seller'  => array_values( $by['seller'] ),
 		'by_day'     => array_values( $by['day'] ),
 		'items'      => $items,
-		'count'      => count( $orders ),
+		'count'      => $count,
 		'costs'      => $see,
 		'losses'     => $losses,
 	);
@@ -300,18 +635,19 @@ function dox_pos_history_sales( $from, $to, $seller = 0, $limit = 300 ) {
  * La caja: cuánto entró cada día y por qué forma de pago, lo que está por cobrar (contraentregas
  * en camino) y lo apartado sin pagar. Un contraentrega cuenta como cobrado al marcarlo entregado.
  *
- * @param string $from AAAA-MM-DD.
- * @param string $to   AAAA-MM-DD.
+ * @param string $from            AAAA-MM-DD.
+ * @param string $to              AAAA-MM-DD.
+ * @param bool   $include_pending False cuando solo se necesitan totales (Panel): evita formatear pedidos pendientes.
  * @return array
  */
-function dox_pos_history_cash( $from, $to ) {
-	$range   = dox_pos_history_range( $from, $to );
-	$orders  = dox_pos_history_orders( $range );
-	$see     = dox_pos_can_see_costs();
-	$losses  = dox_pos_can_see_losses();
-	$days    = array();
-	$methods = array();
-	$t       = array( 'orders' => 0, 'sold' => 0.0, 'cashed' => 0.0, 'cod' => 0.0, 'cod_n' => 0, 'holds' => 0.0, 'holds_n' => 0, 'refunded' => 0.0, 'refunds_n' => 0 );
+function dox_pos_history_cash( $from, $to, $include_pending = true ) {
+	$range     = dox_pos_history_range( $from, $to );
+	$order_ids = dox_pos_history_order_ids( $range );
+	$see       = dox_pos_can_see_costs();
+	$losses    = dox_pos_can_see_losses();
+	$days      = array();
+	$methods   = array();
+	$t         = array( 'orders' => 0, 'sold' => 0.0, 'cashed' => 0.0, 'cod' => 0.0, 'cod_n' => 0, 'holds' => 0.0, 'holds_n' => 0, 'refunded' => 0.0, 'refunds_n' => 0 );
 	if ( $see ) {
 		$t += array( 'cost' => 0.0, 'profit' => 0.0, 'no_cost_n' => 0 ); // La ganancia del día, con las ventas que tienen costo completo.
 	}
@@ -319,59 +655,71 @@ function dox_pos_history_cash( $from, $to ) {
 		$t += array( 'loss' => 0.0, 'writeoff' => 0.0, 'writeoff_units' => 0, 'writeoff_unknown' => 0 ); // Las pérdidas anotadas en las ventas del periodo, y lo dado de baja del inventario.
 	}
 	$pending = array();
-	foreach ( $orders as $o ) {
-		$f      = dox_pos_format_order( $o );
-		$day    = dox_pos_order_sale_date( $o ) ? dox_pos_order_sale_date( $o )->date_i18n( 'Y-m-d' ) : $range['from'];
-		$status = $o->get_status();
-		if ( ! isset( $days[ $day ] ) ) {
-			$days[ $day ] = array( 'day' => $day, 'n' => 0, 'sold' => 0.0, 'cashed' => 0.0, 'methods' => array(), 'cod' => 0.0, 'holds' => 0.0, 'cost' => 0.0, 'profit' => 0.0, 'loss' => 0.0, 'writeoff' => 0.0, 'refunded' => 0.0 );
-		}
-		if ( in_array( $status, DOX_POS_SOLD, true ) ) {
-			$days[ $day ]['n']++;
-			$days[ $day ]['sold'] += $f['total'];
-			$t['orders']++;
-			$t['sold'] += $f['total'];
-			if ( $see ) {
-				$pr = dox_pos_order_profit( $o );
-				if ( null !== $pr['profit'] ) {
-					$days[ $day ]['cost']   += $pr['cost'];
-					$days[ $day ]['profit'] += $pr['profit'];
-					$t['cost']              += $pr['cost'];
-					$t['profit']            += $pr['profit'];
-				} else {
-					$t['no_cost_n']++;
+	dox_pos_history_each_order(
+		$order_ids,
+		function ( $o ) use ( $range, $see, $losses, $include_pending, &$days, &$methods, &$t, &$pending ) {
+			$sale_dt = dox_pos_order_sale_date( $o );
+			$day     = $sale_dt ? $sale_dt->date_i18n( 'Y-m-d' ) : $range['from'];
+			$status  = $o->get_status();
+			$total   = (float) $o->get_total();
+			if ( ! isset( $days[ $day ] ) ) {
+				$days[ $day ] = array( 'day' => $day, 'n' => 0, 'sold' => 0.0, 'cashed' => 0.0, 'methods' => array(), 'cod' => 0.0, 'holds' => 0.0, 'cost' => 0.0, 'profit' => 0.0, 'loss' => 0.0, 'writeoff' => 0.0, 'refunded' => 0.0 );
+			}
+			if ( in_array( $status, DOX_POS_SOLD, true ) ) {
+				$days[ $day ]['n']++;
+				$days[ $day ]['sold'] += $total;
+				$t['orders']++;
+				$t['sold'] += $total;
+				if ( $see ) {
+					$pr = dox_pos_order_profit( $o );
+					if ( null !== $pr['profit'] ) {
+						$days[ $day ]['cost']   += $pr['cost'];
+						$days[ $day ]['profit'] += $pr['profit'];
+						$t['cost']              += $pr['cost'];
+						$t['profit']            += $pr['profit'];
+					} else {
+						$t['no_cost_n']++;
+					}
+				}
+				if ( $losses ) {
+					$loss                  = dox_pos_order_loss( $o );
+					$days[ $day ]['loss'] += $loss;
+					$t['loss']            += $loss;
+				}
+				$is_cod = 'cod' === $o->get_payment_method();
+				if ( $is_cod && 'completed' !== $status ) {
+					$days[ $day ]['cod'] += $total;
+					$t['cod']            += $total;
+					$t['cod_n']++;
+					if ( $include_pending && count( $pending ) < 200 ) {
+						$f         = dox_pos_format_order( $o );
+						$f['kind'] = 'cod';
+						$pending[] = $f;
+					}
+				} elseif ( abs( $total ) > 0.00001 ) { // Pagada entera con saldo a favor: no entró dinero por ninguna forma de pago.
+					$pm                             = $o->get_payment_method_title();
+					$m                              = $pm ? $pm : __( 'No payment method', 'dox-pos' );
+					$days[ $day ]['cashed']        += $total;
+					$days[ $day ]['methods'][ $m ]  = ( $days[ $day ]['methods'][ $m ] ?? 0 ) + $total;
+					$t['cashed']                   += $total;
+					if ( ! isset( $methods[ $m ] ) ) {
+						$methods[ $m ] = array( 'name' => $m, 'n' => 0, 'total' => 0.0 );
+					}
+					$methods[ $m ]['n']++;
+					$methods[ $m ]['total'] += $total;
+				}
+			} elseif ( in_array( $status, DOX_POS_OPEN, true ) ) {
+				$days[ $day ]['holds'] += $total;
+				$t['holds']            += $total;
+				$t['holds_n']++;
+				if ( $include_pending && count( $pending ) < 200 ) {
+					$f         = dox_pos_format_order( $o );
+					$f['kind'] = 'hold';
+					$pending[] = $f;
 				}
 			}
-			if ( $losses ) {
-				$loss                  = dox_pos_order_loss( $o );
-				$days[ $day ]['loss'] += $loss;
-				$t['loss']            += $loss;
-			}
-			if ( $f['cod'] && 'completed' !== $status ) {
-				$days[ $day ]['cod'] += $f['total'];
-				$t['cod']           += $f['total'];
-				$t['cod_n']++;
-				$f['kind']  = 'cod';
-				$pending[]  = $f;
-			} elseif ( abs( $f['total'] ) > 0.00001 ) { // Pagada entera con saldo a favor: no entró dinero por ninguna forma de pago.
-				$m = $f['payment'] ? $f['payment'] : __( 'No payment method', 'dox-pos' );
-				$days[ $day ]['cashed']        += $f['total'];
-				$days[ $day ]['methods'][ $m ]  = ( $days[ $day ]['methods'][ $m ] ?? 0 ) + $f['total'];
-				$t['cashed']                   += $f['total'];
-				if ( ! isset( $methods[ $m ] ) ) {
-					$methods[ $m ] = array( 'name' => $m, 'n' => 0, 'total' => 0.0 );
-				}
-				$methods[ $m ]['n']++;
-				$methods[ $m ]['total'] += $f['total'];
-			}
-		} elseif ( in_array( $status, DOX_POS_OPEN, true ) ) {
-			$days[ $day ]['holds'] += $f['total'];
-			$t['holds']           += $f['total'];
-			$t['holds_n']++;
-			$f['kind'] = 'hold';
-			$pending[] = $f;
 		}
-	}
+	);
 	// Lo devuelto en dinero sale de la caja el día que se devolvió, por la forma de pago con que sale.
 	foreach ( dox_pos_history_refunds( $range ) as $r ) {
 		$day = $r['day'];

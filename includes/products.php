@@ -465,6 +465,7 @@ function dox_pos_category_size_found() {
  */
 function dox_pos_forget_category_usage() {
 	dox_pos_category_usage( true );
+	delete_transient( 'dox_pos_settings_cats' );
 }
 add_action( 'woocommerce_new_product', 'dox_pos_forget_category_usage' );
 add_action( 'woocommerce_update_product', 'dox_pos_forget_category_usage' );
@@ -2691,7 +2692,7 @@ function dox_pos_set_category_size( $data ) {
 	unset( $o['cat_vary'][ $cid ] );
 	update_option( 'dox_pos_products', $o );
 	dox_pos_products_settings( true );
-	delete_transient( 'dox_pos_product_form' );
+	dox_pos_forget_product_form();
 	return array( 'categories' => dox_pos_product_categories() );
 }
 
@@ -2721,7 +2722,7 @@ function dox_pos_set_category_vary( $data ) {
 	$o['cat_size'][ $cid ] = dox_pos_vary_size_compat( $set ); // Para una versión anterior a la 0.57 (y el Pro): su talla, o sin tallas.
 	update_option( 'dox_pos_products', $o );
 	dox_pos_products_settings( true );
-	delete_transient( 'dox_pos_product_form' );
+	dox_pos_forget_product_form();
 	return array( 'categories' => dox_pos_product_categories() );
 }
 

@@ -80,7 +80,7 @@ function dox_pos_costs_enable() {
  * @param WC_Product|null $p Producto, talla o simple.
  * @return float|null
  */
-function dox_pos_product_cost( $p ) {
+function dox_pos_product_cost( $p, $parent = null ) {
 	if ( ! $p instanceof WC_Product || ! dox_pos_costs_on() ) {
 		return null;
 	}
@@ -88,7 +88,7 @@ function dox_pos_product_cost( $p ) {
 	if ( ! $p->is_type( 'variation' ) ) {
 		return null === $own ? null : (float) $own;
 	}
-	$parent = wc_get_product( $p->get_parent_id() );
+	$parent = $parent instanceof WC_Product && (int) $parent->get_id() === (int) $p->get_parent_id() ? $parent : wc_get_product( $p->get_parent_id() );
 	$pc     = $parent ? $parent->get_cogs_value() : null;
 	if ( null === $own ) {
 		return null === $pc ? null : (float) $pc;
@@ -392,8 +392,9 @@ function dox_pos_order_profit( $order ) {
 		$cost += $u * max( 0, (int) $it->get_quantity() - abs( (int) $order->get_qty_refunded_for_item( $id ) ) );
 	}
 	// Lo que entró: el total (ya sin lo pagado con saldo a favor, que contó cuando entró), sin envío ni
-	// impuestos, y sin lo devuelto en dinero.
-	$refunded = (float) $order->get_total_refunded() - (float) $order->get_total_tax_refunded() - (float) $order->get_total_shipping_refunded();
+	// impuestos, y sin lo devuelto en dinero. Si total_refunded es 0, evitamos 2 consultas N+1 por venta.
+	$tot_ref  = (float) $order->get_total_refunded();
+	$refunded = $tot_ref > 0 ? ( $tot_ref - (float) $order->get_total_tax_refunded() - (float) $order->get_total_shipping_refunded() ) : 0.0;
 	// Nunca negativo: una venta pagada entera con saldo a favor (impuesto incluido) no trajo dinero nuevo.
 	$revenue  = max( 0.0, round( (float) $order->get_total() + dox_pos_order_layaway_deposits( $order ) - (float) $order->get_shipping_total() - (float) $order->get_total_tax() - $refunded, 2 ) );
 	$loss    = dox_pos_order_loss( $order );

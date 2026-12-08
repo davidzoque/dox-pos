@@ -340,6 +340,22 @@ function dox_pos_stock_guess_context( $creating ) {
 	return array( 'reason' => 'other', 'ref_id' => 0, 'note' => $note );
 }
 
+/**
+ * El nombre completo de una variación o producto, para el kardex y las listas.
+ * Vive aquí (siempre cargado) porque el kardex corre también en ventas web y webhooks.
+ *
+ * @param WC_Product $p Producto.
+ * @return string
+ */
+function dox_pos_item_name( $p ) {
+	if ( ! $p->is_type( 'variation' ) ) {
+		return $p->get_name();
+	}
+	$parent = wc_get_product( $p->get_parent_id() );
+	$v      = dox_pos_format_variation( $p ); // talla primero, después color, como en el buscador
+	return ( $parent ? $parent->get_name() : $p->get_name() ) . ' · ' . $v['label'];
+}
+
 /* =====================================================================
  * Cómo se leen los motivos
  * ===================================================================== */

@@ -45,6 +45,7 @@ add_action( 'woocommerce_shipping_zone_method_status_toggled', 'dox_pos_forget_p
 add_action( 'woocommerce_delete_shipping_zone', 'dox_pos_forget_product_form' );
 function dox_pos_forget_product_form() {
 	delete_transient( 'dox_pos_product_form' );
+	delete_transient( 'dox_pos_settings_cats' );
 }
 
 /**

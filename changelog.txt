@@ -2,6 +2,25 @@
 
 Every version, newest first. The readme on WordPress.org shows only the recent ones.
 
+= 0.68.0 =
+* Performance: History, Daily Cash and Dashboard now query order IDs directly in SQL (compatible with both HPOS and classic storage), load orders in batches of 100 using WooCommerce cache priming, skip full order formatting when only totals are needed, and aggregate top-selling products directly in SQL (subtracting partial refunds and excluding trashed refunds).
+* Performance: Search and Catalog now prime products, published variations, thumbnails, attribute labels (multilingual-safe) and shared stock pools in batches, cutting database queries per page and search dramatically.
+* Performance: zero extra database queries on public storefront hits (autoloaded internal schema options and on-demand loading for register/report modules that do not run on the public storefront, while keeping web checkout, shared stock pools, weight shipping, store credit and the stock ledger active).
+* Performance: added composite database indexes on `dox_pos_stock_log` (`reason, created_at` and `product_id, created_at`) and `dox_pos_entries` (`invoice` and `status, created_at`), and avoided N+1 shipping refund queries on orders without refunds.
+* Improved: Settings > Products now serializes changed category variation rules into a single JSON field so stores with 300+ categories never hit PHP's `max_input_vars` limit, and caches category summaries until categories or products change.
+
+= 0.67.0 =
+* New: status filter chips with live server counts in Orders (All, To ship, Layaways, To confirm, On the way, Unpaid, Delivered), linked directly from the Dashboard "Orders to handle" cards and querying the full order list rather than only the last 80 orders.
+* New: automatic draft saving in Sell (per store and user, with instant flush when switching apps on mobile) so carts and customer details survive tab reloads on iOS/Android, preserving the anti-duplicate order reference while a sale is in flight.
+* New: recoverable offline queue viewer ("View queue"): records rejected by the store when the connection returns (for example, out of stock) stay saved with the error message instead of being dropped, with Retry, Edit in Sell (for regular sales) and Discard actions.
+* Improved: mobile Counter UX (390px) with a floating bottom bar to open the sale and charge without scrolling (and quick access to sales on hold when the cart is empty), a "Keep scanning" header, single-tap clear and no automatic keyboard pop-up on touch devices.
+* Fix: Save button bar in Edit/New product now hides only while the virtual keyboard is actually open (via visualViewport, ignoring pinch-zoom), plus 390px overflow fixes for cash bill buttons, return modal actions, product review table and receipt preview in wp-admin.
+
+= 0.66.0 =
+* New: customer ID / Tax ID field on register orders (Sell, Counter and on-hold sales). Off by default in Settings > Sales, with optional or required mode (layaways remain optional), country-aware default label (Cédula / NIT in CO, RFC in MX, RUT in CL, DNI / RUC in PE, Tax ID elsewhere, editable) and automatic detection of the store's existing checkout field so shipping carriers and invoicing plugins find it in the same order meta key. Auto-fills from the customer's previous orders by phone, displays on order details and supports searching orders by document (with or without dots/hyphens).
+* New: convert a one-size (simple) product into a variable product directly from Edit this product in the register, keeping its photos, SKU, regular and sale prices, cost and sales history. Blocks conversion if the product is in an open layaway or pending order, balances the stock ledger cleanly, and warns before saving if fewer units are distributed than the product previously had.
+* New: one-tap conversion for products that use a custom local attribute in WooCommerce (such as "Talla" or "Color") matching one of the store's global attributes. Instead of blocking edits, the register offers "Convert and open", migrating the parent, default attributes and variations to the global taxonomy without losing photos, SKU, stock, prices or order history.
+
 = 0.65.1 =
 * Fix: amounts with a dot as thousands separator (such as 85.000 in COP) are now parsed properly in costs, shipping minimums, weight tiers and store credit checks instead of being read as decimals.
 * Fix: in stores with tax-inclusive prices, discounts now calculate exact totals down to the cent with or without shipping (including untaxed shipping, mixed tax rates, deposits and discounts above 84%).

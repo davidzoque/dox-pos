@@ -103,10 +103,16 @@ function dox_pos_pool_group( $key ) {
  * @param bool $forget    Solo vaciar lo recordado.
  * @return string[]
  */
-function dox_pos_pool_keys( $parent_id, $forget = false ) {
+function dox_pos_pool_keys( $parent_id, $forget = false, $seed = null ) {
 	static $cache = array();
 	if ( $forget ) {
 		$cache = array();
+		return array();
+	}
+	if ( is_array( $seed ) ) {
+		foreach ( $seed as $pid => $keys ) {
+			$cache[ (int) $pid ] = $keys;
+		}
 		return array();
 	}
 	$parent_id = (int) $parent_id;
@@ -149,7 +155,79 @@ function dox_pos_pool_forget() {
 	dox_pos_pool_members( 0, '', true );
 	dox_pos_pool_stock( 0, '', true );
 	dox_pos_pool_keys( 0, true );
+	dox_pos_real_size_ids( 0, true );
 	dox_pos_share_group( null, true );
+}
+
+/**
+ * Precarga en memoria los cachés de bolsas compartidas y tallas reales para un lote de productos
+ * cuyas variaciones ya pasaron por _prime_post_caches(). Cero consultas SQL extra.
+ *
+ * @param int[]         $parent_ids     IDs de productos padre.
+ * @param array<int,int[]> $vars_by_parent Mapa parent_id => IDs de variaciones publicadas (ordenadas por ID).
+ */
+function dox_pos_pool_prime( $parent_ids, $vars_by_parent ) {
+	$keys_seed    = array();
+	$members_seed = array();
+	$stock_seed   = array();
+	$real_seed    = array();
+	$share_seed   = array();
+
+	foreach ( (array) $parent_ids as $pid ) {
+		$pid               = (int) $pid;
+		$keys_seed[ $pid ] = array();
+		$real_seed[ $pid ] = array();
+		$share_seed[ $pid ] = array();
+		$vids              = (array) ( $vars_by_parent[ $pid ] ?? array() );
+		sort( $vids, SORT_NUMERIC );
+
+		$pool_keys_map = array();
+		$pool_min      = array();
+		foreach ( $vids as $vid ) {
+			$vid    = (int) $vid;
+			$manage = (string) get_post_meta( $vid, '_manage_stock', true );
+			$pool   = (string) get_post_meta( $vid, DOX_POS_POOL_META, true );
+			$is_real = 'yes' === (string) get_post_meta( $vid, DOX_POS_REAL_SIZE_META, true );
+			if ( $is_real ) {
+				$real_seed[ $pid ][] = $vid;
+			}
+			if ( 'yes' !== $manage ) {
+				$share_seed[ $pid ][] = $vid;
+			}
+			if ( '' !== $pool ) {
+				$pool_keys_map[ $pool ] = true;
+				if ( 'yes' === $manage ) {
+					$k                      = $pid . ':' . $pool;
+					$members_seed[ $k ][]   = $vid;
+					$raw_stock              = get_post_meta( $vid, '_stock', true );
+					if ( '' !== $raw_stock && null !== $raw_stock ) {
+						$st = (int) $raw_stock;
+						if ( ! isset( $pool_min[ $k ] ) || $st < $pool_min[ $k ] ) {
+							$pool_min[ $k ] = $st;
+						}
+					}
+				}
+			}
+		}
+		if ( $pool_keys_map ) {
+			$keys_seed[ $pid ] = array_map( 'strval', array_keys( $pool_keys_map ) );
+			foreach ( $keys_seed[ $pid ] as $pk ) {
+				$k = $pid . ':' . $pk;
+				if ( ! isset( $members_seed[ $k ] ) ) {
+					$members_seed[ $k ] = array();
+				}
+				if ( isset( $pool_min[ $k ] ) ) {
+					$stock_seed[ $k ] = $pool_min[ $k ];
+				}
+			}
+		}
+	}
+
+	dox_pos_pool_keys( 0, false, $keys_seed );
+	dox_pos_pool_members( 0, '', false, $members_seed );
+	dox_pos_pool_stock( 0, '', false, $stock_seed );
+	dox_pos_real_size_ids( 0, false, $real_seed );
+	dox_pos_share_group( null, false, $share_seed );
 }
 
 /**
@@ -161,10 +239,16 @@ function dox_pos_pool_forget() {
  * @param bool   $forget    Solo vaciar lo recordado.
  * @return int[]
  */
-function dox_pos_pool_members( $parent_id, $key, $forget = false ) {
+function dox_pos_pool_members( $parent_id, $key, $forget = false, $seed = null ) {
 	static $cache = array();
 	if ( $forget ) {
 		$cache = array();
+		return array();
+	}
+	if ( is_array( $seed ) ) {
+		foreach ( $seed as $k => $ids ) {
+			$cache[ $k ] = $ids;
+		}
 		return array();
 	}
 	$k = (int) $parent_id . ':' . $key;
@@ -197,10 +281,16 @@ function dox_pos_pool_members( $parent_id, $key, $forget = false ) {
  * @param bool   $forget    Solo vaciar lo recordado.
  * @return int
  */
-function dox_pos_pool_stock( $parent_id, $key, $forget = false ) {
+function dox_pos_pool_stock( $parent_id, $key, $forget = false, $seed = null ) {
 	static $cache = array();
 	if ( $forget ) {
 		$cache = array();
+		return 0;
+	}
+	if ( is_array( $seed ) ) {
+		foreach ( $seed as $k => $qty ) {
+			$cache[ $k ] = (int) $qty;
+		}
 		return 0;
 	}
 	$k = (int) $parent_id . ':' . $key;
@@ -374,10 +464,16 @@ const DOX_POS_REAL_SIZE_ITEM = 'dox_pos_real_size'; // Meta de la línea del ped
  * @param bool $forget    Solo vaciar lo recordado.
  * @return int[]
  */
-function dox_pos_real_size_ids( $parent_id, $forget = false ) {
+function dox_pos_real_size_ids( $parent_id, $forget = false, $seed = null ) {
 	static $cache = array();
 	if ( $forget ) {
 		$cache = array();
+		return array();
+	}
+	if ( is_array( $seed ) ) {
+		foreach ( $seed as $pid => $ids ) {
+			$cache[ (int) $pid ] = $ids;
+		}
 		return array();
 	}
 	$parent_id = (int) $parent_id;
@@ -405,10 +501,16 @@ function dox_pos_real_size_ids( $parent_id, $forget = false ) {
  * @param WC_Product $v Variación.
  * @return int[]
  */
-function dox_pos_share_group( $v, $forget = false ) {
+function dox_pos_share_group( $v, $forget = false, $seed = null ) {
 	static $cache = array();
 	if ( $forget ) {
 		$cache = array();
+		return array();
+	}
+	if ( is_array( $seed ) ) {
+		foreach ( $seed as $pid => $ids ) {
+			$cache[ (int) $pid ] = $ids;
+		}
 		return array();
 	}
 	if ( ! $v instanceof WC_Product || ! $v->is_type( 'variation' ) ) {

@@ -35,7 +35,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  * kind: deposit (abono), return (cambio o devolución), use (pagó con saldo), restore (volvió el saldo
  * de un pedido anulado o devuelto), reversal (se anuló un abono), adjust (ajuste a mano).
  */
-const DOX_POS_CREDIT_DB = '2';
+const DOX_POS_CREDIT_DB = '3';
 add_action( 'init', 'dox_pos_credit_maybe_install', 21 );
 function dox_pos_credit_maybe_install() {
 	if ( get_option( 'dox_pos_credit_db' ) === DOX_POS_CREDIT_DB ) {
@@ -81,7 +81,7 @@ function dox_pos_credit_maybe_install() {
  */
 function dox_pos_credit_scope( $currency = null ) {
 	global $wpdb;
-	if ( get_option( 'dox_pos_credit_db' ) !== DOX_POS_CREDIT_DB ) {
+	if ( version_compare( (string) get_option( 'dox_pos_credit_db', '0' ), '2', '<' ) ) {
 		return '';
 	}
 	$cur = null === $currency ? dox_pos_credit_currency() : strtoupper( (string) $currency );
@@ -207,7 +207,7 @@ function dox_pos_credit_insert( $key, $name, $amount, $kind, $order_id = 0, $not
 		'created'   => current_time( 'mysql', true ),
 	);
 	$fmt  = array( '%s', '%s', '%f', '%s', '%d', '%s', '%d', '%s', '%s' );
-	if ( '' !== $cur && get_option( 'dox_pos_credit_db' ) === DOX_POS_CREDIT_DB ) {
+	if ( '' !== $cur && version_compare( (string) get_option( 'dox_pos_credit_db', '0' ), '2', '>=' ) ) {
 		$row['currency'] = $cur; // El saldo de una moneda que no es la de siempre.
 		$fmt[]           = '%s';
 	}

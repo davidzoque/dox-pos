@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.67.0
+Stable tag: 0.68.0
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -110,6 +110,13 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 9. The receipt editor, with its live preview.
 
 == Changelog ==
+
+= 0.68.0 =
+* Performance: History, Daily Cash and Dashboard now query order IDs directly in SQL (compatible with both HPOS and classic storage), load orders in batches of 100 using WooCommerce cache priming, skip full order formatting when only totals are needed, and aggregate top-selling products directly in SQL (subtracting partial refunds and excluding trashed refunds).
+* Performance: Search and Catalog now prime products, published variations, thumbnails, attribute labels (multilingual-safe) and shared stock pools in batches, cutting database queries per page and search dramatically.
+* Performance: zero extra database queries on public storefront hits (autoloaded internal schema options and on-demand loading for register/report modules that do not run on the public storefront, while keeping web checkout, shared stock pools, weight shipping, store credit and the stock ledger active).
+* Performance: added composite database indexes on `dox_pos_stock_log` (`reason, created_at` and `product_id, created_at`) and `dox_pos_entries` (`invoice` and `status, created_at`), and avoided N+1 shipping refund queries on orders without refunds.
+* Improved: Settings > Products now serializes changed category variation rules into a single JSON field so stores with 300+ categories never hit PHP's `max_input_vars` limit, and caches category summaries until categories or products change.
 
 = 0.67.0 =
 * New: status filter chips with live server counts in Orders (All, To ship, Layaways, To confirm, On the way, Unpaid, Delivered), linked directly from the Dashboard "Orders to handle" cards and querying the full order list rather than only the last 80 orders.

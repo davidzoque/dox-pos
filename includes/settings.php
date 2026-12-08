@@ -1512,30 +1512,58 @@ function dox_pos_sanitize_products( $in ) {
 		$cat_size = (array) ( $old['cat_size'] ?? array() ); // No viene de la pantalla: se guarda lo que había.
 	}
 	// "Varía por" de cada categoría (0.57): en la pantalla, dos menús por categoría (el primero vacío es automático,
-	// "-" es que no varía). Lo que se fija ahí también deja su talla en cat_size, para una versión anterior.
+	// "-" es que no varía). Desde 0.68 se serializa en un solo campo JSON (cat_vary_json) con solo las categorías
+	// modificadas para no chocar con max_input_vars=1000 en tiendas con cientos de categorías.
 	$cat_vary = array();
 	if ( ! empty( $in['vary_seen'] ) ) {
-		// Solo cambia lo que se tocó en la pantalla (vary_orig dice cómo estaba al abrirla): lo demás se queda como está
-		// guardado, que la caja puede haber cambiado mientras esta pantalla seguía abierta.
+		// Solo cambia lo que se tocó en la pantalla: lo demás se queda como está guardado,
+		// que la caja puede haber cambiado mientras esta pantalla seguía abierta.
 		$cat_vary = (array) ( $old['cat_vary'] ?? array() );
 		$cat_size = (array) ( $old['cat_size'] ?? array() );
-		$orig     = (array) ( $in['vary_orig'] ?? array() );
-		foreach ( (array) ( $in['cat_vary'] ?? array() ) as $cid => $pair ) {
-			$cid  = (int) $cid;
-			$pair = array_values( array_map( 'strval', array_filter( (array) $pair, 'is_scalar' ) ) );
-			$a    = $pair[0] ?? '';
-			$b    = $pair[1] ?? '';
-			if ( $cid <= 0 || ( isset( $orig[ $cid ] ) && is_scalar( $orig[ $cid ] ) && (string) $orig[ $cid ] === $a . '|' . $b ) ) {
-				continue;
+		$raw_json = isset( $in['cat_vary_json'] ) && is_string( $in['cat_vary_json'] ) ? $in['cat_vary_json'] : '';
+		$decoded  = '' !== $raw_json ? json_decode( $raw_json, true ) : null;
+		if ( null === $decoded && '' !== $raw_json ) {
+			$decoded = json_decode( wp_unslash( $raw_json ), true );
+		}
+		if ( is_array( $decoded ) ) {
+			foreach ( $decoded as $cid => $pair ) {
+				$cid  = (int) $cid;
+				$pair = array_values( array_map( 'strval', array_filter( (array) $pair, 'is_scalar' ) ) );
+				$a    = $pair[0] ?? '';
+				$b    = $pair[1] ?? '';
+				if ( $cid <= 0 ) {
+					continue;
+				}
+				if ( '' === $a ) { // Automático.
+					unset( $cat_vary[ $cid ], $cat_size[ $cid ] );
+					continue;
+				}
+				$set = '-' === $a ? array() : dox_pos_clean_vary( array_filter( array( $a, $b ) ), $all );
+				if ( null !== $set ) {
+					$cat_vary[ $cid ] = $set ? dox_pos_vary_color_last( $set ) : array( '-' );
+					$cat_size[ $cid ] = dox_pos_vary_size_compat( $set );
+				}
 			}
-			if ( '' === $a ) { // Automático.
-				unset( $cat_vary[ $cid ], $cat_size[ $cid ] );
-				continue;
-			}
-			$set = '-' === $a ? array() : dox_pos_clean_vary( array_filter( array( $a, $b ) ), $all );
-			if ( null !== $set ) {
-				$cat_vary[ $cid ] = $set ? dox_pos_vary_color_last( $set ) : array( '-' );
-				$cat_size[ $cid ] = dox_pos_vary_size_compat( $set );
+		} else {
+			// Compatibilidad hacia atrás si algún envío antiguo manda cat_vary como array PHP.
+			$orig = (array) ( $in['vary_orig'] ?? array() );
+			foreach ( (array) ( $in['cat_vary'] ?? array() ) as $cid => $pair ) {
+				$cid  = (int) $cid;
+				$pair = array_values( array_map( 'strval', array_filter( (array) $pair, 'is_scalar' ) ) );
+				$a    = $pair[0] ?? '';
+				$b    = $pair[1] ?? '';
+				if ( $cid <= 0 || ( isset( $orig[ $cid ] ) && is_scalar( $orig[ $cid ] ) && (string) $orig[ $cid ] === $a . '|' . $b ) ) {
+					continue;
+				}
+				if ( '' === $a ) { // Automático.
+					unset( $cat_vary[ $cid ], $cat_size[ $cid ] );
+					continue;
+				}
+				$set = '-' === $a ? array() : dox_pos_clean_vary( array_filter( array( $a, $b ) ), $all );
+				if ( null !== $set ) {
+					$cat_vary[ $cid ] = $set ? dox_pos_vary_color_last( $set ) : array( '-' );
+					$cat_size[ $cid ] = dox_pos_vary_size_compat( $set );
+				}
 			}
 		}
 		// Las categorías que ya no existen no se quedan en el ajuste.
@@ -1561,6 +1589,7 @@ function dox_pos_sanitize_products( $in ) {
 		$px = 1600;
 	}
 	delete_transient( 'dox_pos_product_form' );
+	delete_transient( 'dox_pos_settings_cats' );
 	// El campo de costo de WooCommerce se enciende aquí y solo aquí: al guardar con el interruptor
 	// puesto, que es una decisión de quien administra. La instalación del plugin no toca nada suyo.
 	if ( ! empty( $in['costs'] ) && method_exists( 'WC_Product', 'get_cogs_value' ) && ! dox_pos_wc_cogs_enabled() ) {
@@ -1668,7 +1697,7 @@ function dox_pos_sanitize_screen( $in ) {
 			add_settings_error( 'dox_pos', 'slug', $problem . ' ' . __( 'The previous one was kept.', 'dox-pos' ) );
 			$slug = $prev;
 		} else {
-			update_option( 'dox_pos_flush', 1 ); // En la próxima carga se reescriben las rutas con la nueva.
+			update_option( 'dox_pos_flush', '1', true ); // En la próxima carga se reescriben las rutas con la nueva.
 		}
 	}
 	return array(
@@ -2786,9 +2815,16 @@ function dox_pos_settings_page() {
 
 					<?php if ( $attrs ) : ?>
 						<?php
-						$pset     = dox_pos_products_settings();
-						$cat_list = dox_pos_product_categories();
-						$solas    = dox_pos_category_vary_map( null, null, false ); // Lo que le tocaría a cada una sin lo suyo: un mapa para todas.
+						$pset       = dox_pos_products_settings();
+						$cat_cached = get_transient( 'dox_pos_settings_cats' );
+						if ( is_array( $cat_cached ) && isset( $cat_cached['list'], $cat_cached['solas'] ) ) {
+							$cat_list = $cat_cached['list'];
+							$solas    = $cat_cached['solas'];
+						} else {
+							$cat_list = dox_pos_product_categories();
+							$solas    = dox_pos_category_vary_map( null, null, false ); // Lo que le tocaría a cada una sin lo suyo: un mapa para todas.
+							set_transient( 'dox_pos_settings_cats', array( 'list' => $cat_list, 'solas' => $solas ), 10 * MINUTE_IN_SECONDS );
+						}
 						$names    = function ( $set ) use ( $attrs ) {
 							$set = array_map( fn( $t ) => $attrs[ $t ] ?? $t, (array) $set );
 							if ( ! $set ) {
@@ -2804,6 +2840,7 @@ function dox_pos_settings_page() {
 							<p><?php esc_html_e( 'What the products of each category vary by: up to two attributes of the store (clothes by Size and Color, thermoses by Capacity and Color, cases by Model). The first one goes in the rows of the register\'s form and the second in the columns. Automatic is the size its products already use plus the color; a subcategory without one of its own takes its parent\'s.', 'dox-pos' ); ?></p>
 						</div>
 						<input type="hidden" name="dox_pos_products[vary_seen]" value="1">
+						<input type="hidden" name="dox_pos_products[cat_vary_json]" id="dp-vary-json" value="{}">
 						<div class="dp-pays" id="dp-vary">
 							<?php foreach ( $cat_list as $c ) : ?>
 								<?php
@@ -2820,19 +2857,19 @@ function dox_pos_settings_page() {
 								$first = null === $mine ? '' : ( $mine ? $mine[0] : '-' );
 								$second = $mine[1] ?? '';
 								$label = $c['path'] ? $c['path'] . ' › ' . $c['name'] : $c['name'];
+								$orig_val = $first . '|' . ( '' === $first || '-' === $first ? '' : $second );
 								?>
-							<div class="dp-pay dp-pay-cat dp-vary">
-								<input type="hidden" name="dox_pos_products[vary_orig][<?php echo (int) $cid; ?>]" value="<?php echo esc_attr( $first . '|' . ( '' === $first || '-' === $first ? '' : $second ) ); ?>">
+							<div class="dp-pay dp-pay-cat dp-vary" data-cid="<?php echo (int) $cid; ?>" data-orig="<?php echo esc_attr( $orig_val ); ?>">
 								<span class="dp-pay-main"><b><?php echo esc_html( $label ); ?></b><span class="dp-hint"><?php echo esc_html( sprintf( /* translators: %d: number of products */ _n( '%d product', '%d products', $c['count'], 'dox-pos' ), $c['count'] ) ); ?></span></span>
 								<span class="dp-vary-sel">
-									<select name="dox_pos_products[cat_vary][<?php echo (int) $cid; ?>][]" class="dp-input" data-vary="1" aria-label="<?php echo esc_attr( sprintf( /* translators: %s: category name */ __( 'First option of %s', 'dox-pos' ), $c['name'] ) ); ?>">
+									<select class="dp-input" data-vary="1" aria-label="<?php echo esc_attr( sprintf( /* translators: %s: category name */ __( 'First option of %s', 'dox-pos' ), $c['name'] ) ); ?>">
 										<option value=""><?php echo esc_html( sprintf( /* translators: %s: what the category varies by when nothing is set */ __( 'Automatic: %s', 'dox-pos' ), $names( $sola ) ) ); ?></option>
 										<?php foreach ( $attrs as $tax => $alabel ) : ?>
 										<option value="<?php echo esc_attr( $tax ); ?>" <?php selected( $first, $tax ); ?>><?php echo esc_html( $alabel ); ?></option>
 										<?php endforeach; ?>
 										<option value="-" <?php selected( $first, '-' ); ?>><?php esc_html_e( 'Nothing (one size)', 'dox-pos' ); ?></option>
 									</select>
-									<select name="dox_pos_products[cat_vary][<?php echo (int) $cid; ?>][]" class="dp-input" data-vary="2" aria-label="<?php echo esc_attr( sprintf( /* translators: %s: category name */ __( 'Second option of %s', 'dox-pos' ), $c['name'] ) ); ?>"<?php disabled( '' === $first || '-' === $first ); ?>>
+									<select class="dp-input" data-vary="2" aria-label="<?php echo esc_attr( sprintf( /* translators: %s: category name */ __( 'Second option of %s', 'dox-pos' ), $c['name'] ) ); ?>"<?php disabled( '' === $first || '-' === $first ); ?>>
 										<option value=""><?php esc_html_e( 'No second option', 'dox-pos' ); ?></option>
 										<?php foreach ( $attrs as $tax => $alabel ) : ?>
 										<option value="<?php echo esc_attr( $tax ); ?>" <?php selected( $second, $tax ); ?>><?php echo esc_html( $alabel ); ?></option>

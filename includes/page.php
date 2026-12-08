@@ -31,6 +31,9 @@ function dox_pos_render() {
 	if ( ! get_query_var( 'dox_pos' ) ) {
 		return;
 	}
+	if ( function_exists( 'dox_pos_load_app' ) ) {
+		dox_pos_load_app();
+	}
 	dox_pos_no_cache();
 
 	if ( ! function_exists( 'wc_get_product' ) ) {

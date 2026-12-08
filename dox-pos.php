@@ -3,7 +3,7 @@
  * Plugin Name:       Dox POS
  * Plugin URI:        https://doxstudio.com/dox-pos/
  * Description:       The register for a shop that sells on WhatsApp and Instagram: record sales, layaways and incoming stock from the frontend (/pos), without wp-admin, with orders, products, history, a stock ledger and Excel files. Every sale is a WooCommerce order, so stock goes down on its own. With Dox POS Pro, the business assistant.
- * Version:           0.67.0
+ * Version:           0.68.0
  * Requires at least: 6.5
  * Requires PHP:      8.0
  * Author:            Dox Studio
@@ -20,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'DOX_POS_VERSION', '0.67.0' );
+define( 'DOX_POS_VERSION', '0.68.0' );
 define( 'DOX_POS_FILE', __FILE__ );
 define( 'DOX_POS_PATH', plugin_dir_path( __FILE__ ) );
 define( 'DOX_POS_URL', plugin_dir_url( __FILE__ ) );
@@ -30,7 +30,6 @@ define( 'DOX_POS_DEMO_REF', 'dox-demo-' ); // Marca las filas de demostración q
 
 
 require_once DOX_POS_PATH . 'includes/multilingual.php';
-require_once DOX_POS_PATH . 'includes/international-notice.php';
 require_once DOX_POS_PATH . 'includes/currency.php';
 require_once DOX_POS_PATH . 'includes/roles.php';
 require_once DOX_POS_PATH . 'includes/page.php';
@@ -42,19 +41,51 @@ require_once DOX_POS_PATH . 'includes/orders.php';
 require_once DOX_POS_PATH . 'includes/counter.php';
 require_once DOX_POS_PATH . 'includes/credit.php';
 require_once DOX_POS_PATH . 'includes/layaways.php';
-require_once DOX_POS_PATH . 'includes/entries.php';
 require_once DOX_POS_PATH . 'includes/stock-log.php';
-require_once DOX_POS_PATH . 'includes/writeoffs.php';
 require_once DOX_POS_PATH . 'includes/costs.php';
 require_once DOX_POS_PATH . 'includes/pools.php';
 require_once DOX_POS_PATH . 'includes/real-sizes.php';
 require_once DOX_POS_PATH . 'includes/products.php';
-require_once DOX_POS_PATH . 'includes/trash.php';
-require_once DOX_POS_PATH . 'includes/inventory.php';
-require_once DOX_POS_PATH . 'includes/history.php';
-require_once DOX_POS_PATH . 'includes/dashboard.php';
 require_once DOX_POS_PATH . 'includes/api.php';
 require_once DOX_POS_PATH . 'includes/install.php';
+
+/**
+ * Carga bajo demanda los módulos que solo se usan en la caja (/pos), REST, wp-admin, cron o WP-CLI.
+ * En visitas públicas normales de la tienda no se parsean (sin hooks públicos ni uso en checkout web).
+ */
+function dox_pos_load_app() {
+	static $loaded = false;
+	if ( $loaded ) {
+		return;
+	}
+	$loaded = true;
+	require_once DOX_POS_PATH . 'includes/international-notice.php';
+	require_once DOX_POS_PATH . 'includes/entries.php';
+	require_once DOX_POS_PATH . 'includes/writeoffs.php';
+	require_once DOX_POS_PATH . 'includes/trash.php';
+	require_once DOX_POS_PATH . 'includes/inventory.php';
+	require_once DOX_POS_PATH . 'includes/history.php';
+	require_once DOX_POS_PATH . 'includes/dashboard.php';
+}
+
+if ( is_admin() || wp_doing_cron() || isset( $_GET['doing_wp_cron'] ) || ( defined( 'WP_CLI' ) && WP_CLI ) || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Detecta ALTERNATE_WP_CRON en visitas públicas.
+	dox_pos_load_app();
+} else {
+	add_action( 'rest_api_init', 'dox_pos_load_app', 1 );
+	// Con ALTERNATE_WP_CRON, WordPress ejecuta wp_cron() en wp_loaded (prioridad 20) dentro de una visita normal.
+	if ( defined( 'ALTERNATE_WP_CRON' ) && ALTERNATE_WP_CRON ) {
+		add_action( 'wp_loaded', 'dox_pos_load_app', 19 );
+	}
+	add_action(
+		'template_redirect',
+		function () {
+			if ( get_query_var( 'dox_pos' ) ) {
+				dox_pos_load_app();
+			}
+		},
+		-1
+	);
+}
 
 /**
  * Compatibilidad con HPOS (pedidos en tabla propia) y con los bloques de carrito y checkout.

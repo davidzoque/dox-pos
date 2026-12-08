@@ -319,18 +319,3 @@ function dox_pos_entry_lines( $lines ) {
 	}
 	return $out;
 }
-
-/**
- * El nombre completo de una variación o producto, para las listas.
- *
- * @param WC_Product $p Producto.
- * @return string
- */
-function dox_pos_item_name( $p ) {
-	if ( ! $p->is_type( 'variation' ) ) {
-		return $p->get_name();
-	}
-	$parent = wc_get_product( $p->get_parent_id() );
-	$v      = dox_pos_format_variation( $p ); // talla primero, después color, como en el buscador
-	return ( $parent ? $parent->get_name() : $p->get_name() ) . ' · ' . $v['label'];
-}

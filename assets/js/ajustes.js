@@ -427,7 +427,26 @@
 
 	// Varía por: la segunda opción solo vale con una primera elegida (ni automático ni "no varía"), y no puede ser la misma.
 	// Si se elige arriba la que estaba abajo, se cambian de sitio (antes la de abajo se vaciaba y se perdía el color).
+	// Se serializan solo las categorías modificadas en un único campo JSON para no chocar con max_input_vars en tiendas grandes.
 	const varia = $("#dp-vary");
+	const variaJson = $("#dp-vary-json");
+	function serializarVaria() {
+		if (!varia || !variaJson) return;
+		const cambios = {};
+		$$(".dp-vary", varia).forEach((row) => {
+			const cid = row.dataset.cid;
+			if (!cid) return;
+			const a = $('select[data-vary="1"]', row);
+			const b = $('select[data-vary="2"]', row);
+			const va = a ? a.value : "";
+			const vb = b && !b.disabled ? b.value : "";
+			const actual = va + "|" + (va === "" || va === "-" ? "" : vb);
+			if (actual !== (row.dataset.orig || "")) {
+				cambios[cid] = [va, vb];
+			}
+		});
+		variaJson.value = JSON.stringify(cambios);
+	}
 	if (varia) {
 		$$('select[data-vary="1"]', varia).forEach((a) => {
 			a.dataset.antes = a.value;
@@ -435,14 +454,19 @@
 		});
 		varia.addEventListener("change", (e) => {
 			const a = e.target.closest('select[data-vary="1"]');
-			if (!a) return;
-			const b = $('select[data-vary="2"]', a.closest(".dp-vary"));
-			const antes = a.dataset.antes || "";
-			b.disabled = a.value === "" || a.value === "-";
-			if (b.value === a.value) b.value = antes !== "" && antes !== "-" && antes !== a.value ? antes : "";
-			$$("option", b).forEach((o) => { o.disabled = o.value !== "" && o.value === a.value; });
-			a.dataset.antes = a.value;
+			if (a) {
+				const b = $('select[data-vary="2"]', a.closest(".dp-vary"));
+				const antes = a.dataset.antes || "";
+				b.disabled = a.value === "" || a.value === "-";
+				if (b.value === a.value) b.value = antes !== "" && antes !== "-" && antes !== a.value ? antes : "";
+				$$("option", b).forEach((o) => { o.disabled = o.value !== "" && o.value === a.value; });
+				a.dataset.antes = a.value;
+			}
+			serializarVaria();
 		});
+		const dpForm = $("#dp-form");
+		if (dpForm) dpForm.addEventListener("submit", serializarVaria);
+		serializarVaria();
 	}
 
 	const pagos = $("#dp-pagos");

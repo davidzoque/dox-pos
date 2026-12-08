@@ -34,9 +34,9 @@ function dox_pos_dashboard() {
 	$today  = wp_date( 'Y-m-d' );
 	$t0     = new DateTime( $today . ' 12:00:00', $tz ); // Al mediodía: sumar días no tropieza con cambios de hora.
 
-	// Hoy, en vivo: las ventas y la caja.
-	$sales = dox_pos_history_sales( $today, $today, 0, 0 );
-	$cash  = dox_pos_history_cash( $today, $today );
+	// Hoy, en vivo: las ventas y la caja (sin formatear listas de pedidos, solo totales).
+	$sales = dox_pos_history_sales( $today, $today, 0, 0, false );
+	$cash  = dox_pos_history_cash( $today, $today, false );
 	$ts    = $sales['totals'];
 	$tc    = $cash['totals'];
 
@@ -140,7 +140,7 @@ function dox_pos_dashboard_past( $today, $back = 0 ) {
 	}
 	$to   = ( clone $t0 )->modify( '-1 day' )->format( 'Y-m-d' );
 	$days = array();
-	foreach ( dox_pos_history_sales( $from, $to, 0, 0 )['by_day'] as $r ) {
+	foreach ( dox_pos_history_sales( $from, $to, 0, 0, false )['by_day'] as $r ) {
 		$days[ $r['name'] ] = array( 'day' => $r['name'], 'n' => (int) $r['n'], 'units' => (int) $r['units'], 'total' => (float) $r['total'], 'profit' => (float) $r['profit'] );
 	}
 	set_transient( $key, array( 'day' => $today, 'days' => $days ), HOUR_IN_SECONDS );
@@ -178,7 +178,7 @@ function dox_pos_dashboard_long( $days ) {
 	$days           = max( 2, min( 366, (int) $days ) );
 	$today          = wp_date( 'Y-m-d' );
 	$by_day         = dox_pos_dashboard_past( $today, $days );
-	$ts             = dox_pos_history_sales( $today, $today, 0, 0 )['totals'];
+	$ts             = dox_pos_history_sales( $today, $today, 0, 0, false )['totals'];
 	$by_day[ $today ] = array( 'day' => $today, 'n' => $ts['orders'], 'total' => $ts['sold'] );
 	return dox_pos_dashboard_series( $days, $today, $by_day );
 }
@@ -286,22 +286,73 @@ function dox_pos_top_products( $days = 30, $fresh = false ) {
 	}
 	$t0    = new DateTime( wp_date( 'Y-m-d' ) . ' 12:00:00', wp_timezone() );
 	$range = dox_pos_history_range( ( clone $t0 )->modify( '-' . ( $days - 1 ) . ' days' )->format( 'Y-m-d' ), $t0->format( 'Y-m-d' ) );
+	$ids   = dox_pos_history_order_ids( $range, 0, DOX_POS_SOLD );
 	$agg   = array();
-	foreach ( dox_pos_history_orders( $range ) as $o ) {
-		if ( ! in_array( $o->get_status(), DOX_POS_SOLD, true ) ) {
-			continue;
-		}
-		foreach ( $o->get_items() as $iid => $it ) {
-			$pid = dox_pos_lang_main_id( (int) $it->get_product_id() ); // Lo vendido en la web en otro idioma suma a su ficha principal.
-			$qty = (int) $it->get_quantity() - abs( (int) $o->get_qty_refunded_for_item( $iid ) ); // Lo devuelto no se vendió.
-			if ( ! $pid || $qty <= 0 ) {
-				continue;
+	if ( $ids ) {
+		global $wpdb;
+		$oi   = $wpdb->prefix . 'woocommerce_order_items';
+		$im   = $wpdb->prefix . 'woocommerce_order_itemmeta';
+		$hpos = dox_pos_hpos_enabled();
+		foreach ( array_chunk( $ids, 500 ) as $chunk ) {
+			$in = implode( ',', array_map( 'intval', $chunk ) );
+			// Subconsulta de reembolsos entrando por los pedidos hijos del lote (usa índice directo y excluye papelera).
+			if ( $hpos ) {
+				$rf_sub = "SELECT CAST(ri.meta_value AS UNSIGNED) AS item_id,
+						SUM(ABS(CAST(rq.meta_value AS SIGNED))) AS rqty,
+						SUM(ABS(CAST(rt.meta_value AS DECIMAL(19,6)))) AS rtotal
+					FROM {$wpdb->prefix}wc_orders rp
+					INNER JOIN {$oi} roi ON roi.order_id = rp.id AND roi.order_item_type = 'line_item'
+					INNER JOIN {$im} ri ON ri.order_item_id = roi.order_item_id AND ri.meta_key = '_refunded_item_id'
+					INNER JOIN {$im} rq ON rq.order_item_id = roi.order_item_id AND rq.meta_key = '_qty'
+					LEFT JOIN {$im} rt ON rt.order_item_id = roi.order_item_id AND rt.meta_key = '_line_total'
+					WHERE rp.type = 'shop_order_refund'
+					  AND rp.parent_order_id IN ({$in})
+					  AND rp.status NOT IN ('trash','draft','auto-draft')
+					GROUP BY CAST(ri.meta_value AS UNSIGNED)";
+			} else {
+				$rf_sub = "SELECT CAST(ri.meta_value AS UNSIGNED) AS item_id,
+						SUM(ABS(CAST(rq.meta_value AS SIGNED))) AS rqty,
+						SUM(ABS(CAST(rt.meta_value AS DECIMAL(19,6)))) AS rtotal
+					FROM {$wpdb->posts} rp
+					INNER JOIN {$oi} roi ON roi.order_id = rp.ID AND roi.order_item_type = 'line_item'
+					INNER JOIN {$im} ri ON ri.order_item_id = roi.order_item_id AND ri.meta_key = '_refunded_item_id'
+					INNER JOIN {$im} rq ON rq.order_item_id = roi.order_item_id AND rq.meta_key = '_qty'
+					LEFT JOIN {$im} rt ON rt.order_item_id = roi.order_item_id AND rt.meta_key = '_line_total'
+					WHERE rp.post_type = 'shop_order_refund'
+					  AND rp.post_parent IN ({$in})
+					  AND rp.post_status NOT IN ('trash','draft','auto-draft')
+					GROUP BY CAST(ri.meta_value AS UNSIGNED)";
 			}
-			if ( ! isset( $agg[ $pid ] ) ) {
-				$agg[ $pid ] = array( 'id' => $pid, 'units' => 0, 'total' => 0.0 );
+			// Suma unidades netas y total neto por producto en SQL directo, descontando unidades e importe devueltos por línea.
+			// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $in solo contiene enteros validados con intval().
+			$rows = $wpdb->get_results(
+				"SELECT
+					CAST(mp.meta_value AS UNSIGNED) AS pid,
+					SUM( GREATEST( 0, CAST(mq.meta_value AS SIGNED) - COALESCE(rf.rqty, 0) ) ) AS units,
+					SUM( CASE WHEN CAST(mq.meta_value AS SIGNED) - COALESCE(rf.rqty, 0) > 0 THEN GREATEST( 0, CAST(mt.meta_value AS DECIMAL(19,6)) - COALESCE(rf.rtotal, 0) ) ELSE 0 END ) AS total
+				FROM {$oi} oi
+				INNER JOIN {$im} mp ON mp.order_item_id = oi.order_item_id AND mp.meta_key = '_product_id'
+				INNER JOIN {$im} mq ON mq.order_item_id = oi.order_item_id AND mq.meta_key = '_qty'
+				INNER JOIN {$im} mt ON mt.order_item_id = oi.order_item_id AND mt.meta_key = '_line_total'
+				LEFT JOIN ( {$rf_sub} ) rf ON rf.item_id = oi.order_item_id
+				WHERE oi.order_id IN ({$in}) AND oi.order_item_type = 'line_item'
+				GROUP BY pid
+				HAVING units > 0",
+				ARRAY_A
+			);
+			// phpcs:enable
+			foreach ( (array) $rows as $r ) {
+				$pid = dox_pos_lang_main_id( (int) $r['pid'] ); // Lo vendido en la web en otro idioma suma a su ficha principal.
+				$qty = (int) $r['units'];
+				if ( ! $pid || $qty <= 0 ) {
+					continue;
+				}
+				if ( ! isset( $agg[ $pid ] ) ) {
+					$agg[ $pid ] = array( 'id' => $pid, 'units' => 0, 'total' => 0.0 );
+				}
+				$agg[ $pid ]['units'] += $qty;
+				$agg[ $pid ]['total'] += (float) $r['total'];
 			}
-			$agg[ $pid ]['units'] += $qty;
-			$agg[ $pid ]['total'] += (float) $it->get_total();
 		}
 	}
 	uasort( $agg, fn( $a, $b ) => $b['units'] <=> $a['units'] ?: $b['total'] <=> $a['total'] );
@@ -318,8 +369,12 @@ function dox_pos_top_products( $days = 30, $fresh = false ) {
  * @return array
  */
 function dox_pos_top_for_sale( $n = 8 ) {
+	$top = dox_pos_top_products( 30 );
+	if ( $top ) {
+		dox_pos_prime_products( array_column( $top, 'id' ) );
+	}
 	$out = array();
-	foreach ( dox_pos_top_products( 30 ) as $x ) {
+	foreach ( $top as $x ) {
 		$item = dox_pos_format_product( $x['id'] );
 		if ( ! $item ) {
 			continue;

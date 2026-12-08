@@ -19,9 +19,9 @@ function dox_pos_maybe_install() {
 		return;
 	}
 	// Cambió la ruta en los ajustes: las reglas se reescriben en la carga siguiente,
-	// cuando init ya registró la nueva.
-	if ( get_option( 'dox_pos_flush' ) ) {
-		delete_option( 'dox_pos_flush' );
+	// cuando init ya registró la nueva. Se mantiene con valor '0' y autoload=true para no lanzar SELECT en cada visita pública.
+	if ( '1' === (string) get_option( 'dox_pos_flush', '0' ) ) {
+		update_option( 'dox_pos_flush', '0', true );
 		flush_rewrite_rules();
 	}
 }
@@ -30,15 +30,37 @@ function dox_pos_maybe_install() {
  * Deja todo lo que el plugin necesita. Repetirlo no hace daño.
  */
 function dox_pos_install() {
+	if ( function_exists( 'dox_pos_load_app' ) ) {
+		dox_pos_load_app();
+	}
 	dox_pos_install_roles();
 	dox_pos_install_tables();
 	dox_pos_freeze_slug();
 	dox_pos_add_rewrite();
 	dox_pos_schedule_cleanup();
 	dox_pos_migrate_tokens();
+	dox_pos_ensure_autoload_options();
 	flush_rewrite_rules();
-	update_option( 'dox_pos_version', DOX_POS_VERSION );
+	update_option( 'dox_pos_flush', '0', true );
+	update_option( 'dox_pos_version', DOX_POS_VERSION, true );
 	do_action( 'dox_pos_installed' ); // Los añadidos crean lo suyo (el Pro, sus tablas y su tarea).
+}
+
+/**
+ * Asegura que las opciones consultadas en init tengan autoload=true en tiendas actualizadas
+ * desde versiones anteriores, evitando SELECT extra en cada visita pública.
+ */
+function dox_pos_ensure_autoload_options() {
+	$names = array( 'dox_pos_version', 'dox_pos_flush', 'dox_pos_shifts_db', 'dox_pos_credit_db' );
+	if ( function_exists( 'wp_set_option_autoload_values' ) ) {
+		wp_set_option_autoload_values( array_fill_keys( $names, true ) );
+		return;
+	}
+	global $wpdb;
+	foreach ( $names as $name ) {
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$wpdb->update( $wpdb->options, array( 'autoload' => 'yes' ), array( 'option_name' => $name ), array( '%s' ), array( '%s' ) );
+	}
 }
 
 /**
@@ -132,7 +154,9 @@ function dox_pos_install_tables() {
 			ref varchar(64) NOT NULL DEFAULT '',
 			PRIMARY KEY  (id),
 			KEY created_at (created_at),
-			KEY ref (ref)
+			KEY ref (ref),
+			KEY invoice (invoice),
+			KEY status_created (status,created_at)
 		) {$charset};"
 	);
 	$log = $wpdb->prefix . 'dox_pos_stock_log';
@@ -157,7 +181,9 @@ function dox_pos_install_tables() {
 			KEY created_at (created_at),
 			KEY product_id (product_id),
 			KEY variation_id (variation_id),
-			KEY reason (reason)
+			KEY reason (reason),
+			KEY reason_created (reason,created_at),
+			KEY product_created (product_id,created_at)
 		) {$charset};"
 	);
 }

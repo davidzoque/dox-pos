@@ -30,6 +30,12 @@ function dox_pos_search( $term, $limit = 20 ) {
 	$store = WC_Data_Store::load( 'product' );
 	$ids   = array_merge( $ids, $store->search_products( $term, '', true, false, $limit * 4 ) );
 
+	// Precargar posts para resolver padres y títulos del ranking sin consultas por cada ID.
+	$ids = array_values( array_unique( array_filter( array_map( 'intval', $ids ) ) ) );
+	if ( $ids ) {
+		_prime_post_caches( $ids, false, false );
+	}
+
 	// Una variación encontrada por su SKU representa a su producto padre; se respeta el orden en que salieron.
 	// En una tienda en varios idiomas, lo encontrado en otro idioma cuenta como su ficha principal.
 	$parents = array();
@@ -43,10 +49,16 @@ function dox_pos_search( $term, $limit = 20 ) {
 	// Los que se llaman como lo que se escribió van primero: WooCommerce devuelve por orden
 	// alfabético y "Vestido Ella" saldría detrás de todos los "Body vestido". Se ordena por
 	// el título antes de cargar cada producto, que es lo caro.
-	$ranked = dox_pos_rank( array_keys( $parents ), $term );
+	$parent_keys = array_keys( $parents );
+	if ( $parent_keys ) {
+		_prime_post_caches( $parent_keys, false, false );
+	}
+	$ranked = dox_pos_rank( $parent_keys, $term );
+	$slice  = array_slice( $ranked, 0, $limit );
+	dox_pos_prime_products( $slice );
 
 	$out = array();
-	foreach ( array_slice( $ranked, 0, $limit ) as $pid ) {
+	foreach ( $slice as $pid ) {
 		$item = dox_pos_format_product( $pid );
 		if ( $item ) {
 			$out[] = $item;
@@ -76,11 +88,13 @@ function dox_pos_catalog_page( $page = 1, $per = 20 ) {
 			( $page - 1 ) * $per
 		)
 	);
+	$ids = array_map( 'intval', (array) $ids );
+	dox_pos_prime_products( $ids );
 	$items = array();
 	foreach ( $ids as $id ) {
-		$item = dox_pos_format_product( (int) $id );
+		$item = dox_pos_format_product( $id );
 		if ( $item ) {
-			$items[] = apply_filters( 'dox_pos_catalog_item', $item, (int) $id, 'catalog' ); // Los añadidos le ponen sus marcas (el Pro: nolang).
+			$items[] = apply_filters( 'dox_pos_catalog_item', $item, $id, 'catalog' ); // Los añadidos le ponen sus marcas (el Pro: nolang).
 		}
 	}
 	return array( 'items' => $items, 'page' => $page, 'more' => $page * $per < $total, 'total' => $total );
@@ -170,6 +184,68 @@ function dox_pos_fold( $s ) {
 }
 
 /**
+ * Precarga en bloque los posts, metas, términos, variaciones, miniaturas, bolsas compartidas y
+ * etiquetas de atributos de un lote de productos padre para evitar consultas N+1 al formatear.
+ *
+ * @param int[] $parent_ids IDs de productos padre.
+ */
+function dox_pos_prime_products( $parent_ids ) {
+	global $wpdb;
+	$parent_ids = array_values( array_unique( array_filter( array_map( 'intval', (array) $parent_ids ) ) ) );
+	if ( ! $parent_ids ) {
+		return;
+	}
+	_prime_post_caches( $parent_ids, true, true );
+
+	$in = implode( ',', $parent_ids );
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $in solo contiene enteros validados con intval().
+	$var_rows       = $wpdb->get_results( "SELECT ID, post_parent FROM {$wpdb->posts} WHERE post_parent IN ({$in}) AND post_type = 'product_variation' AND post_status = 'publish' ORDER BY menu_order ASC, ID ASC", ARRAY_A );
+	$vars_by_parent = array();
+	$all_var_ids    = array();
+	foreach ( (array) $var_rows as $r ) {
+		$vid = (int) $r['ID'];
+		$pid = (int) $r['post_parent'];
+		$all_var_ids[]          = $vid;
+		$vars_by_parent[ $pid ][] = $vid;
+	}
+	if ( $all_var_ids ) {
+		_prime_post_caches( $all_var_ids, false, true );
+	}
+
+	// Precargar miniaturas de los productos padre.
+	$thumb_ids = array();
+	foreach ( $parent_ids as $pid ) {
+		$tid = (int) get_post_meta( $pid, '_thumbnail_id', true );
+		if ( $tid > 0 ) {
+			$thumb_ids[] = $tid;
+		}
+	}
+	if ( $thumb_ids ) {
+		_prime_post_caches( array_values( array_unique( $thumb_ids ) ), false, true );
+	}
+
+	// Precargar bolsas compartidas y tallas reales desde los postmeta ya en memoria (0 queries).
+	if ( function_exists( 'dox_pos_pool_prime' ) ) {
+		dox_pos_pool_prime( $parent_ids, $vars_by_parent );
+	}
+
+	// Precargar términos de atributos usados en estas variaciones (1 query por taxonomía).
+	if ( $all_var_ids ) {
+		$taxes = array();
+		foreach ( $all_var_ids as $vid ) {
+			foreach ( array_keys( (array) get_post_meta( $vid ) ) as $mk ) {
+				if ( 0 === strpos( $mk, 'attribute_pa_' ) ) {
+					$taxes[ substr( $mk, 10 ) ] = true;
+				}
+			}
+		}
+		if ( $taxes ) {
+			dox_pos_prime_attribute_labels( array_keys( $taxes ) );
+		}
+	}
+}
+
+/**
  * Un producto tal como lo entiende la caja.
  *
  * @param int $pid ID del producto padre (o del simple).
@@ -187,7 +263,7 @@ function dox_pos_format_product( $pid, $any_status = false ) {
 		foreach ( $p->get_children() as $vid ) {
 			$v = wc_get_product( $vid );
 			if ( $v && 'publish' === $v->get_status() ) {
-				$variations[] = dox_pos_format_variation( $v );
+				$variations[] = dox_pos_format_variation( $v, false, $p );
 			}
 		}
 		// Dentro de cada color, las tallas en su orden: las que se añaden al editar se crean al final y salía M antes que S.
@@ -223,7 +299,7 @@ function dox_pos_format_product( $pid, $any_status = false ) {
  * @param bool       $simple Si es un producto simple.
  * @return array
  */
-function dox_pos_format_variation( $v, $simple = false ) {
+function dox_pos_format_variation( $v, $simple = false, $parent = null ) {
 	$talla  = '';
 	$color  = '';
 	$others = array();
@@ -262,7 +338,7 @@ function dox_pos_format_variation( $v, $simple = false ) {
 		'fila'      => '' !== $talla ? $talla : (string) ( $others[0] ?? '' ), // La primera opción: la talla, o la capacidad de un termo.
 		'opciones'  => $others, // Lo demás por lo que varía, sin la talla ni el color.
 		'price'     => dox_pos_product_price( $v, 'list' ),
-		'cost'      => dox_pos_can_see_costs() ? dox_pos_product_cost( $v ) : null, // Solo para quien administra: la entrada lo propone como costo de compra.
+		'cost'      => dox_pos_can_see_costs() ? dox_pos_product_cost( $v, $parent ) : null, // Solo para quien administra: la entrada lo propone como costo de compra.
 		'stock'     => $stock,
 		'status'    => $v->get_stock_status(),
 		'shared'    => 'parent' === $manage || '' !== $pool, // Comparte unidades: con todas las tallas del producto, o con las de su color.
@@ -277,19 +353,53 @@ function dox_pos_format_variation( $v, $simple = false ) {
 }
 
 /**
+ * Precarga todos los términos de una o más taxonomías de atributos para resolver
+ * dox_pos_attribute_label() en memoria sin llamadas repetidas a get_term_by().
+ *
+ * @param string[] $taxonomies Taxonomías (pa_talla, pa_color...).
+ */
+function dox_pos_prime_attribute_labels( $taxonomies ) {
+	dox_pos_attribute_label( '', '', (array) $taxonomies );
+}
+
+/**
  * El nombre legible de un valor de atributo ("18-24-meses" -> "18-24 meses").
  *
- * @param string $tax  El atributo (pa_talla, pa_color...).
- * @param string $slug El valor guardado en la variación.
+ * @param string        $tax   El atributo (pa_talla, pa_color...).
+ * @param string        $slug  El valor guardado en la variación.
+ * @param string[]|null $prime Solo precargar taxonomías en el caché estático.
  * @return string
  */
-function dox_pos_attribute_label( $tax, $slug ) {
+function dox_pos_attribute_label( $tax, $slug, $prime = null ) {
+	static $cache = array();
+	if ( is_array( $prime ) ) {
+		foreach ( $prime as $t ) {
+			if ( isset( $cache[ $t ] ) || ! taxonomy_exists( $t ) ) {
+				continue;
+			}
+			$cache[ $t ] = array();
+			// lang => '' evita que Polylang for WooCommerce oculte términos de atributos en otros idiomas.
+			$terms       = get_terms( array( 'taxonomy' => $t, 'hide_empty' => false, 'lang' => '' ) );
+			if ( ! is_wp_error( $terms ) ) {
+				foreach ( $terms as $term ) {
+					$cache[ $t ][ $term->slug ] = $term->name;
+				}
+			}
+		}
+		return '';
+	}
 	if ( '' === $slug ) {
 		return __( 'Any', 'dox-pos' );
+	}
+	if ( isset( $cache[ $tax ][ $slug ] ) ) {
+		return $cache[ $tax ][ $slug ];
 	}
 	if ( taxonomy_exists( $tax ) ) {
 		$term = get_term_by( 'slug', $slug, $tax );
 		if ( $term && ! is_wp_error( $term ) ) {
+			if ( isset( $cache[ $tax ] ) ) {
+				$cache[ $tax ][ $slug ] = $term->name;
+			}
 			return $term->name;
 		}
 	}
