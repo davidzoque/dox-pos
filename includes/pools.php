@@ -351,20 +351,26 @@ add_action( 'woocommerce_variation_set_stock', 'dox_pos_pool_sync' );
  * @param WC_Product $v La variación, ya con las existencias nuevas.
  */
 function dox_pos_pool_sync( $v ) {
-	static $busy = false;
-	if ( $busy || ! $v instanceof WC_Product ) {
+	static $busy = array();
+	if ( ! $v instanceof WC_Product ) {
 		return;
 	}
 	$key = dox_pos_pool_key( $v );
 	if ( '' === $key ) {
 		return;
 	}
+	// Bloqueo por bolsa (padre + clave) y no global: si Polylang sincroniza la variación traducida en medio de este bucle,
+	// la bolsa del idioma hermano puede sincronizar a sus propias hermanas sin quedar bloqueada.
+	$pool_id = (int) $v->get_parent_id() . ':' . $key;
+	if ( ! empty( $busy[ $pool_id ] ) ) {
+		return;
+	}
 	dox_pos_pool_stock( 0, '', true ); // Lo que quedaba ya no vale.
 	$n      = (int) $v->get_stock_quantity();
 	$before = $GLOBALS['dox_pos_pool_before'][ $v->get_id() ] ?? null;
 	unset( $GLOBALS['dox_pos_pool_before'][ $v->get_id() ] );
-	$delta = null === $before || dox_pos_stock_quiet() ? null : $n - $before;
-	$busy  = true;
+	$delta             = null === $before || dox_pos_stock_quiet() ? null : $n - $before;
+	$busy[ $pool_id ]  = true;
 	dox_pos_stock_quiet( true );
 	try {
 		foreach ( dox_pos_pool_members( $v->get_parent_id(), $key ) as $sid ) {
@@ -387,7 +393,7 @@ function dox_pos_pool_sync( $v ) {
 		}
 	} finally {
 		dox_pos_stock_quiet( false );
-		$busy = false;
+		unset( $busy[ $pool_id ] );
 	}
 }
 
@@ -599,7 +605,11 @@ add_action( 'woocommerce_checkout_create_order_line_item', 'dox_pos_tag_real_siz
  * @param array                 $values La línea del carrito.
  */
 function dox_pos_tag_real_size_web( $item, $key, $values ) {
-	dox_pos_tag_real_size( $item, $values['data'] ?? null );
+	$prod = $values['data'] ?? null;
+	dox_pos_tag_real_size( $item, $prod );
+	if ( $prod instanceof WC_Product && function_exists( 'dox_pos_real_tag_line' ) ) {
+		dox_pos_real_tag_line( $item, $prod, 0 );
+	}
 }
 
 add_filter( 'woocommerce_order_item_display_meta_key', 'dox_pos_real_size_meta_key', 10, 2 );
@@ -658,52 +668,340 @@ function dox_pos_real_size_staff_only( $meta, $item ) {
 }
 
 add_action( 'woocommerce_check_cart_items', 'dox_pos_pool_check_cart_stock', 20 );
+add_action( 'woocommerce_store_api_cart_errors', 'dox_pos_pool_store_api_cart_errors', 10, 2 );
+
 /**
- * En la tienda web, si el cliente mete en el mismo carrito dos tallas distintas de la misma bolsa
- * (por ejemplo 1× S y 1× M cuando la bolsa solo tiene 1 unidad), WooCommerce las revisa por separado
- * y dejaría sobrevender. Aquí sumamos las cantidades del carrito por bolsa y bloqueamos el checkout.
+ * Comprueba contra la base fresca si el carrito web excede el stock de bolsas compartidas, padres
+ * compartidos o piezas reales cercanas (real_near > 0), devolviendo la lista de mensajes de error.
+ *
+ * @param WC_Cart|null $cart    El carrito (null = WC()->cart).
+ * @param int          $exclude ID del pedido propio en curso para no contar su propia reserva.
+ * @param bool         $fresh   True bajo candado de checkout: valida también bolsas con una sola talla contra stock fresco.
+ * @return string[]
  */
-function dox_pos_pool_check_cart_stock() {
-	if ( ! function_exists( 'WC' ) || ! WC()->cart ) {
-		return;
+function dox_pos_pool_cart_errors( $cart = null, $exclude = 0, $fresh = false ) {
+	if ( ! $cart && function_exists( 'WC' ) ) {
+		$cart = WC()->cart;
 	}
-	// Igual que WC_Cart::check_cart_item_stock(): no contamos contra la propia clienta el stock retenido por su pedido en curso.
-	$awaiting = WC()->session ? absint( WC()->session->get( 'order_awaiting_payment' ) ) : 0;
-	$exclude  = $awaiting ? $awaiting : ( WC()->session ? absint( WC()->session->get( 'store_api_draft_order', 0 ) ) : 0 );
-	$groups   = array();
-	foreach ( WC()->cart->get_cart() as $item ) {
-		$v = $item['data'] ?? null;
-		if ( ! $v instanceof WC_Product || ! $v->is_type( 'variation' ) || ! $v->managing_stock() || $v->backorders_allowed() ) {
+	if ( ! $cart ) {
+		return array();
+	}
+	if ( ! $exclude && function_exists( 'WC' ) && WC()->session ) {
+		$awaiting = absint( WC()->session->get( 'order_awaiting_payment' ) );
+		$exclude  = $awaiting ? $awaiting : absint( WC()->session->get( 'store_api_draft_order', 0 ) );
+	}
+	dox_pos_pool_forget();
+	if ( function_exists( 'dox_pos_real_forget' ) ) {
+		dox_pos_real_forget();
+	}
+	$errors     = array();
+	$groups     = array();
+	$cart_lines = array();
+	foreach ( $cart->get_cart() as $item ) {
+		$orig = $item['data'] ?? null;
+		if ( ! $orig instanceof WC_Product || ! $orig->is_type( 'variation' ) || ! $orig->managing_stock() || $orig->backorders_allowed() ) {
 			continue;
+		}
+		$vid = (int) $orig->get_id();
+		$qty = (int) ( $item['quantity'] ?? 0 );
+		if ( $qty < 1 ) {
+			continue;
+		}
+		if ( $fresh ) {
+			clean_post_cache( $vid );
+			if ( $orig->get_parent_id() ) {
+				$orig_pid = (int) $orig->get_parent_id();
+				clean_post_cache( $orig_pid );
+				if ( function_exists( 'dox_pos_real_size_ids' ) ) {
+					foreach ( dox_pos_real_size_ids( $orig_pid ) as $rsid ) {
+						clean_post_cache( (int) $rsid );
+					}
+				}
+			}
+		}
+		$v = wc_get_product( $vid ) ?: $orig;
+		if ( ! $v->managing_stock() || $v->backorders_allowed() ) {
+			continue;
+		}
+		$cart_lines[] = array( 'product' => $v, 'qty' => $qty, 'real' => 0 );
+		// Con real_near > 0, validar también que cada variación no supere las piezas reales cercanas disponibles.
+		$rmax = function_exists( 'dox_pos_real_available_qty' ) ? dox_pos_real_available_qty( $v ) : null;
+		if ( null !== $rmax && $qty > $rmax ) {
+			$errors[] = sprintf(
+				/* translators: 1: product, 2: units available, 3: units requested */
+				__( 'There are %2$d of %1$s left, not %3$d.', 'dox-pos' ),
+				dox_pos_item_name( $v ),
+				max( 0, $rmax ),
+				$qty
+			);
 		}
 		$pool = dox_pos_pool_key( $v );
-		if ( '' === $pool ) {
-			continue;
+		if ( '' !== $pool ) {
+			$gid = 'pool:' . (int) $v->get_parent_id() . '|' . $pool;
+			if ( ! isset( $groups[ $gid ] ) ) {
+				$groups[ $gid ] = array( 'type' => 'pool', 'qty' => 0, 'v' => $v, 'pool' => $pool, 'ids' => array() );
+			}
+			$groups[ $gid ]['qty']               += $qty;
+			$groups[ $gid ]['ids'][ $vid ]        = true;
+		} elseif ( 'parent' === $v->get_manage_stock() && $v->get_parent_id() ) {
+			$gid = 'parent:' . (int) $v->get_parent_id();
+			if ( ! isset( $groups[ $gid ] ) ) {
+				$groups[ $gid ] = array( 'type' => 'parent', 'qty' => 0, 'v' => $v, 'pool' => '', 'ids' => array() );
+			}
+			$groups[ $gid ]['qty']               += $qty;
+			$groups[ $gid ]['ids'][ $vid ]        = true;
 		}
-		$gid = (int) $v->get_parent_id() . '|' . $pool;
-		if ( ! isset( $groups[ $gid ] ) ) {
-			$groups[ $gid ] = array( 'qty' => 0, 'v' => $v, 'ids' => array() );
-		}
-		$groups[ $gid ]['qty'] += (int) ( $item['quantity'] ?? 0 );
-		$groups[ $gid ]['ids'][ (int) $v->get_id() ] = true;
 	}
 	foreach ( $groups as $g ) {
-		if ( count( $g['ids'] ) < 2 ) {
-			continue; // Con una sola talla en el carrito, WooCommerce ya validó sus existencias.
+		if ( ! $fresh && count( $g['ids'] ) < 2 ) {
+			continue; // Con una sola talla fuera del candado de checkout, WooCommerce ya valida sus existencias.
 		}
-		$v    = $g['v'];
-		$held = function_exists( 'wc_get_held_stock_quantity' ) ? (int) wc_get_held_stock_quantity( $v, $exclude ) : 0;
-		$free = max( 0, (int) $v->get_stock_quantity() - $held );
-		if ( $g['qty'] > $free ) {
-			wc_add_notice(
-				sprintf(
+		$v = $g['v'];
+		if ( 'pool' === $g['type'] ) {
+			$stock = dox_pos_pool_stock( (int) $v->get_parent_id(), $g['pool'] );
+			$held  = function_exists( 'wc_get_held_stock_quantity' ) ? (int) wc_get_held_stock_quantity( $v, $exclude ) : 0;
+			$free  = max( 0, (int) $stock - $held );
+			if ( $g['qty'] > $free ) {
+				$errors[] = sprintf(
 					/* translators: 1: product and color, 2: units available */
 					__( 'There are not enough units of %1$s in stock (%2$d available across its shared sizes).', 'dox-pos' ),
 					dox_pos_pool_title( $v ),
 					$free
-				),
-				'error'
-			);
+				);
+			}
+		} else {
+			$parent = wc_get_product( (int) $v->get_parent_id() );
+			$stock  = $parent ? (int) $parent->get_stock_quantity() : (int) $v->get_stock_quantity();
+			$held   = function_exists( 'wc_get_held_stock_quantity' ) ? (int) wc_get_held_stock_quantity( $v, $exclude ) : 0;
+			$free   = max( 0, $stock - $held );
+			if ( $g['qty'] > $free ) {
+				$errors[] = sprintf(
+					/* translators: 1: product and color, 2: units available */
+					__( 'There are not enough units of %1$s in stock (%2$d available across its shared sizes).', 'dox-pos' ),
+					$parent ? $parent->get_name() : dox_pos_item_name( $v ),
+					$free
+				);
+			}
 		}
+	}
+	// Simulación conjunta de tallas reales cercanas cuando el carrito lleva varias líneas compartiendo piezas reales.
+	if ( ! $errors && count( $cart_lines ) > 1 && function_exists( 'dox_pos_shared_stock_problem' ) ) {
+		$shared = dox_pos_shared_stock_problem( $cart_lines, $exclude, true );
+		if ( is_wp_error( $shared ) ) {
+			$errors[] = $shared->get_error_message();
+		}
+	}
+	return array_values( array_unique( $errors ) );
+}
+
+/**
+ * En la tienda web (checkout clásico), bloquea si el carrito supera el stock compartido o las piezas reales cercanas.
+ */
+function dox_pos_pool_check_cart_stock( $fresh = false ) {
+	foreach ( dox_pos_pool_cart_errors( null, 0, (bool) $fresh ) as $msg ) {
+		wc_add_notice( $msg, 'error' );
+	}
+}
+
+/**
+ * En Checkout por Bloques (Store API), añade los errores de stock compartido al objeto WP_Error del carrito.
+ *
+ * @param WP_Error $errors Errores del carrito Store API.
+ * @param WC_Cart  $cart   El carrito.
+ */
+function dox_pos_pool_store_api_cart_errors( $errors, $cart ) {
+	if ( ! $errors instanceof WP_Error ) {
+		return;
+	}
+	foreach ( dox_pos_pool_cart_errors( $cart, 0, false ) as $i => $msg ) {
+		$errors->add( 'dox_pos_pool_stock_' . $i, $msg );
+	}
+}
+
+/**
+ * Nombres de candados MySQL (ordenados para evitar interbloqueos) para todas las bolsas compartidas
+ * y productos con existencias en el padre (manage_stock = 'parent') presentes en una lista de productos.
+ *
+ * @param WC_Product[] $products Productos o variaciones.
+ * @return string[]
+ */
+function dox_pos_pool_lock_names( $products ) {
+	$names = array();
+	foreach ( (array) $products as $p ) {
+		if ( ! $p instanceof WC_Product ) {
+			continue;
+		}
+		if ( $p->is_type( 'variation' ) ) {
+			$key = dox_pos_pool_key( $p );
+			if ( '' !== $key ) {
+				$names[] = 'dox_pos_pool_' . md5( (int) $p->get_parent_id() . ':' . $key );
+			} elseif ( 'parent' === $p->get_manage_stock() && $p->get_parent_id() ) {
+				$names[] = 'dox_pos_parent_' . (int) $p->get_parent_id();
+			}
+		} elseif ( $p->is_type( 'variable' ) && $p->managing_stock() ) {
+			$names[] = 'dox_pos_parent_' . (int) $p->get_id();
+		}
+	}
+	$names = array_values( array_unique( $names ) );
+	sort( $names, SORT_STRING );
+	return $names;
+}
+
+/**
+ * Profundidad por candado para hacer dox_pos_pool_lock_acquire/release reentrantes en la misma petición PHP.
+ *
+ * @return array<string,int>
+ */
+function &dox_pos_pool_lock_depth() {
+	static $depth = array();
+	return $depth;
+}
+
+/**
+ * Adquiere los candados MySQL de las bolsas compartidas implicadas (espera hasta $timeout s).
+ * Reentrante por nombre de candado. Si alguno falla, libera los nuevos ya tomados y devuelve false.
+ *
+ * @param string[] $names   Resultado de dox_pos_pool_lock_names().
+ * @param int      $timeout Segundos de espera por candado.
+ * @return bool
+ */
+function dox_pos_pool_lock_acquire( $names, $timeout = 10 ) {
+	if ( ! $names ) {
+		return true;
+	}
+	global $wpdb;
+	$depth = &dox_pos_pool_lock_depth();
+	$taken = array();
+	foreach ( $names as $lock ) {
+		if ( ! empty( $depth[ $lock ] ) ) {
+			$depth[ $lock ]++;
+			$taken[] = $lock;
+			continue;
+		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$got = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $lock, max( 1, (int) $timeout ) ) );
+		if ( 1 !== $got ) {
+			dox_pos_pool_lock_release( $taken );
+			return false;
+		}
+		$depth[ $lock ] = 1;
+		$taken[]        = $lock;
+	}
+	return true;
+}
+
+/**
+ * Libera los candados de bolsas compartidas en orden inverso (respetando la profundidad reentrante).
+ *
+ * @param string[] $names Candados tomados.
+ */
+function dox_pos_pool_lock_release( $names ) {
+	if ( ! $names ) {
+		return;
+	}
+	global $wpdb;
+	$depth = &dox_pos_pool_lock_depth();
+	foreach ( array_reverse( $names ) as $lock ) {
+		if ( empty( $depth[ $lock ] ) ) {
+			continue;
+		}
+		$depth[ $lock ]--;
+		if ( $depth[ $lock ] <= 0 ) {
+			unset( $depth[ $lock ] );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+		}
+	}
+}
+
+/**
+ * Serializa checkouts web concurrentes que compren tallas de la misma bolsa o producto padre compartido:
+ * - Checkout clásico: antes de procesar (woocommerce_before_checkout_process) y suelta al terminar.
+ * - Checkout por Bloques (Store API): en update_order_from_request (ANTES de wc_reserve_stock_for_order) y suelta al terminar.
+ */
+add_action( 'woocommerce_before_checkout_process', 'dox_pos_pool_web_lock_start', 1 );
+add_action( 'woocommerce_checkout_order_processed', 'dox_pos_pool_web_lock_end', 999 );
+add_action( 'woocommerce_store_api_checkout_update_order_from_request', 'dox_pos_pool_store_api_lock_start', 1, 2 );
+add_action( 'woocommerce_store_api_checkout_order_processed', 'dox_pos_pool_web_lock_end', 999 );
+
+/**
+ * Toma los candados de bolsa/padre del carrito actual y los apunta para soltarlos al terminar el checkout.
+ *
+ * @return bool True si se consiguieron (o no hacían falta); false si expiró la espera.
+ */
+function dox_pos_pool_web_acquire_cart_locks() {
+	if ( ! function_exists( 'WC' ) || ! WC()->cart ) {
+		return true;
+	}
+	$prods = array();
+	foreach ( WC()->cart->get_cart() as $item ) {
+		if ( ! empty( $item['data'] ) && $item['data'] instanceof WC_Product ) {
+			$prods[] = $item['data'];
+		}
+	}
+	$locks = dox_pos_pool_lock_names( $prods );
+	if ( ! $locks ) {
+		return true;
+	}
+	$cur = (array) ( $GLOBALS['dox_pos_web_pool_locks'] ?? array() );
+	$new = array_values( array_diff( $locks, $cur ) );
+	if ( ! $new ) {
+		return true;
+	}
+	if ( ! dox_pos_pool_lock_acquire( $new, 10 ) ) {
+		return false;
+	}
+	$GLOBALS['dox_pos_web_pool_locks'] = array_merge( $cur, $new );
+	if ( empty( $GLOBALS['dox_pos_web_pool_shutdown'] ) ) {
+		$GLOBALS['dox_pos_web_pool_shutdown'] = true;
+		register_shutdown_function( 'dox_pos_pool_web_lock_end' );
+	}
+	return true;
+}
+
+function dox_pos_pool_web_lock_start() {
+	if ( ! function_exists( 'WC' ) || ! WC()->cart ) {
+		return;
+	}
+	if ( ! dox_pos_pool_web_acquire_cart_locks() ) {
+		wc_add_notice( __( 'Another customer is buying this item right now. Try again in a moment.', 'dox-pos' ), 'error' );
+		return;
+	}
+	// Con el candado puesto, validamos de nuevo contra el stock fresco de la base.
+	dox_pos_pool_check_cart_stock( true );
+}
+
+/**
+ * Bloqueo y validación fresca para Checkout por Bloques (Store API), antes de que WooCommerce reserve stock.
+ *
+ * @param WC_Order        $order   Pedido borrador en curso.
+ * @param WP_REST_Request $request Petición REST de Store API.
+ */
+function dox_pos_pool_store_api_lock_start( $order, $request = null ) {
+	if ( ! function_exists( 'WC' ) || ! WC()->cart ) {
+		return;
+	}
+	$fail = function ( $code, $msg ) {
+		dox_pos_pool_web_lock_end();
+		if ( class_exists( '\Automattic\WooCommerce\StoreApi\Exceptions\RouteException' ) ) {
+			throw new \Automattic\WooCommerce\StoreApi\Exceptions\RouteException( $code, $msg, 409 );
+		}
+		throw new Exception( $msg );
+	};
+	if ( ! dox_pos_pool_web_acquire_cart_locks() ) {
+		$fail( 'dox_pos_pool_busy', __( 'Another customer is buying this item right now. Try again in a moment.', 'dox-pos' ) );
+	}
+	$exclude = $order instanceof WC_Order ? (int) $order->get_id() : 0;
+	$errs    = dox_pos_pool_cart_errors( WC()->cart, $exclude, true );
+	if ( $errs ) {
+		$fail( 'dox_pos_pool_stock', $errs[0] );
+	}
+}
+
+function dox_pos_pool_web_lock_end() {
+	$cur = (array) ( $GLOBALS['dox_pos_web_pool_locks'] ?? array() );
+	if ( $cur ) {
+		$GLOBALS['dox_pos_web_pool_locks'] = array();
+		dox_pos_pool_lock_release( $cur );
 	}
 }

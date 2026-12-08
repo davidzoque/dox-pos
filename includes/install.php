@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 add_action( 'init', 'dox_pos_maybe_install', 20 ); // Después de registrar la ruta y el estado.
 function dox_pos_maybe_install() {
-	if ( get_option( 'dox_pos_version' ) !== DOX_POS_VERSION ) {
+	if ( get_option( 'dox_pos_version' ) !== DOX_POS_VERSION || '2' !== (string) get_option( 'dox_pos_entries_db', '1' ) ) {
 		dox_pos_install();
 		return;
 	}
@@ -51,7 +51,7 @@ function dox_pos_install() {
  * desde versiones anteriores, evitando SELECT extra en cada visita pública.
  */
 function dox_pos_ensure_autoload_options() {
-	$names = array( 'dox_pos_version', 'dox_pos_flush', 'dox_pos_shifts_db', 'dox_pos_credit_db' );
+	$names = array( 'dox_pos_version', 'dox_pos_flush', 'dox_pos_shifts_db', 'dox_pos_credit_db', 'dox_pos_entries_db' );
 	if ( function_exists( 'wp_set_option_autoload_values' ) ) {
 		wp_set_option_autoload_values( array_fill_keys( $names, true ) );
 		return;
@@ -151,14 +151,37 @@ function dox_pos_install_tables() {
 			units int(11) NOT NULL DEFAULT 0,
 			cost decimal(15,2) DEFAULT NULL,
 			status varchar(20) NOT NULL DEFAULT 'ok',
-			ref varchar(64) NOT NULL DEFAULT '',
+			ref varchar(64) DEFAULT NULL,
 			PRIMARY KEY  (id),
 			KEY created_at (created_at),
-			KEY ref (ref),
+			UNIQUE KEY ref (ref),
 			KEY invoice (invoice),
 			KEY status_created (status,created_at)
 		) {$charset};"
 	);
+	// En instalaciones previas, ref era NOT NULL DEFAULT '' con índice no único: migramos '' a NULL y hacemos el índice UNIQUE.
+	if ( '2' !== (string) get_option( 'dox_pos_entries_db', '1' ) ) {
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$wpdb->query( "UPDATE {$table} SET ref = NULL WHERE ref = ''" );
+		$dups = $wpdb->get_col( "SELECT ref FROM {$table} WHERE ref IS NOT NULL GROUP BY ref HAVING COUNT(*) > 1" );
+		foreach ( (array) $dups as $dref ) {
+			$ids = $wpdb->get_col( $wpdb->prepare( "SELECT id FROM {$table} WHERE ref = %s ORDER BY id ASC", $dref ) );
+			array_shift( $ids );
+			foreach ( $ids as $did ) {
+				$wpdb->update( $table, array( 'ref' => substr( (string) $dref, 0, 50 ) . '-dup-' . (int) $did ), array( 'id' => (int) $did ), array( '%s' ), array( '%d' ) );
+			}
+		}
+		$idx = $wpdb->get_row( "SHOW INDEX FROM {$table} WHERE Key_name = 'ref'", ARRAY_A );
+		$wpdb->query( "ALTER TABLE {$table} MODIFY COLUMN ref varchar(64) DEFAULT NULL" );
+		if ( ! $idx || (int) ( $idx['Non_unique'] ?? 1 ) !== 0 ) {
+			if ( $idx ) {
+				$wpdb->query( "ALTER TABLE {$table} DROP INDEX ref" );
+			}
+			$wpdb->query( "ALTER TABLE {$table} ADD UNIQUE KEY ref (ref)" );
+		}
+		// phpcs:enable
+		update_option( 'dox_pos_entries_db', '2', true );
+	}
 	$log = $wpdb->prefix . 'dox_pos_stock_log';
 	dbDelta(
 		"CREATE TABLE {$log} (

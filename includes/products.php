@@ -907,7 +907,11 @@ function dox_pos_normalize_local_attributes( $id ) {
 	wc_delete_product_transients( $pid );
 	delete_transient( 'dox_pos_product_form' );
 	delete_transient( 'dox_pos_variation_taxes' );
-	do_action( 'dox_pos_attributes_normalized', $pid ); // El Pro sincroniza traducciones de Polylang si existen.
+	$locals_map = array();
+	foreach ( $locals as $local_key => $info ) {
+		$locals_map[ $local_key ] = array( 'tax' => $info['tax'], 'slugs' => $slug_maps[ $local_key ] ?? array() );
+	}
+	do_action( 'dox_pos_attributes_normalized', $pid, $locals_map ); // El Pro sincroniza traducciones de Polylang migrando sus variaciones sin duplicarlas.
 	do_action( 'litespeed_purge_post', $pid );
 
 	return dox_pos_product_edit_data( $pid );
@@ -2038,6 +2042,7 @@ function dox_pos_upload_image( $file, $title = '' ) {
 			'post_title'     => $title ? $title : pathinfo( $saved['file'], PATHINFO_FILENAME ),
 			'post_content'   => '',
 			'post_status'    => 'inherit',
+			'post_author'    => dox_pos_actor_id(),
 			'guid'           => $saved['guid'],
 		),
 		$saved['path']
@@ -2249,6 +2254,20 @@ function dox_pos_create_product( $data ) {
 	if ( '' === $price || (float) $price <= 0 ) {
 		return new WP_Error( 'dox_pos_sin_precio', __( 'Set a price.', 'dox-pos' ) );
 	}
+	// Precio rebajado (oferta) opcional en moneda base: siempre menor al precio normal.
+	$sale_price = '';
+	if ( array_key_exists( 'sale_price', $data ) && is_scalar( $data['sale_price'] ) && '' !== trim( (string) $data['sale_price'] ) ) {
+		$raw_sale = wc_format_decimal( (string) $data['sale_price'] );
+		if ( '' !== $raw_sale && (float) $raw_sale < 0 ) {
+			return new WP_Error( 'dox_pos_oferta_invalida', __( 'The sale price must be lower than the regular price.', 'dox-pos' ) );
+		}
+		if ( '' !== $raw_sale && (float) $raw_sale > 0 ) {
+			if ( (float) $raw_sale >= (float) $price ) {
+				return new WP_Error( 'dox_pos_oferta_invalida', __( 'The sale price must be lower than the regular price.', 'dox-pos' ) );
+			}
+			$sale_price = $raw_sale;
+		}
+	}
 	// Un añadido puede rechazar el guardado con un aviso (el Pro: un precio de zona que no vale) devolviendo un WP_Error.
 	$invalid = apply_filters( 'dox_pos_product_validate', null, $data, 0 );
 	if ( is_wp_error( $invalid ) ) {
@@ -2396,6 +2415,9 @@ function dox_pos_create_product( $data ) {
 	if ( ! $variable ) {
 		$n = dox_pos_qty_at( $qty, '', '0' );
 		$product->set_regular_price( $price );
+		if ( '' !== $sale_price ) {
+			$product->set_sale_price( $sale_price );
+		}
 		$product->set_manage_stock( true );
 		$product->set_stock_quantity( $n );
 		$product->set_stock_status( $n > 0 ? 'instock' : 'outofstock' );
@@ -2431,7 +2453,7 @@ function dox_pos_create_product( $data ) {
 		return new WP_Error( 'dox_pos_no_se_pudo', __( 'WooCommerce would not create the product.', 'dox-pos' ) );
 	}
 	update_post_meta( $pid, '_dox_pos_ref', $ref );
-	update_post_meta( $pid, '_dox_pos_created_by', get_current_user_id() );
+	update_post_meta( $pid, '_dox_pos_created_by', dox_pos_actor_id() );
 	dox_pos_lang_assign( $pid ); // En una tienda en varios idiomas, nace en el principal.
 
 	$nvars = 0;
@@ -2473,6 +2495,9 @@ function dox_pos_create_product( $data ) {
 					}
 				}
 				$v->set_regular_price( $price );
+				if ( '' !== $sale_price ) {
+					$v->set_sale_price( $sale_price );
+				}
 				$g       = (int) ( $groups[ $ckey . '|' . $sid ] ?? ( $cells && in_array( '*', $cells, true ) ? 1 : 0 ) ); // Su grupo (0 = lleva las suyas).
 				$inherit = null !== $shared && $g > 0;
 				$inpool  = $sync && $g > 0; // Una bolsa propia: la de su color y grupo.
@@ -3154,17 +3179,21 @@ function dox_pos_product_model( $p, $size_tax = '', $color_tax = '' ) {
 		if ( '' !== $pool ) {
 			$out['pools'][ $ckey . ( $g > 1 ? '#' . $g : '' ) ] = dox_pos_pool_stock( $p->get_id(), $pool ); // Clave del formulario: columna de color y "#2"...
 		}
+		$raw_vsale = (string) $v->get_sale_price( 'edit' );
 		$out['variations'][] = array(
-			'id'     => (int) $vid,
-			'size'   => $out['sizes'] ? (int) $size_by_slug[ $sslug ] : 0,
-			'color'  => $ckey,
-			'stock'  => $own ? (int) $v->get_stock_quantity() : null,
-			'pool'   => $pool,
-			'group'  => $g,
-			'price'  => dox_pos_product_price( $v, 'edit' ),
-			'image'  => (int) $v->get_image_id( 'edit' ), // Sin 'edit' devolvería la del padre.
-			'status' => $v->get_status(),
-			'real'   => 'yes' === $v->get_meta( DOX_POS_REAL_SIZE_META, true, 'edit' ), // La talla de la pieza física de su grupo.
+			'id'         => (int) $vid,
+			'size'       => $out['sizes'] ? (int) $size_by_slug[ $sslug ] : 0,
+			'color'      => $ckey,
+			'stock'      => $own ? (int) $v->get_stock_quantity() : null,
+			'pool'       => $pool,
+			'group'      => $g,
+			'price'      => dox_pos_product_price( $v, 'edit' ),
+			'sale_price' => '' !== $raw_vsale && (float) $raw_vsale > 0 ? (float) $raw_vsale : null,
+			'sale_from'  => $v->get_date_on_sale_from( 'edit' ),
+			'sale_to'    => $v->get_date_on_sale_to( 'edit' ),
+			'image'      => (int) $v->get_image_id( 'edit' ), // Sin 'edit' devolvería la del padre.
+			'status'     => $v->get_status(),
+			'real'       => 'yes' === $v->get_meta( DOX_POS_REAL_SIZE_META, true, 'edit' ), // La talla de la pieza física de su grupo.
 		);
 	}
 	$out['shared']      = $inherits ? $parent_stock : null;
@@ -3262,9 +3291,12 @@ function dox_pos_product_edit_data( $id ) {
 		}
 		unset( $im );
 	}
-	$prices = array();
-	$qty    = array();
-	$units  = 0;
+	$prices         = array();
+	$sale_vals      = array();
+	$sale_empty     = false;
+	$sale_scheduled = false;
+	$qty            = array();
+	$units          = 0;
 	$shared_cells  = array(); // Las tallas que no llevan las suyas: salen del total del producto, o de una bolsa.
 	$shared_groups = array(); // Y en qué grupo está cada una (1, 2...): un color puede tener varios grupos.
 	$pool_stock    = array(); // Las unidades compartidas por bolsa (clave: columna de color y "#2" del segundo grupo en adelante).
@@ -3272,6 +3304,14 @@ function dox_pos_product_edit_data( $id ) {
 	if ( $p->is_type( 'variable' ) ) {
 		foreach ( $model['variations'] as $v ) {
 			$prices[] = (float) $v['price'];
+			if ( null !== $v['sale_price'] && $v['sale_price'] > 0 ) {
+				$sale_vals[] = (float) $v['sale_price'];
+				if ( ! empty( $v['sale_from'] ) || ! empty( $v['sale_to'] ) ) {
+					$sale_scheduled = true;
+				}
+			} else {
+				$sale_empty = true;
+			}
 			if ( $v['real'] ) {
 				$real_cells[] = $v['color'] . '|' . $v['size'];
 			}
@@ -3296,12 +3336,22 @@ function dox_pos_product_edit_data( $id ) {
 		}
 	} else {
 		$prices[] = dox_pos_product_price( $p, 'edit' );
+		$raw_sale = (string) $p->get_sale_price( 'edit' );
+		if ( '' !== $raw_sale && (float) $raw_sale > 0 ) {
+			$sale_vals[] = (float) $raw_sale;
+			if ( $p->get_date_on_sale_from( 'edit' ) || $p->get_date_on_sale_to( 'edit' ) ) {
+				$sale_scheduled = true;
+			}
+		}
 		if ( $p->managing_stock() ) {
 			$qty['']['0'] = (int) $p->get_stock_quantity();
 			$units        = (int) $p->get_stock_quantity();
 		}
 	}
-	$prices = array_values( array_unique( array_filter( $prices, fn( $x ) => $x > 0 ) ) );
+	$prices     = array_values( array_unique( array_filter( $prices, fn( $x ) => $x > 0 ) ) );
+	$sale_uniq  = array_values( array_unique( array_filter( $sale_vals, fn( $x ) => $x > 0 ) ) );
+	$sale_mixed = ( count( $sale_uniq ) > 1 ) || ( count( $sale_uniq ) > 0 && $sale_empty );
+	$sale_out   = $sale_mixed ? '' : ( 1 === count( $sale_uniq ) ? $sale_uniq[0] : null );
 	$cs     = dox_pos_can_see_costs() ? dox_pos_product_cost_summary( $p ) : null;
 	$out = array(
 		'id'          => $p->get_id(),
@@ -3316,6 +3366,11 @@ function dox_pos_product_edit_data( $id ) {
 		'price'       => 1 === count( $prices ) ? $prices[0] : '', // Vacío: las tallas tienen precios distintos.
 		'price_min'   => $prices ? min( $prices ) : 0,
 		'price_max'   => $prices ? max( $prices ) : 0,
+		'sale_price'     => $sale_out, // Uno solo; '' si varía entre tallas; null sin oferta.
+		'sale_mixed'     => $sale_mixed,
+		'sale_scheduled' => $sale_scheduled,
+		'sale_min'       => $sale_uniq ? min( $sale_uniq ) : 0,
+		'sale_max'       => $sale_uniq ? max( $sale_uniq ) : 0,
 		'cost'        => $cs ? $cs['cost'] : null, // Uno solo; '' si las tallas cuestan distinto; null sin costo (o sin permiso para verlo).
 		'cost_min'    => $cs ? $cs['min'] : 0,
 		'cost_max'    => $cs ? $cs['max'] : 0,
@@ -3405,15 +3460,16 @@ function dox_pos_product_card( $id ) {
 		'pool_names'   => array_values( array_unique( array_filter( array_column( $pools, 'name' ) ) ) ), // Los colores con bolsa propia.
 		'price_min'    => $prices ? min( $prices ) : 0.0,
 		'price_max'    => $prices ? max( $prices ) : 0.0,
-		'editable'     => in_array( $p->get_type(), array( 'simple', 'variable' ), true ) && current_user_can( dox_pos_products_cap() ),
+		'editable'     => in_array( $p->get_type(), array( 'simple', 'variable' ), true ) && dox_pos_actor_can( dox_pos_products_cap() ),
 		'description'  => wp_trim_words( dox_pos_plain_text( $p->get_description( 'edit' ) ), 40 ),
 		'package'      => dox_pos_product_package( $p ), // Peso y medidas, para el envío.
 	);
 	if ( dox_pos_can_see_costs() ) {
-		$cs              = dox_pos_product_cost_summary( $p );
-		$out['cost']     = $cs['cost']; // Uno solo; '' si las tallas cuestan distinto; null sin costo.
-		$out['cost_min'] = $cs['min'];
-		$out['cost_max'] = $cs['max'];
+		$cs                   = dox_pos_product_cost_summary( $p );
+		$out['cost']          = $cs['cost']; // Uno solo; '' si las tallas cuestan distinto; null sin costo.
+		$out['cost_min']      = $cs['min'];
+		$out['cost_max']      = $cs['max'];
+		$out['cost_currency'] = strtoupper( (string) get_woocommerce_currency() ); // El costo se guarda en moneda base.
 	}
 	return $out;
 }
@@ -3469,6 +3525,33 @@ function dox_pos_update_product( $id, $data ) {
 	if ( '' !== $price && (float) $price <= 0 ) {
 		return new WP_Error( 'dox_pos_sin_precio', __( 'The price has to be greater than zero.', 'dox-pos' ) );
 	}
+	// Precio rebajado (oferta): '' o ausente = no tocar; 0 = quitarla; >0 = aplicarla (< precio normal).
+	$sale_price = null;
+	if ( array_key_exists( 'sale_price', $data ) && is_scalar( $data['sale_price'] ) && '' !== trim( (string) $data['sale_price'] ) ) {
+		$raw_sale = wc_format_decimal( (string) $data['sale_price'] );
+		if ( '' !== $raw_sale ) {
+			if ( (float) $raw_sale < 0 ) {
+				return new WP_Error( 'dox_pos_oferta_invalida', __( 'The sale price must be lower than the regular price.', 'dox-pos' ) );
+			}
+			if ( 0.0 === (float) $raw_sale ) {
+				$sale_price = '';
+			} else {
+				$ref_reg = '' !== $price ? (float) $price : 0.0;
+				if ( $ref_reg <= 0 ) {
+					if ( $p->is_type( 'variable' ) ) {
+						$reg_list = array_values( array_filter( array_map( fn( $vr ) => (float) $vr['price'], $model['variations'] ), fn( $x ) => $x > 0 ) );
+						$ref_reg  = $reg_list ? min( $reg_list ) : 0.0;
+					} else {
+						$ref_reg = dox_pos_product_price( $p, 'edit' );
+					}
+				}
+				if ( $ref_reg <= 0 || (float) $raw_sale >= $ref_reg ) {
+					return new WP_Error( 'dox_pos_oferta_invalida', __( 'The sale price must be lower than the regular price.', 'dox-pos' ) );
+				}
+				$sale_price = $raw_sale;
+			}
+		}
+	}
 	$invalid = apply_filters( 'dox_pos_product_validate', null, $data, (int) $id ); // Igual que al crear.
 	if ( is_wp_error( $invalid ) ) {
 		return $invalid;
@@ -3496,9 +3579,10 @@ function dox_pos_update_product( $id, $data ) {
 		if ( is_wp_error( $converted ) ) {
 			return $converted;
 		}
-		$p          = wc_get_product( $p->get_id() );
-		$model      = dox_pos_product_model( $p );
+		$p     = wc_get_product( $p->get_id() );
+		$model = dox_pos_product_model( $p );
 		if ( is_wp_error( $model ) ) {
+			dox_pos_revert_simple_conversion( $p ? $p->get_id() : (int) $id, $converted );
 			return $model;
 		}
 		$prev_price = (string) $converted['prev_price'];
@@ -3621,12 +3705,14 @@ function dox_pos_update_product( $id, $data ) {
 	$p->set_gallery_image_ids( $gallery );
 	// Con varios colores las unidades compartidas van por color (una bolsa por color, includes/pools.php); con
 	// uno o ninguno, el total del producto. pool_stock trae las de cada columna de color.
-	$pool_stock   = dox_pos_pool_stock_from( $data );
-	$groups       = dox_pos_pool_groups_from( $data, $cells ); // El grupo de cada celda que comparte (1, 2...); vacío si el formulario no lo manda.
-	$sync         = null !== $cells && $variable && ( count( $colors ) > 1 || ( $groups && max( $groups ) > 1 ) ); // Bolsas propias: varios colores, o más de un grupo.
-	$pool         = null !== $cells && $cells && ! $sync ? max( 0, (int) ( $pool_stock ? reset( $pool_stock ) : ( $model['shared'] ?? 0 ) ) ) : null;
-	$pools_logged = array(); // Las bolsas que el kardex ya apuntó en este guardado (una talla por bolsa).
-	$reals        = $variable ? dox_pos_real_cells_from( $data ) : null; // La talla real de cada grupo; null: no se toca (el chat del Pro no la manda).
+	$pool_stock      = dox_pos_pool_stock_from( $data );
+	$qty_base        = is_array( $data['qty_base'] ?? null ) ? $data['qty_base'] : array();
+	$pool_stock_base = is_array( $data['pool_stock_base'] ?? null ) ? $data['pool_stock_base'] : array();
+	$groups          = dox_pos_pool_groups_from( $data, $cells ); // El grupo de cada celda que comparte (1, 2...); vacío si el formulario no lo manda.
+	$sync            = null !== $cells && $variable && ( count( $colors ) > 1 || ( $groups && max( $groups ) > 1 ) ); // Bolsas propias: varios colores, o más de un grupo.
+	$pool            = null !== $cells && $cells && ! $sync ? max( 0, (int) ( $pool_stock ? reset( $pool_stock ) : ( $model['shared'] ?? 0 ) ) ) : null;
+	$pools_logged    = array(); // Las bolsas que el kardex ya apuntó en este guardado (una talla por bolsa).
+	$reals           = $variable ? dox_pos_real_cells_from( $data ) : null; // La talla real de cada grupo; null: no se toca (el chat del Pro no la manda).
 	// El slug del color, que es la marca de la bolsa; y las unidades de la bolsa de ese color: las del formulario, o las de hoy.
 	$slug_of      = function ( $ckey ) use ( $colors, $color_tax ) {
 		if ( isset( $colors[ $ckey ] ) && $colors[ $ckey ] instanceof WP_Term ) {
@@ -3639,157 +3725,346 @@ function dox_pos_update_product( $id, $data ) {
 	$pool_of      = function ( $pk ) use ( $pool_stock, $model ) {
 		return max( 0, (int) ( $pool_stock[ (string) $pk ] ?? ( $model['pools'][ (string) $pk ] ?? ( $model['shared'] ?? 0 ) ) ) );
 	};
-	$ctx = dox_pos_stock_context( 'edit' ); // El kardex: "Editado en la caja".
 
-	if ( ! $variable ) {
-		if ( '' !== $price ) {
-			$p->set_regular_price( $price );
-		}
-		if ( $p->managing_stock() && isset( $qty[''] ) && is_array( $qty[''] ) && array_key_exists( '0', $qty[''] ) ) {
-			$n = max( 0, (int) $qty['']['0'] );
-			if ( $n !== (int) $p->get_stock_quantity() ) {
-				$p->set_stock_quantity( $n );
-				$p->set_stock_status( $n > 0 ? 'instock' : 'outofstock' );
+	// Candado de bolsas/padre y comprobación de cambios simultáneos de inventario antes de guardar nada:
+	// si alguien editó el stock en la ficha mientras otro equipo vendía, avisamos en vez de pisar la venta.
+	$lock_prods = array( $p );
+	if ( $variable && ! empty( $model['variations'] ) ) {
+		foreach ( $model['variations'] as $vr ) {
+			$vp_l = wc_get_product( $vr['id'] );
+			if ( $vp_l ) {
+				$lock_prods[] = $vp_l;
 			}
-		}
-	} else {
-		if ( null !== $cells ) {
-			if ( $cells && ! $sync ) { // Alguna talla sale del total: lo lleva el producto.
-				$p->set_manage_stock( true );
-				$p->set_stock_quantity( $pool );
-				$p->set_stock_status( $pool > 0 ? 'instock' : 'outofstock' );
-			} else { // Ninguna, o las bolsas van por color: el producto deja de llevarlas.
-				$p->set_manage_stock( false );
-				$p->set_stock_quantity( null );
-			}
-		}
-		$new_sizes  = array_values( array_diff( array_keys( $sizes ), $model['sizes'] ) );
-		$new_colors = array_values( array_diff( array_keys( $colors ), array_column( $model['colors'], 'key' ) ) );
-		if ( $new_sizes || $new_colors ) {
-			$attrs = $p->get_attributes();
-			if ( $new_sizes && isset( $attrs[ $size_tax ] ) ) {
-				$attrs[ $size_tax ]->set_options( array_values( array_unique( array_merge( array_map( 'intval', $attrs[ $size_tax ]->get_options() ), $new_sizes ) ) ) );
-			}
-			if ( $new_colors && isset( $attrs[ $color_tax ] ) ) {
-				$attrs[ $color_tax ]->set_options( array_values( array_unique( array_merge( array_map( 'intval', $attrs[ $color_tax ]->get_options() ), array_map( fn( $k ) => (int) $colors[ $k ]->term_id, $new_colors ) ) ) ) );
-			}
-			$p->set_attributes( $attrs );
 		}
 	}
-	if ( null !== $cost ) {
-		$p->set_cogs_value( $cost > 0 ? round( $cost, 2 ) : null );
-	}
-	$pkg = dox_pos_package_from( $data ); // Null: el formulario no lo tocó.
-	if ( null !== $pkg ) {
-		dox_pos_set_package( $p, $pkg );
-	}
-	try {
-		$pid = $p->save();
-	} catch ( Exception $e ) {
+	$prod_locks = function_exists( 'dox_pos_pool_lock_names' ) ? dox_pos_pool_lock_names( $lock_prods ) : array();
+	if ( $prod_locks && ! dox_pos_pool_lock_acquire( $prod_locks, 10 ) ) {
 		if ( $converted ) {
 			dox_pos_revert_simple_conversion( $p->get_id(), $converted );
 		}
-		dox_pos_stock_context_end( $ctx );
-		/* translators: %s: reason */
-		return new WP_Error( 'dox_pos_no_se_pudo', sprintf( __( 'WooCommerce would not save the product: %s', 'dox-pos' ), $e->getMessage() ) );
+		return new WP_Error( 'dox_pos_ocupado', __( 'This product’s stock is being updated on another device. Try again in a moment.', 'dox-pos' ) );
 	}
+	try {
+		// Limpiamos cachés de bolsas y tallas reales siempre bajo candado para leer el stock vivo aunque no se haya tocado stock.
+		dox_pos_pool_forget();
+		if ( function_exists( 'dox_pos_real_forget' ) ) {
+			dox_pos_real_forget();
+		}
+		clean_post_cache( $p->get_id() );
+		if ( $variable && ! empty( $model['variations'] ) ) {
+			foreach ( $model['variations'] as $vr_c ) {
+				clean_post_cache( (int) $vr_c['id'] );
+			}
+		}
+		$fresh_p     = wc_get_product( $p->get_id() );
+		// Instantánea en vivo bajo candado ANTES de mutar el padre o las bolsas, para no borrar stock en transiciones $sync false<->true.
+		$live_parent = ( $fresh_p && $fresh_p->managing_stock() ) ? max( 0, (int) $fresh_p->get_stock_quantity() ) : null;
+		$live_pools  = array();
+		if ( $variable && ! empty( $model['variations'] ) ) {
+			foreach ( $model['variations'] as $vr_s ) {
+				if ( '' !== $vr_s['pool'] && ! isset( $live_pools[ $vr_s['pool'] ] ) ) {
+					$mems_s = dox_pos_pool_members( $p->get_id(), $vr_s['pool'] );
+					$live_pools[ $vr_s['pool'] ] = array(
+						'has_members' => ! empty( $mems_s ),
+						'stock'       => ! empty( $mems_s ) ? max( 0, (int) dox_pos_pool_stock( $p->get_id(), $vr_s['pool'] ) ) : null,
+					);
+				}
+			}
+		}
+		if ( null !== $cells && $cells && ! $sync ) {
+			if ( $pool_stock ) {
+				$pool = max( 0, (int) reset( $pool_stock ) );
+			} elseif ( null !== $live_parent ) {
+				$pool = $live_parent;
+			} else {
+				// Transición $sync true -> false sin editar pool_stock: conservamos el stock vivo del grupo 1 (el que sobrevive en el padre).
+				$carried = null;
+				foreach ( array( 1, 0 ) as $want_g ) {
+					foreach ( $model['variations'] as $vr_c2 ) {
+						$cell_c2 = $vr_c2['color'] . '|' . $vr_c2['size'];
+						if ( empty( $groups[ $cell_c2 ] ) || '' === $vr_c2['pool'] || empty( $live_pools[ $vr_c2['pool'] ]['has_members'] ) ) {
+							continue;
+						}
+						if ( $want_g && 1 !== (int) $vr_c2['group'] ) {
+							continue;
+						}
+						$carried = (int) $live_pools[ $vr_c2['pool'] ]['stock'];
+						break 2;
+					}
+				}
+				if ( null === $carried ) {
+					foreach ( $live_pools as $lp ) {
+						if ( ! empty( $lp['has_members'] ) ) {
+							$carried = (int) $lp['stock'];
+							break;
+						}
+					}
+				}
+				$pool = null !== $carried ? $carried : max( 0, (int) ( $model['shared'] ?? 0 ) );
+			}
+		}
+		if ( ! $converted && ( $qty_base || $pool_stock_base ) ) {
+			if ( ! $variable ) {
+				if ( $fresh_p && $fresh_p->managing_stock() && isset( $qty_base[''] ) && is_array( $qty_base[''] ) && array_key_exists( '0', $qty_base[''] ) ) {
+					$cur_s = (int) $fresh_p->get_stock_quantity();
+					if ( $cur_s !== (int) $qty_base['']['0'] ) {
+						/* translators: 1: current stock in store, 2: stock when the form was opened */
+						return new WP_Error( 'dox_pos_stock_cambio', sprintf( __( 'Stock changed while you were editing (now %1$d, was %2$d). Reload the product and try again.', 'dox-pos' ), $cur_s, (int) $qty_base['']['0'] ) );
+					}
+				}
+			} else {
+				if ( null !== $cells && $cells && $pool_stock && $fresh_p && $fresh_p->managing_stock() ) {
+					// También comprobamos el stock compartido del padre si antes estaba en padre (!sync) y pasa a bolsas por color (sync).
+					foreach ( $pool_stock as $fpk => $unused_v ) {
+						$fpk = (string) $fpk;
+						if ( ( ! $sync || ( null !== $model['shared'] && empty( $model['pools'] ) ) ) && array_key_exists( $fpk, $pool_stock_base ) ) {
+							$cur_s = (int) $fresh_p->get_stock_quantity();
+							if ( $cur_s !== (int) $pool_stock_base[ $fpk ] ) {
+								/* translators: 1: current stock in store, 2: stock when the form was opened */
+								return new WP_Error( 'dox_pos_stock_cambio', sprintf( __( 'Stock changed while you were editing (now %1$d, was %2$d). Reload the product and try again.', 'dox-pos' ), $cur_s, (int) $pool_stock_base[ $fpk ] ) );
+							}
+							break;
+						}
+					}
+				}
+				$checked_pools = array();
+				foreach ( $model['variations'] as $vr ) {
+					$cell     = $vr['color'] . '|' . $vr['size'];
+					$was_pool = '' !== $vr['pool'];
+					$g        = null !== $cells ? (int) ( $groups[ $cell ] ?? 0 ) : ( $was_pool ? (int) $vr['group'] : ( null === $vr['stock'] ? 1 : 0 ) );
+					$inherit  = $g > 0;
+					if ( $inherit && '' !== $vr['pool'] ) {
+						$pk   = $sync ? ( $vr['color'] . ( $g > 1 ? '#' . $g : '' ) ) : ( $vr['color'] . ( (int) $vr['group'] > 1 ? '#' . (int) $vr['group'] : '' ) );
+						$want = $sync ? dox_pos_pool_key_for( $slug_of( $vr['color'] ), $g ) : $vr['pool'];
+						if ( $vr['pool'] === $want && array_key_exists( $pk, $pool_stock ) && array_key_exists( $pk, $pool_stock_base ) && ! isset( $checked_pools[ $pk ] ) ) {
+							$checked_pools[ $pk ] = true;
+							$cur_s                = (int) dox_pos_pool_stock( $p->get_id(), $want );
+							if ( $cur_s !== (int) $pool_stock_base[ $pk ] ) {
+								/* translators: 1: current stock in store, 2: stock when the form was opened */
+								return new WP_Error( 'dox_pos_stock_cambio', sprintf( __( 'Stock changed while you were editing (now %1$d, was %2$d). Reload the product and try again.', 'dox-pos' ), $cur_s, (int) $pool_stock_base[ $pk ] ) );
+							}
+						}
+					} elseif ( ! $inherit && ! $was_pool && null !== $vr['stock'] ) {
+						$brow = $qty_base[ $vr['color'] ] ?? null;
+						if ( is_array( $brow ) && array_key_exists( (string) $vr['size'], $brow ) ) {
+							$fv = wc_get_product( $vr['id'] );
+							if ( $fv && $fv->managing_stock() ) {
+								$cur_s = (int) $fv->get_stock_quantity();
+								if ( $cur_s !== (int) $brow[ (string) $vr['size'] ] ) {
+									/* translators: 1: current stock in store, 2: stock when the form was opened */
+									return new WP_Error( 'dox_pos_stock_cambio', sprintf( __( 'Stock changed while you were editing (now %1$d, was %2$d). Reload the product and try again.', 'dox-pos' ), $cur_s, (int) $brow[ (string) $vr['size'] ] ) );
+								}
+							}
+						}
+					}
+				}
+			}
+		}
 
-	$nvars = count( $model['variations'] );
-	if ( $variable ) {
-		if ( $colors ) {
-			wp_set_object_terms( $pid, array_map( fn( $t ) => (int) $t->term_id, array_values( $colors ) ), $color_tax, false );
-		}
-		if ( $sizes ) {
-			wp_set_object_terms( $pid, array_map( 'intval', array_keys( $sizes ) ), $size_tax, false );
-		}
-		// Las variaciones que ya existen: precio, unidades e imagen del color. Primero las que siguen en la misma bolsa:
-		// así un cambio en el número de la bolsa lo apunta el kardex en una de ellas, antes de que entre (callada) una
-		// talla nueva y deje a las demás ya igualadas sin que nadie lo apunte.
-		$known  = array_values( array_unique( array_merge( $before, array_column( $images, 'id' ) ) ) );
-		$stays  = function ( $vr ) use ( $cells, $groups, $sync, $slug_of ) {
-			if ( null === $cells || ! $sync || '' === $vr['pool'] ) {
-				return 0;
+		$ctx = dox_pos_stock_context( 'edit' ); // El kardex: "Editado en la caja".
+
+		if ( ! $variable ) {
+			if ( '' !== $price ) {
+				$p->set_regular_price( $price );
 			}
-			$g = (int) ( $groups[ $vr['color'] . '|' . $vr['size'] ] ?? 0 );
-			return $g > 0 && dox_pos_pool_key_for( $slug_of( $vr['color'] ), $g ) === $vr['pool'] ? 1 : 0;
-		};
-		$ordered = $model['variations'];
-		usort( $ordered, fn( $a, $b ) => $stays( $b ) <=> $stays( $a ) ); // usort es estable desde PHP 8: el resto sigue en su orden.
-		foreach ( $ordered as $vr ) {
-			$v = wc_get_product( $vr['id'] );
-			if ( ! $v ) {
-				continue;
+			if ( null !== $sale_price ) {
+				$p->set_sale_price( $sale_price );
+				if ( '' === $sale_price ) {
+					// Solo vaciamos fechas programadas al quitar la oferta; cambiar el monto conserva la programación.
+					$p->set_date_on_sale_from( '' );
+					$p->set_date_on_sale_to( '' );
+				}
+			} elseif ( '' !== $price && '' !== (string) $p->get_sale_price( 'edit' ) && (float) $p->get_sale_price( 'edit' ) >= (float) $price ) {
+				$p->set_sale_price( '' );
+				$p->set_date_on_sale_from( '' );
+				$p->set_date_on_sale_to( '' );
 			}
-			$changed = false;
-			if ( '' !== $price && (float) $vr['price'] !== (float) $price ) {
-				$v->set_regular_price( $price );
-				$changed = true;
+			if ( $p->managing_stock() && isset( $qty[''] ) && is_array( $qty[''] ) && array_key_exists( '0', $qty[''] ) ) {
+				$n = max( 0, (int) $qty['']['0'] );
+				if ( $n !== (int) $p->get_stock_quantity() ) {
+					$p->set_stock_quantity( $n );
+					$p->set_stock_status( $n > 0 ? 'instock' : 'outofstock' );
+				}
 			}
-			// Cada medida escrita va a todo el producto: la talla que llevaba la suya la suelta y hereda la nueva.
-			// Las que no se tocaron se quedan como estaban, también en las tallas.
-			if ( null !== $pkg ) {
-				$drop = array();
-				foreach ( array_keys( $pkg ) as $k ) {
-					if ( '' !== (string) $v->{"get_$k"}( 'edit' ) ) {
-						$drop[ $k ] = '';
+		} else {
+			if ( null !== $cells ) {
+				if ( $cells && ! $sync ) { // Alguna talla sale del total: lo lleva el producto.
+					$already_parent = $p->managing_stock();
+					$p->set_manage_stock( true );
+					// Si el producto ya llevaba el total compartido y el formulario no editó pool_stock, no pisamos ventas hechas mientras tanto.
+					if ( ! $already_parent || ! empty( $pool_stock ) ) {
+						$p->set_stock_quantity( $pool );
+						$p->set_stock_status( $pool > 0 ? 'instock' : 'outofstock' );
 					}
-				}
-				if ( $drop ) {
-					dox_pos_set_package( $v, $drop );
-					$changed = true;
+				} else { // Ninguna, o las bolsas van por color: el producto deja de llevarlas.
+					$p->set_manage_stock( false );
+					$p->set_stock_quantity( null );
 				}
 			}
-			// Comparte unidades (el total del producto, o la bolsa de su color) o lleva las suyas: lo que diga el
-			// formulario (shared_cells); si no lo manda, cada talla se queda como está y solo se escriben las suyas.
-			$cell     = $vr['color'] . '|' . $vr['size'];
-			$was_pool = '' !== $vr['pool'];
-			// Qué quiere el formulario para esta talla: un grupo (1, 2...) o las suyas (0). Sin formulario, como está.
-			$g       = null !== $cells ? (int) ( $groups[ $cell ] ?? 0 ) : ( $was_pool ? (int) $vr['group'] : ( null === $vr['stock'] ? 1 : 0 ) );
-			$inherit = $g > 0;
-			$quiet   = false; // Cambiar de sitio no es un movimiento: el kardex no lo apunta.
-			if ( $inherit && $sync ) { // Una bolsa propia: la de su color y grupo.
-				$pk   = $vr['color'] . ( $g > 1 ? '#' . $g : '' );
-				$want = dox_pos_pool_key_for( $slug_of( $vr['color'] ), $g );
-				$n    = $pool_of( $pk );
-				if ( $vr['pool'] !== $want ) { // Entra en la bolsa, o cambia de grupo.
-					$quiet = true;
-					$v->set_manage_stock( true );
-					$v->update_meta_data( DOX_POS_POOL_META, $want );
-					$changed = true;
-				} elseif ( isset( $pools_logged[ $pk ] ) ) {
-					$quiet = true; // La bolsa ya se apuntó en su primera talla; las demás la siguen calladas.
+			$new_sizes  = array_values( array_diff( array_keys( $sizes ), $model['sizes'] ) );
+			$new_colors = array_values( array_diff( array_keys( $colors ), array_column( $model['colors'], 'key' ) ) );
+			if ( $new_sizes || $new_colors ) {
+				$attrs = $p->get_attributes();
+				if ( $new_sizes && isset( $attrs[ $size_tax ] ) ) {
+					$attrs[ $size_tax ]->set_options( array_values( array_unique( array_merge( array_map( 'intval', $attrs[ $size_tax ]->get_options() ), $new_sizes ) ) ) );
 				}
-				if ( $n !== (int) $v->get_stock_quantity() || $vr['pool'] !== $want ) {
-					$v->set_stock_quantity( $n );
-					$v->set_stock_status( $n > 0 ? 'instock' : 'outofstock' );
-					$changed = true;
+				if ( $new_colors && isset( $attrs[ $color_tax ] ) ) {
+					$attrs[ $color_tax ]->set_options( array_values( array_unique( array_merge( array_map( 'intval', $attrs[ $color_tax ]->get_options() ), array_map( fn( $k ) => (int) $colors[ $k ]->term_id, $new_colors ) ) ) ) );
 				}
-				$pools_logged[ $pk ] = true;
-			} elseif ( $inherit && null !== $cells ) { // El total del producto (un color, un grupo).
-				if ( null !== $vr['stock'] ) {
-					$quiet = true;
-					$v->set_manage_stock( false ); // Pasa a salir del total del producto; sus unidades sueltas se olvidan.
-					$v->set_stock_quantity( null );
-					$v->delete_meta_data( DOX_POS_POOL_META );
-					$changed = true;
+				$p->set_attributes( $attrs );
+			}
+		}
+		if ( null !== $cost ) {
+			$p->set_cogs_value( $cost > 0 ? round( $cost, 2 ) : null );
+		}
+		$pkg = dox_pos_package_from( $data ); // Null: el formulario no lo tocó.
+		if ( null !== $pkg ) {
+			dox_pos_set_package( $p, $pkg );
+		}
+		try {
+			$pid = $p->save();
+		} catch ( Throwable $e ) {
+			if ( $converted ) {
+				dox_pos_revert_simple_conversion( $p->get_id(), $converted );
+			}
+			dox_pos_stock_context_end( $ctx );
+			/* translators: %s: reason */
+			return new WP_Error( 'dox_pos_no_se_pudo', sprintf( __( 'WooCommerce would not save the product: %s', 'dox-pos' ), $e->getMessage() ) );
+		}
+
+		$nvars        = count( $model['variations'] );
+		$created_vids = array();
+		if ( $variable ) {
+			try {
+				if ( $colors ) {
+					wp_set_object_terms( $pid, array_map( fn( $t ) => (int) $t->term_id, array_values( $colors ) ), $color_tax, false );
 				}
-			} elseif ( ! $inherit ) {
-				$row = $qty[ $vr['color'] ] ?? null;
-				if ( is_array( $row ) && array_key_exists( (string) $vr['size'], $row ) ) {
-					$n = max( 0, (int) $row[ (string) $vr['size'] ] );
-					if ( null === $vr['stock'] || $was_pool ) {
-						$quiet = true;
-						$v->set_manage_stock( true ); // Deja de compartir: desde ahora lleva las suyas.
-						$v->delete_meta_data( DOX_POS_POOL_META );
+				if ( $sizes ) {
+					wp_set_object_terms( $pid, array_map( 'intval', array_keys( $sizes ) ), $size_tax, false );
+				}
+				// Las variaciones que ya existen: precio, unidades e imagen del color. Primero las que siguen en la misma bolsa:
+				// así un cambio en el número de la bolsa lo apunta el kardex en una de ellas, antes de que entre (callada) una
+				// talla nueva y deje a las demás ya igualadas sin que nadie lo apunte.
+				$known  = array_values( array_unique( array_merge( $before, array_column( $images, 'id' ) ) ) );
+				$stays  = function ( $vr ) use ( $cells, $groups, $sync, $slug_of ) {
+					if ( null === $cells || ! $sync || '' === $vr['pool'] ) {
+						return 0;
+					}
+					$g = (int) ( $groups[ $vr['color'] . '|' . $vr['size'] ] ?? 0 );
+					return $g > 0 && dox_pos_pool_key_for( $slug_of( $vr['color'] ), $g ) === $vr['pool'] ? 1 : 0;
+				};
+				$ordered = $model['variations'];
+				usort( $ordered, fn( $a, $b ) => $stays( $b ) <=> $stays( $a ) ); // usort es estable desde PHP 8: el resto sigue en su orden.
+				foreach ( $ordered as $vr ) {
+					$v = wc_get_product( $vr['id'] );
+					if ( ! $v ) {
+						continue;
+					}
+					$changed = false;
+					if ( '' !== $price && (float) $vr['price'] !== (float) $price ) {
+						$v->set_regular_price( $price );
 						$changed = true;
 					}
-					if ( $n !== $vr['stock'] || $was_pool ) {
-						$v->set_stock_quantity( $n );
-						$v->set_stock_status( $n > 0 ? 'instock' : 'outofstock' );
+					$cur_sale = (string) $v->get_sale_price( 'edit' );
+					if ( null !== $sale_price ) {
+						// No aplicar oferta positiva a una variación sin precio normal cuando no se fijó precio global.
+						$can_apply = '' === $sale_price || '' !== $price || (float) $vr['price'] > (float) $sale_price;
+						$same_sale = ( '' === $sale_price && '' === $cur_sale ) || ( '' !== $sale_price && '' !== $cur_sale && (float) $cur_sale === (float) $sale_price );
+						if ( $can_apply && ! $same_sale ) {
+							$v->set_sale_price( $sale_price );
+							if ( '' === $sale_price ) {
+								$v->set_date_on_sale_from( '' );
+								$v->set_date_on_sale_to( '' );
+							}
+							$changed = true;
+						}
+					} elseif ( '' !== $price && '' !== $cur_sale && (float) $cur_sale >= (float) $price ) {
+						$v->set_sale_price( '' );
+						$v->set_date_on_sale_from( '' );
+						$v->set_date_on_sale_to( '' );
 						$changed = true;
 					}
-				}
-			}
+					// Cada medida escrita va a todo el producto: la talla que llevaba la suya la suelta y hereda la nueva.
+					// Las que no se tocaron se quedan como estaban, también en las tallas.
+					if ( null !== $pkg ) {
+						$drop = array();
+						foreach ( array_keys( $pkg ) as $k ) {
+							if ( '' !== (string) $v->{"get_$k"}( 'edit' ) ) {
+								$drop[ $k ] = '';
+							}
+						}
+						if ( $drop ) {
+							dox_pos_set_package( $v, $drop );
+							$changed = true;
+						}
+					}
+					// Comparte unidades (el total del producto, o la bolsa de su color) o lleva las suyas: lo que diga el
+					// formulario (shared_cells); si no lo manda, cada talla se queda como está y solo se escriben las suyas.
+					$cell     = $vr['color'] . '|' . $vr['size'];
+					$was_pool = '' !== $vr['pool'];
+					// Qué quiere el formulario para esta talla: un grupo (1, 2...) o las suyas (0). Sin formulario, como está.
+					$g       = null !== $cells ? (int) ( $groups[ $cell ] ?? 0 ) : ( $was_pool ? (int) $vr['group'] : ( null === $vr['stock'] ? 1 : 0 ) );
+					$inherit = $g > 0;
+					$quiet   = false; // Cambiar de sitio no es un movimiento: el kardex no lo apunta.
+					if ( $inherit && $sync ) { // Una bolsa propia: la de su color y grupo.
+						$pk        = $vr['color'] . ( $g > 1 ? '#' . $g : '' );
+						$want      = dox_pos_pool_key_for( $slug_of( $vr['color'] ), $g );
+						$same_pool = $vr['pool'] === $want;
+						$edited_pk = array_key_exists( $pk, $pool_stock );
+						if ( ! $same_pool ) { // Entra en la bolsa, o cambia de grupo.
+							$quiet = true;
+							$v->set_manage_stock( true );
+							$v->update_meta_data( DOX_POS_POOL_META, $want );
+							$changed = true;
+						} elseif ( isset( $pools_logged[ $pk ] ) ) {
+							$quiet = true; // La bolsa ya se apuntó en su primera talla; las demás la siguen calladas.
+						}
+						// Solo reescribimos las unidades de la bolsa si se editó ese pool_stock o si la talla entra a la bolsa.
+						if ( $edited_pk || ! $same_pool ) {
+							if ( $edited_pk ) {
+								$n = $pool_of( $pk );
+							} elseif ( ! empty( $live_pools[ $want ]['has_members'] ) ) {
+								$n = (int) $live_pools[ $want ]['stock'];
+							} elseif ( '' === $vr['pool'] && null === $vr['stock'] && null !== $live_parent ) {
+								// Transición false -> true sin editar esta bolsa: heredamos el stock vivo del padre en vez de 0.
+								$n = $live_parent;
+							} else {
+								$mems_now = dox_pos_pool_members( $pid, $want );
+								$n        = $mems_now ? max( 0, (int) dox_pos_pool_stock( $pid, $want ) ) : $pool_of( $pk );
+							}
+							if ( $n !== (int) $v->get_stock_quantity() || ! $same_pool ) {
+								$v->set_stock_quantity( $n );
+								$v->set_stock_status( $n > 0 ? 'instock' : 'outofstock' );
+								$changed = true;
+							}
+						}
+						$pools_logged[ $pk ] = true;
+					} elseif ( $inherit && null !== $cells ) { // El total del producto (un color, un grupo).
+						if ( null !== $vr['stock'] ) {
+							$quiet = true;
+							$v->set_manage_stock( false ); // Pasa a salir del total del producto; sus unidades sueltas se olvidan.
+							$v->set_stock_quantity( null );
+							$v->set_stock_status( $p->is_in_stock() ? 'instock' : 'outofstock' ); // Limpia un posible outofstock viejo al heredar del padre.
+							$v->delete_meta_data( DOX_POS_POOL_META );
+							$changed = true;
+						}
+					} elseif ( ! $inherit ) {
+						$row = $qty[ $vr['color'] ] ?? null;
+						if ( is_array( $row ) && array_key_exists( (string) $vr['size'], $row ) ) {
+							$n = max( 0, (int) $row[ (string) $vr['size'] ] );
+							if ( null === $vr['stock'] || $was_pool ) {
+								$quiet = true;
+								$v->set_manage_stock( true ); // Deja de compartir: desde ahora lleva las suyas.
+								$v->delete_meta_data( DOX_POS_POOL_META );
+								$changed = true;
+							}
+							if ( $n !== $vr['stock'] || $was_pool ) {
+								$v->set_stock_quantity( $n );
+								$v->set_stock_status( $n > 0 ? 'instock' : 'outofstock' );
+								$changed = true;
+							}
+						}
+					}
 			// La talla real: se decide entre las tallas que comparten (puede haber varias en un grupo). La que no comparte
 			// conserva su marca tal cual: ahí no dice nada, y vuelve a valer si un día comparte otra vez. Es un meta de la
 			// variación, no un movimiento: no toca existencias ni el kardex.
@@ -3831,7 +4106,47 @@ function dox_pos_update_product( $id, $data ) {
 		foreach ( $model['variations'] as $vr ) {
 			$existing[ $vr['color'] . '|' . $vr['size'] ] = true;
 		}
-		$base_price = '' !== $price ? $price : ( '' !== $prev_price ? $prev_price : dox_pos_common_price( $model['variations'] ) );
+		$base_price       = '' !== $price ? $price : ( '' !== $prev_price ? $prev_price : dox_pos_common_price( $model['variations'] ) );
+		$sched_from       = null;
+		$sched_to         = null;
+		if ( $converted ) {
+			if ( ! empty( $converted['prev_sale_from'] ) || ! empty( $converted['prev_sale_to'] ) ) {
+				$sched_from = $converted['prev_sale_from'];
+				$sched_to   = $converted['prev_sale_to'];
+			}
+		} elseif ( $model['variations'] ) {
+			// Si todas las variaciones existentes comparten las mismas fechas de oferta programada, las nuevas las heredan.
+			$sched_pairs = array();
+			$first_from  = null;
+			$first_to    = null;
+			foreach ( $model['variations'] as $vr ) {
+				$ft = ! empty( $vr['sale_from'] ) && is_object( $vr['sale_from'] ) ? $vr['sale_from']->getTimestamp() : (int) $vr['sale_from'];
+				$tt = ! empty( $vr['sale_to'] ) && is_object( $vr['sale_to'] ) ? $vr['sale_to']->getTimestamp() : (int) $vr['sale_to'];
+				$sched_pairs[ $ft . ':' . $tt ] = true;
+				if ( null === $first_from && ! empty( $vr['sale_from'] ) ) {
+					$first_from = $vr['sale_from'];
+				}
+				if ( null === $first_to && ! empty( $vr['sale_to'] ) ) {
+					$first_to = $vr['sale_to'];
+				}
+			}
+			if ( 1 === count( $sched_pairs ) && ( $first_from || $first_to ) ) {
+				$sched_from = $first_from;
+				$sched_to   = $first_to;
+			}
+		}
+		$common_sale      = '';
+		$common_sale_from = null;
+		$common_sale_to   = null;
+		if ( null === $sale_price && ! $converted && $model['variations'] ) {
+			$vsales = array_map( fn( $vr ) => $vr['sale_price'], $model['variations'] );
+			$vpos   = array_values( array_unique( array_filter( $vsales, fn( $x ) => null !== $x && $x > 0 ) ) );
+			if ( 1 === count( $vpos ) && ! in_array( null, $vsales, true ) ) {
+				$common_sale      = (string) $vpos[0];
+				$common_sale_from = $sched_from;
+				$common_sale_to   = $sched_to;
+			}
+		}
 		$parent_sku = $p->get_sku( 'edit' );
 		$color_list = $colors ? $colors : array( '' => null );
 		$size_list  = $sizes ? $sizes : array( 0 => null );
@@ -3866,7 +4181,17 @@ function dox_pos_update_product( $id, $data ) {
 				if ( '' !== $base_price ) {
 					$v->set_regular_price( $base_price );
 				}
-				if ( $converted && '' !== (string) $converted['prev_sale_price'] && ( '' === $base_price || (float) $converted['prev_sale_price'] < (float) $base_price ) ) {
+				if ( null !== $sale_price ) {
+					if ( '' !== $sale_price && '' !== $base_price && (float) $sale_price < (float) $base_price ) {
+						$v->set_sale_price( $sale_price );
+						if ( ! empty( $sched_from ) ) {
+							$v->set_date_on_sale_from( $sched_from );
+						}
+						if ( ! empty( $sched_to ) ) {
+							$v->set_date_on_sale_to( $sched_to );
+						}
+					}
+				} elseif ( $converted && '' !== (string) $converted['prev_sale_price'] && '' !== $base_price && (float) $converted['prev_sale_price'] < (float) $base_price ) {
 					$v->set_sale_price( (string) $converted['prev_sale_price'] );
 					if ( ! empty( $converted['prev_sale_from'] ) ) {
 						$v->set_date_on_sale_from( $converted['prev_sale_from'] );
@@ -3874,17 +4199,38 @@ function dox_pos_update_product( $id, $data ) {
 					if ( ! empty( $converted['prev_sale_to'] ) ) {
 						$v->set_date_on_sale_to( $converted['prev_sale_to'] );
 					}
+				} elseif ( '' !== $common_sale && '' !== $base_price && (float) $common_sale < (float) $base_price ) {
+					$v->set_sale_price( $common_sale );
+					if ( ! empty( $common_sale_from ) ) {
+						$v->set_date_on_sale_from( $common_sale_from );
+					}
+					if ( ! empty( $common_sale_to ) ) {
+						$v->set_date_on_sale_to( $common_sale_to );
+					}
 				}
 				$g       = null !== $cells ? (int) ( $groups[ $ckey . '|' . $sid ] ?? 0 ) : ( null !== $model['shared'] ? 1 : 0 );
 				$inherit = $g > 0;
 				$quiet   = false;
 				if ( $inherit && $sync ) { // Entra en una bolsa propia: la de su color y grupo.
-					$pk = (string) $ckey . ( $g > 1 ? '#' . $g : '' );
-					$n  = $pool_of( $pk );
+					$pk   = (string) $ckey . ( $g > 1 ? '#' . $g : '' );
+					$want = dox_pos_pool_key_for( $cterm ? $cterm->slug : '', $g );
+					// Si la bolsa ya tiene miembros vivos y no se editó pool_stock, leemos el stock fresco de BD; si aún no tiene miembros, usamos el fallback (no 0).
+					$mems_new = dox_pos_pool_members( $pid, $want );
+					if ( array_key_exists( $pk, $pool_stock ) ) {
+						$n = $pool_of( $pk );
+					} elseif ( ! empty( $mems_new ) ) {
+						$n = max( 0, (int) dox_pos_pool_stock( $pid, $want ) );
+					} elseif ( ! empty( $live_pools[ $want ]['has_members'] ) ) {
+						$n = (int) $live_pools[ $want ]['stock'];
+					} elseif ( null !== $live_parent && 1 === $g && in_array( (string) $ckey, array_map( 'strval', array_column( $model['colors'], 'key' ) ), true ) ) {
+						$n = $live_parent;
+					} else {
+						$n = $pool_of( $pk );
+					}
 					$v->set_manage_stock( true );
 					$v->set_stock_quantity( $n );
 					$v->set_stock_status( $n > 0 ? 'instock' : 'outofstock' );
-					$v->update_meta_data( DOX_POS_POOL_META, dox_pos_pool_key_for( $cterm ? $cterm->slug : '', $g ) );
+					$v->update_meta_data( DOX_POS_POOL_META, $want );
 					// El kardex apunta la bolsa una vez: si ya existía o ya se apuntó, esta talla entra callada.
 					$quiet               = isset( $model['pools'][ $pk ] ) || isset( $pools_logged[ $pk ] );
 					$pools_logged[ $pk ] = true;
@@ -3905,12 +4251,21 @@ function dox_pos_update_product( $id, $data ) {
 				if ( $quiet ) {
 					dox_pos_stock_quiet( true );
 				}
-				$v->save();
-				if ( $quiet ) {
-					dox_pos_stock_quiet( false );
+				try {
+					$new_vid = $v->save();
+					if ( $new_vid ) {
+						$created_vids[] = (int) $new_vid;
+					}
+				} finally {
+					if ( $quiet ) {
+						dox_pos_stock_quiet( false );
+					}
 				}
 				$nvars++;
 			}
+		}
+		if ( $converted && 0 === $nvars ) {
+			throw new Exception( __( 'Could not create any variation for this product.', 'dox-pos' ) );
 		}
 		if ( null !== $cost ) {
 			// El costo escrito vale para todas las tallas: la que tenía uno propio lo suelta y hereda el del producto.
@@ -3925,6 +4280,27 @@ function dox_pos_update_product( $id, $data ) {
 		dox_pos_real_size_ids( 0, true );
 		WC_Product_Variable::sync( $pid );
 		wc_delete_product_transients( $pid );
+		} catch ( Throwable $e ) {
+			if ( $created_vids ) {
+				dox_pos_stock_quiet( true );
+				try {
+					foreach ( $created_vids as $cvid ) {
+						$cv = wc_get_product( $cvid );
+						if ( $cv ) {
+							$cv->delete( true );
+						}
+					}
+				} finally {
+					dox_pos_stock_quiet( false );
+				}
+			}
+			if ( $converted ) {
+				dox_pos_revert_simple_conversion( $pid, $converted );
+			}
+			dox_pos_stock_context_end( $ctx );
+			/* translators: %s: reason */
+			return new WP_Error( 'dox_pos_no_se_pudo', sprintf( __( 'WooCommerce would not save the product: %s', 'dox-pos' ), $e->getMessage() ) );
+		}
 	}
 	dox_pos_stock_context_end( $ctx );
 	foreach ( $images as $im ) {
@@ -3953,6 +4329,11 @@ function dox_pos_update_product( $id, $data ) {
 	delete_transient( 'dox_pos_variation_taxes' ); // Puede usar un atributo que hasta ahora no usaba ninguna variación.
 	do_action( 'litespeed_purge_post', $pid );
 	return dox_pos_product_response( wc_get_product( $pid ), null, $nvars );
+	} finally {
+		if ( $prod_locks ) {
+			dox_pos_pool_lock_release( $prod_locks );
+		}
+	}
 }
 
 /**
@@ -4140,7 +4521,7 @@ function dox_pos_size_change( $p, $model, $tax, $from, $to_id, $to_name = '' ) {
 	// Un valor escrito que no existe se crea ahora, ya con todo validado: un choque no deja valores sueltos en la tienda.
 	$created = false;
 	if ( ! $to ) {
-		if ( ! current_user_can( 'manage_product_terms' ) ) {
+		if ( ! dox_pos_actor_can( 'manage_product_terms' ) ) {
 			return new WP_Error( 'dox_pos_sin_permiso', __( 'Only administrators and shop managers can create products.', 'dox-pos' ) );
 		}
 		$existed = (bool) term_exists( $to_name, $tax ); // dox_pos_create_size devuelve el que hay si ya existe: ese no es nuestro y no se borra.
@@ -4225,8 +4606,24 @@ function dox_pos_variations_orders( $ids, $statuses, $key = '_variation_id' ) {
 	if ( ! $order_ids ) {
 		return array();
 	}
-	$found = wc_get_orders( array( 'status' => $statuses, 'limit' => -1, 'return' => 'ids', 'post__in' => $order_ids ) );
-	return array_values( array_intersect( array_map( 'intval', $found ), $order_ids ) ); // El cruce vale aunque el almacén de pedidos no entienda post__in.
+	$norm_st = array_values( array_unique( array_map( fn( $s ) => 'wc-' . preg_replace( '/^wc-/', '', (string) $s ), (array) $statuses ) ) );
+	$hpos    = class_exists( '\Automattic\WooCommerce\Utilities\OrderUtil' ) && \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
+	$st_ph   = implode( ',', array_fill( 0, count( $norm_st ), '%s' ) );
+	$found   = array();
+	foreach ( array_chunk( $order_ids, 500 ) as $chunk ) {
+		$id_ph = implode( ',', array_fill( 0, count( $chunk ), '%d' ) );
+		if ( $hpos ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+			$rows = $wpdb->get_col( $wpdb->prepare( "SELECT id FROM {$wpdb->prefix}wc_orders WHERE type = 'shop_order' AND id IN ({$id_ph}) AND status IN ({$st_ph})", array_merge( $chunk, $norm_st ) ) );
+		} else {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber
+			$rows = $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'shop_order' AND ID IN ({$id_ph}) AND post_status IN ({$st_ph})", array_merge( $chunk, $norm_st ) ) );
+		}
+		foreach ( (array) $rows as $oid ) {
+			$found[] = (int) $oid;
+		}
+	}
+	return array_values( array_unique( $found ) );
 }
 
 /**
@@ -4560,7 +4957,7 @@ function dox_pos_color_change( $p, $model, $tax, $from, $to_id, $to_name = '', $
 	// Un color escrito que no existe se crea ahora, ya con todo validado: un choque no deja colores sueltos en la tienda.
 	$created = false;
 	if ( ! $to ) {
-		if ( ! current_user_can( 'manage_product_terms' ) ) {
+		if ( ! dox_pos_actor_can( 'manage_product_terms' ) ) {
 			return new WP_Error( 'dox_pos_sin_permiso', __( 'Only administrators and shop managers can create products.', 'dox-pos' ) );
 		}
 		$existed = (bool) term_exists( $to_name, $tax );
@@ -4813,6 +5210,13 @@ function dox_pos_color_remove( $p, $model, $tax, $from, $do, $confirm ) {
 function dox_pos_revert_simple_conversion( $pid, $converted ) {
 	wp_set_object_terms( $pid, 'simple', 'product_type' );
 	clean_object_term_cache( $pid, 'product_type' );
+	if ( ! empty( $converted['prev_terms'] ) && is_array( $converted['prev_terms'] ) ) {
+		foreach ( $converted['prev_terms'] as $tax => $tids ) {
+			if ( taxonomy_exists( $tax ) ) {
+				wp_set_object_terms( $pid, array_map( 'intval', (array) $tids ), $tax, false );
+			}
+		}
+	}
 	wp_cache_delete( 'product-' . $pid, 'products' );
 	if ( class_exists( 'WC_Cache_Helper' ) ) {
 		WC_Cache_Helper::invalidate_cache_group( 'product_' . $pid );
@@ -4824,37 +5228,80 @@ function dox_pos_revert_simple_conversion( $pid, $converted ) {
 	}
 	dox_pos_stock_quiet( true );
 	try {
+		if ( isset( $converted['prev_name'] ) ) {
+			$sp->set_name( (string) $converted['prev_name'] );
+		}
+		if ( isset( $converted['prev_status'] ) ) {
+			$sp->set_status( (string) $converted['prev_status'] );
+		}
+		if ( isset( $converted['prev_cats'] ) ) {
+			$sp->set_category_ids( array_map( 'intval', (array) $converted['prev_cats'] ) );
+		}
+		if ( array_key_exists( 'prev_image', $converted ) ) {
+			$sp->set_image_id( (int) $converted['prev_image'] );
+		}
+		if ( array_key_exists( 'prev_gallery', $converted ) ) {
+			$sp->set_gallery_image_ids( array_map( 'intval', (array) $converted['prev_gallery'] ) );
+		}
 		$sp->set_attributes( $converted['prev_attrs'] ?? array() );
 		if ( '' !== (string) ( $converted['prev_price'] ?? '' ) ) {
 			$sp->set_regular_price( (string) $converted['prev_price'] );
 		}
 		if ( '' !== (string) ( $converted['prev_sale_price'] ?? '' ) ) {
 			$sp->set_sale_price( (string) $converted['prev_sale_price'] );
+		} else {
+			$sp->set_sale_price( '' );
 		}
+		$sp->set_date_on_sale_from( $converted['prev_sale_from'] ?? '' );
+		$sp->set_date_on_sale_to( $converted['prev_sale_to'] ?? '' );
+		if ( array_key_exists( 'prev_description', $converted ) ) {
+			$sp->set_description( (string) $converted['prev_description'] );
+		}
+		if ( array_key_exists( 'prev_short_description', $converted ) ) {
+			$sp->set_short_description( (string) $converted['prev_short_description'] );
+		}
+		if ( array_key_exists( 'prev_cogs', $converted ) && method_exists( $sp, 'set_cogs_value' ) ) {
+			$sp->set_cogs_value( $converted['prev_cogs'] );
+		}
+		foreach ( array( 'prev_weight' => 'set_weight', 'prev_length' => 'set_length', 'prev_width' => 'set_width', 'prev_height' => 'set_height' ) as $sk => $setter ) {
+			if ( array_key_exists( $sk, $converted ) && method_exists( $sp, $setter ) ) {
+				$sp->$setter( (string) $converted[ $sk ] );
+			}
+		}
+		$prev_qty = (int) ( $converted['prev_stock'] ?? 0 );
 		if ( ! empty( $converted['prev_manage'] ) ) {
 			$sp->set_manage_stock( true );
-			$sp->set_stock_quantity( 0 );
-			$sp->set_stock_status( 'outofstock' );
+			// Si el stock original era > 0 lo pasamos a 0 callado para luego subirlo en el kardex; si era <= 0 (backorder) lo restauramos directo.
+			$sp->set_stock_quantity( $prev_qty > 0 ? 0 : $prev_qty );
+			$sp->set_stock_status( $prev_qty > 0 ? 'outofstock' : (string) ( $converted['prev_stock_status'] ?? 'outofstock' ) );
+		} else {
+			$sp->set_manage_stock( false );
+			$sp->set_stock_quantity( null );
+			$sp->set_stock_status( (string) ( $converted['prev_stock_status'] ?? 'instock' ) );
 		}
 		$sp->save();
 	} finally {
 		dox_pos_stock_quiet( false );
 	}
 	// Devolver las unidades originales SIN modo silencioso para cuadrar el kardex contra la salida (-N) previa.
-	if ( ! empty( $converted['prev_manage'] ) && (int) ( $converted['prev_stock'] ?? 0 ) > 0 ) {
+	if ( ! empty( $converted['prev_manage'] ) && $prev_qty > 0 ) {
 		$ctx = dox_pos_stock_context( 'edit' );
 		try {
 			$sp = wc_get_product( $pid );
 			if ( $sp ) {
-				$sp->set_stock_quantity( (int) $converted['prev_stock'] );
-				$sp->set_stock_status( 'instock' );
+				$sp->set_stock_quantity( $prev_qty );
+				$sp->set_stock_status( (string) ( $converted['prev_stock_status'] ?? 'instock' ) );
 				$sp->save();
 			}
 		} finally {
 			dox_pos_stock_context_end( $ctx );
 		}
 	}
-	delete_post_meta( $pid, '_dox_pos_axes' );
+	if ( ! empty( $converted['prev_axes'] ) ) {
+		update_post_meta( $pid, '_dox_pos_axes', $converted['prev_axes'] );
+	} else {
+		delete_post_meta( $pid, '_dox_pos_axes' );
+	}
 	wc_delete_product_transients( $pid );
 }
 
@@ -4920,15 +5367,45 @@ function dox_pos_convert_simple_to_variable( $p, &$data ) {
 	if ( ! $sizes && ! $colors ) {
 		return new WP_Error( 'dox_pos_varia', __( 'Choose at least one size or color to make this product variable.', 'dox-pos' ) );
 	}
-	$pid             = $p->get_id();
-	$prev_price      = (string) $p->get_regular_price( 'edit' );
-	$prev_sale_price = (string) $p->get_sale_price( 'edit' );
-	$prev_sale_from  = $p->get_date_on_sale_from( 'edit' );
-	$prev_sale_to    = $p->get_date_on_sale_to( 'edit' );
-	$prev_manage     = $p->managing_stock();
-	$prev_stock      = $prev_manage ? (int) $p->get_stock_quantity() : 0;
-	$prev_attrs      = $p->get_attributes();
-	$attrs           = $prev_attrs;
+	$pid               = $p->get_id();
+	$prev_price        = (string) $p->get_regular_price( 'edit' );
+	$prev_sale_price   = (string) $p->get_sale_price( 'edit' );
+	$prev_sale_from    = $p->get_date_on_sale_from( 'edit' );
+	$prev_sale_to      = $p->get_date_on_sale_to( 'edit' );
+	$prev_manage       = $p->managing_stock();
+	$prev_stock        = $prev_manage ? (int) $p->get_stock_quantity() : 0;
+	$prev_stock_status = (string) $p->get_stock_status( 'edit' );
+	$prev_attrs        = $p->get_attributes();
+	$prev_terms        = array();
+	foreach ( array_filter( array( $size_tax, $color_tax ) ) as $tx ) {
+		$pt = wp_get_object_terms( $pid, $tx, array( 'fields' => 'ids' ) );
+		$prev_terms[ $tx ] = is_wp_error( $pt ) ? array() : array_map( 'intval', (array) $pt );
+	}
+	$snapshot = array(
+		'prev_name'              => (string) $p->get_name( 'edit' ),
+		'prev_status'            => (string) $p->get_status( 'edit' ),
+		'prev_cats'              => array_map( 'intval', (array) $p->get_category_ids( 'edit' ) ),
+		'prev_image'             => (int) $p->get_image_id( 'edit' ),
+		'prev_gallery'           => array_map( 'intval', (array) $p->get_gallery_image_ids( 'edit' ) ),
+		'prev_description'       => (string) $p->get_description( 'edit' ),
+		'prev_short_description' => (string) $p->get_short_description( 'edit' ),
+		'prev_cogs'              => method_exists( $p, 'get_cogs_value' ) ? $p->get_cogs_value() : null,
+		'prev_weight'            => (string) $p->get_weight( 'edit' ),
+		'prev_length'            => (string) $p->get_length( 'edit' ),
+		'prev_width'             => (string) $p->get_width( 'edit' ),
+		'prev_height'            => (string) $p->get_height( 'edit' ),
+		'prev_price'             => $prev_price,
+		'prev_sale_price'        => $prev_sale_price,
+		'prev_sale_from'         => $prev_sale_from,
+		'prev_sale_to'           => $prev_sale_to,
+		'prev_manage'            => $prev_manage,
+		'prev_stock'             => $prev_stock,
+		'prev_stock_status'      => $prev_stock_status,
+		'prev_attrs'             => $prev_attrs,
+		'prev_terms'             => $prev_terms,
+		'prev_axes'              => get_post_meta( $pid, '_dox_pos_axes', true ),
+	);
+	$attrs = $prev_attrs;
 
 	// Registrar en el kardex la salida del stock del simple (de N a 0) antes de pasarlo a las variaciones,
 	// así las existencias nuevas en las variaciones cuadran neto y nunca crean unidades fantasma.
@@ -4958,6 +5435,7 @@ function dox_pos_convert_simple_to_variable( $p, &$data ) {
 	wc_delete_product_transients( $pid );
 	$vp = new WC_Product_Variable( $pid );
 	if ( ! $vp->get_id() ) {
+		dox_pos_revert_simple_conversion( $pid, $snapshot );
 		return new WP_Error( 'dox_pos_no_se_pudo', __( 'Could not convert this product to variable.', 'dox-pos' ) );
 	}
 	$pos = 0;
@@ -4976,27 +5454,27 @@ function dox_pos_convert_simple_to_variable( $p, &$data ) {
 		$vp->set_stock_quantity( null );
 		$vp->set_attributes( $attrs );
 		$vp->save();
-	} finally {
+	} catch ( Throwable $e ) {
 		dox_pos_stock_quiet( false );
+		dox_pos_revert_simple_conversion( $pid, $snapshot );
+		/* translators: %s: reason */
+		return new WP_Error( 'dox_pos_no_se_pudo', sprintf( __( 'WooCommerce would not save the product: %s', 'dox-pos' ), $e->getMessage() ) );
 	}
+	dox_pos_stock_quiet( false );
 
 	$use_size  = $sizes ? $size_tax : '';
 	$use_color = $colors ? $color_tax : '';
 	update_post_meta( $pid, '_dox_pos_axes', array( $use_size, $use_color ) );
 	wc_delete_product_transients( $pid );
 
-	return array(
-		'sizes'           => $sizes,
-		'colors'          => $colors,
-		'size_attr'       => $use_size,
-		'color_attr'      => $use_color,
-		'prev_price'      => $prev_price,
-		'prev_sale_price' => $prev_sale_price,
-		'prev_sale_from'  => $prev_sale_from,
-		'prev_sale_to'    => $prev_sale_to,
-		'prev_manage'     => $prev_manage,
-		'prev_stock'      => $prev_stock,
-		'prev_attrs'      => $prev_attrs,
+	return array_merge(
+		$snapshot,
+		array(
+			'sizes'      => $sizes,
+			'colors'     => $colors,
+			'size_attr'  => $use_size,
+			'color_attr' => $use_color,
+		)
 	);
 }
 
@@ -5097,16 +5575,18 @@ function dox_pos_rename_column( $data, $old, $to ) {
 			$data['colors'][ $i ] = array_merge( (array) $c, array( 'key' => $to, 'id' => (int) $to ) );
 		}
 	}
-	if ( isset( $data['qty'][ $old ] ) ) {
-		$data['qty'][ $to ] = $data['qty'][ $old ];
-		unset( $data['qty'][ $old ] );
+	foreach ( array( 'qty', 'qty_base' ) as $qk ) {
+		if ( isset( $data[ $qk ][ $old ] ) ) {
+			$data[ $qk ][ $to ] = $data[ $qk ][ $old ];
+			unset( $data[ $qk ][ $old ] );
+		}
 	}
 	foreach ( array( 'shared_cells', 'real_cells' ) as $k ) {
 		if ( isset( $data[ $k ] ) && is_array( $data[ $k ] ) ) {
 			$data[ $k ] = array_map( $cell, $data[ $k ] );
 		}
 	}
-	foreach ( array( 'shared_groups' => $cell, 'real_qty' => $cell, 'pool_stock' => $pool ) as $k => $fn ) {
+	foreach ( array( 'shared_groups' => $cell, 'real_qty' => $cell, 'pool_stock' => $pool, 'pool_stock_base' => $pool ) as $k => $fn ) {
 		if ( isset( $data[ $k ] ) && is_array( $data[ $k ] ) ) {
 			$data[ $k ] = array_combine( array_map( $fn, array_keys( $data[ $k ] ) ), array_values( $data[ $k ] ) );
 		}

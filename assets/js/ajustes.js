@@ -119,7 +119,8 @@
 	// (tools/test-colors.js comprueba que los dos dan lo mismo).
 	function temaVars(c) {
 		const W = "#FFFFFF";
-		const darkBar = isDark(c.bar), darkPrim = isDark(c.primary), darkSoft = isDark(c.soft);
+		const darkBg = isDark(c.bg), darkBar = isDark(c.bar), darkPrim = isDark(c.primary), darkSoft = isDark(c.soft);
+		const surf = darkBg ? mix(c.bg, W, 0.06) : W;
 		const brand = [c.primary, c.soft, c.ink];
 		const tabOn = darkBar ? W : legible(c.bar, brand, 1.6);
 		const onDark = contraste(c.ink, c.primary) >= 4.5 ? c.ink : "#141313";
@@ -127,31 +128,59 @@
 		const badgePrim = contraste(c.primary, c.bar) >= 1.8;
 		const barInk = darkBar ? W : legible(c.bar, brand, 4.5);
 		const [r, g, b] = rgb(c.ink);
-		return {
-			"--paper": c.bg, "--bar": c.bar, "--primary": c.primary, "--soft": c.soft, "--ink": c.ink,
+		const vars = {
+			"--paper": c.bg, "--surface": surf, "--bar": c.bar, "--primary": c.primary, "--soft": c.soft, "--ink": c.ink,
 			"--primary-ink": darkPrim ? W : c.ink,
 			"--bar-ink": barInk,
-			"--primary-text": hacia(c.primary, c.bg, 4.5),
+			"--primary-text": hacia(c.primary, darkBg ? surf : c.bg, 4.5),
 			"--soft-ink": darkSoft ? W : c.ink,
 			"--soft-accent": darkSoft ? W : hacia(c.primary, c.soft, 3),
 			"--tab-on": tabOn,
 			"--tab-on-ink": darkBar ? c.bar : (isDark(tabOn) ? W : c.ink),
-			"--sunk": mix(c.bg, c.ink, 0.03),
-			"--line": mix(c.bg, c.ink, 0.12),
-			"--faint": mix(c.bg, c.ink, 0.5),
-			"--muted": mix(c.ink, c.bg, 0.12),
-			"--warn-soft": mix(c.bg, c.ink, 0.08),
-			"--scrim": "rgba(" + r + "," + g + "," + b + ",.45)",
+			"--sunk": darkBg ? mix(c.bg, W, 0.03) : mix(c.bg, c.ink, 0.03),
+			"--line": darkBg ? mix(c.bg, W, 0.14) : mix(c.bg, c.ink, 0.12),
+			"--faint": mix(c.bg, c.ink, darkBg ? 0.48 : 0.5),
+			"--muted": mix(c.ink, c.bg, darkBg ? 0.28 : 0.12),
+			"--warn-soft": mix(darkBg ? surf : c.bg, c.ink, 0.08),
+			"--scrim": darkBg ? "rgba(0,0,0,.6)" : "rgba(" + r + "," + g + "," + b + ",.45)",
 			"--primary-deep": mix(c.primary, "#000000", 0.12),
-			"--primary-tint": mix(W, c.primary, 0.12),
-			"--primary-strong": hacia(c.primary, W, 4.5),
+			"--primary-tint": mix(surf, c.primary, darkBg ? 0.16 : 0.12),
+			"--primary-strong": hacia(c.primary, surf, 4.5),
 			"--on-primary": whiteOn >= 2.25 ? W : onDark,
 			"--on-primary-sm": whiteOn >= 4.5 ? W : onDark,
 			"--bar-badge": badgePrim ? c.primary : barInk,
 			"--bar-badge-ink": badgePrim ? (whiteOn >= 4.5 ? W : onDark) : c.bar,
 		};
+		if (darkBg) {
+			const st = { ok: "#34D399", warn: "#FBBF24", bad: "#F87171", info: "#60A5FA", vio: "#A78BFA" };
+			Object.keys(st).forEach((k) => {
+				vars["--st-" + k] = st[k];
+				vars["--st-" + k + "-soft"] = mix(surf, st[k], 0.16);
+			});
+			Object.assign(vars, {
+				"--warn": c.ink,
+				"--ok": "#4ADE80",
+				"--ok-soft": mix(surf, "#4ADE80", 0.15),
+				"--real": "#F0A3B0",
+				"--real-soft": mix(surf, "#F0A3B0", 0.15),
+				"--danger": "#EF4444",
+				"--danger-ink": "#FCA5A5",
+				"--danger-soft": mix(surf, "#EF4444", 0.16),
+				"--danger-ring": "rgba(239,68,68,.25)",
+				"--ch-wa": "#4ADE80",
+				"--ch-ig": "#F472B6",
+				"--ch-web": "#60A5FA",
+				"--ch-per": "#FBBF24",
+				"--on-solid": "#141313",
+				"--ini-mix": "#FFFFFF",
+				"--whisper": "0 1px 2px rgba(0,0,0,.3),0 4px 12px rgba(0,0,0,.25)",
+				"color-scheme": "dark",
+			});
+		}
+		return vars;
 	}
 	const swatches = $$(".dp-swatch");
+	let prevKeys = [];
 	swatches.forEach((t) => { t.dataset.last = hex($(".dp-hex", t).value) || t.dataset.default; });
 	function pintarColores() {
 		const c = {};
@@ -164,7 +193,10 @@
 		});
 		const darkBar = isDark(c.bar);
 		const vars = temaVars(c);
-		Object.keys(vars).forEach((k) => prev.style.setProperty(k, vars[k]));
+		// Al volver de un fondo oscuro a uno claro, limpiamos las variables semánticas oscuras sobrantes.
+		prevKeys.forEach((k) => { if (!(k in vars)) prev.style.removeProperty(k); });
+		prevKeys = Object.keys(vars);
+		prevKeys.forEach((k) => prev.style.setProperty(k, vars[k]));
 		const tile = $("#dp-logo-tile");
 		if (tile) { tile.style.setProperty("--tile", c.bar); tile.style.color = darkBar ? "#fff" : "rgba(0,0,0,.6)"; }
 		const reset = $("#dp-colors-reset");
@@ -293,7 +325,7 @@
 		slugEstado.classList.add("wait");
 		st = setTimeout(async () => {
 			try {
-				const r = await fetch(cfg.rest + "settings/slug?slug=" + encodeURIComponent(v), { headers: { "X-WP-Nonce": cfg.nonce }, credentials: "same-origin" });
+				const r = await fetch(cfg.rest + "settings/slug?slug=" + encodeURIComponent(v), { headers: { "X-WP-Nonce": cfg.nonce, "X-Dox-Admin": cfg.adminNonce || "" }, credentials: "same-origin" });
 				const j = await r.json();
 				if (limpiarSlug(slug.value).replace(/^-|-$/g, "") !== v) return; // ya escribió otra cosa
 				slugEstado.className = "dp-status " + (j.ok ? "ok" : "bad");
@@ -681,7 +713,7 @@
 		if (pq) pq.textContent = q.value || "88";
 		if (ppx) ppx.textContent = px.value || "1600";
 		const fmt = (form.querySelector('input[name="dox_pos_products[sku]"]:checked') || {}).value;
-		if (sku) sku.textContent = fmt === "slugs" ? "VE83-6-12-meses-rosa" : (fmt === "none" ? "VE83" : "VE830213");
+		if (sku) sku.textContent = fmt === "slugs" ? "PR83-m-black" : (fmt === "none" ? "PR83" : "PR830213");
 	}
 
 	// ---------- todo se repinta con cualquier cambio ----------
@@ -759,7 +791,7 @@
 		if (!b) return;
 		const box = b.closest(".dox-intl-notice");
 		if (box) box.remove();
-		fetch(cfg.rest + "notices/international", { method: "POST", headers: { "X-WP-Nonce": cfg.nonce }, credentials: "same-origin" }).catch(() => {});
+		fetch(cfg.rest + "notices/international", { method: "POST", headers: { "X-WP-Nonce": cfg.nonce, "X-Dox-Admin": cfg.adminNonce || "" }, credentials: "same-origin" }).catch(() => {});
 	});
 	// Documento de identidad / ID fiscal: mostrar sus opciones solo cuando el interruptor está encendido.
 	const taxOn = $("#dp-tax-id-on"), taxEd = $("#dp-tax-id-ed");

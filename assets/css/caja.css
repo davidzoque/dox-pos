@@ -61,10 +61,13 @@ button,a,input,select,textarea{touch-action:manipulation} /* sin zoom por doble 
 .tabs button:active{transform:scale(.96)}
 .tabs .tn{font:700 10.5px/1 var(--ui);background:var(--bar-badge);color:var(--bar-badge-ink);border-radius:999px;padding:3px 6px;font-variant-numeric:tabular-nums}
 .tabs .tn:empty{display:none}
-/* En pantallas medianas (tableta) los iconos de arriba no caben: solo el nombre. */
-@container (max-width:1180px){
+/* En pantallas de escritorio estándar (1280px con 8 pestañas y contadores activos) ocultamos los iconos para que no recorte "Panel". */
+@container (max-width:1380px){
   .tabs button svg{display:none}
-  .tabs button{padding:8px 10px}
+  .tabs button{padding:8px 9px}
+}
+@container (max-width:1280px){
+  .tabs button{padding:8px 8px;font-size:12.5px}
 }
 .user{margin-left:auto;font-size:12.5px;font-weight:500;color:var(--bar-ink);opacity:.8;white-space:nowrap}
 .user a{color:var(--bar-ink);text-decoration:none;font-weight:600;padding:10px 0}
@@ -232,6 +235,11 @@ button.epz:hover span:not(.thumb){text-decoration:underline}
 button.epz:active{transform:scale(.98)}
 .epz>span:not(.thumb){min-width:0;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.25}
 .epz b{font-variant-numeric:tabular-nums}
+#entradas .lin{flex-wrap:wrap;gap:6px 10px}
+#entradas .lin .n{flex:1 1 210px}
+#entradas .lin .v{width:auto;min-width:34px}
+.eacts{display:inline-flex;align-items:center;gap:10px;flex:none;margin-left:auto}
+.eacts .undo{padding:4px 0;font-size:12.5px}
 .foot{flex:none;border-top:1px solid var(--line);padding:12px 16px;background:var(--surface);
   padding-bottom:max(12px,env(safe-area-inset-bottom))}
 .sum{display:grid;gap:3px;margin-bottom:10px}
@@ -381,11 +389,12 @@ tr.off,li.off{opacity:.5}
 .prodcol{flex:1;min-width:0}
 .pmode{flex:none;padding:10px 14px 0}
 .pmode .seg{max-width:380px;margin:0 auto}
-.editbar{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:14px 0 10px;border-bottom:1px solid var(--line)}
+.editbar{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:8px 12px;padding:14px 0 10px;border-bottom:1px solid var(--line)}
+.editbar>div{flex:1 1 200px;min-width:0}
 .editbar b{font-weight:600}
 .editbar i{display:block;font-style:normal;color:var(--muted);font-size:12px;margin-top:3px;line-height:1.4}
 .editbar .undo{padding:4px 0 4px 8px;flex:none}
-.editacts{display:flex;align-items:center;gap:12px;flex:none}
+.editacts{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;flex:none}
 .editbar a.undo{display:inline-flex;align-items:center;gap:5px;text-decoration:none}
 .editbar a.undo svg{width:14px;height:14px}
 .chip:disabled{cursor:default;opacity:.8}
@@ -1337,11 +1346,20 @@ table.ped .lnk.items{white-space:normal}
 .et-lista li:last-child{border-bottom:0}
 .et-lista .n{flex:1 1 180px;min-width:0} /* En el teléfono el nombre va arriba y los botones debajo */
 .et-lista .n i{display:block;font-style:normal;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.et-lista .n .et-vtag{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;background:var(--primary-tint);color:var(--primary-text);font:600 11px/1.4 var(--ui);vertical-align:1px}
 .et-lista .qty{display:flex;align-items:center;gap:6px}
 .et-lista .qty button{appearance:none;border:1px solid var(--line);background:var(--surface);color:var(--ink);width:30px;height:30px;border-radius:8px;cursor:pointer;font:600 15px var(--ui)}
 .et-lista .qty span{min-width:18px;text-align:center;font-variant-numeric:tabular-nums}
-.et-res{max-height:200px;overflow:auto;margin:8px 0 12px}
+.et-mode{margin:0 0 8px}
+.et-mode button{flex:1;padding:7px 10px;font-size:12.5px}
+.et-res{max-height:240px;overflow:auto;margin:8px 0 12px}
+.et-vars{padding:8px 10px 10px;background:var(--sunk);border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
+.et-vbulk{display:flex;flex-wrap:wrap;gap:6px}
+.et-vchips{display:flex;flex-wrap:wrap;gap:6px}
+.et-vchips .chip{font-size:12px;padding:5px 10px;min-height:32px}
+.et-vchips .chip .et-vc{margin-left:4px;opacity:.7;font-variant-numeric:tabular-nums}
 .et-lista .n i.warn{color:var(--st-warn);white-space:normal}
+.et-lista .n i.wrap{white-space:normal}
 .et-total{font-size:13px;color:var(--muted);margin:0 0 12px}
 .fcab{flex:none;display:flex;align-items:center;gap:8px;padding:10px 16px 8px;border-bottom:1px solid var(--line)}
 .fcab button{appearance:none;border:0;background:none;display:flex;align-items:center;gap:3px;font:600 14px var(--ui);color:var(--primary-text);cursor:pointer;padding:6px 4px 6px 0}
@@ -1519,6 +1537,13 @@ table.ped .lnk.items{white-space:normal}
 .saldo label{flex:1 1 100%;font-size:11px;color:var(--muted);font-weight:500}
 .saldo input{flex:1 1 120px;min-width:0;width:auto}
 .saldo .mini+.mini{margin-left:0}
+/* Cliente recurrente en Vender: conteo de pedidos previos y botón de 1 toque para rellenar dirección. */
+.cli-auto{display:flex;align-items:center;justify-content:space-between;gap:8px 10px;flex-wrap:wrap;margin-top:8px;
+  padding:8px 11px;border-radius:10px;background:var(--sunk);border:1px solid var(--line);font-size:12.5px}
+.cli-auto .ca-txt{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1 1 180px}
+.cli-auto .ca-txt b{font-weight:600;color:var(--ink)}
+.cli-auto .ca-txt span{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.cli-auto .mini{flex:none}
 .lin.libre .thumb{font-size:15px;font-weight:600}
 .lin.libre .qty button[aria-label]{font-size:16px}
 label.chk{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer}

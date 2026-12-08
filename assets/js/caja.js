@@ -77,8 +77,9 @@
 		return Math.round(v * p) / p;
 	};
 	const num = (s) => numF(formatoDe(monActual()))(s); // En un modal de un pedido de otra moneda, la de ese pedido.
-	// Unidades: solo dígitos.
+	// Unidades: solo dígitos (para campos editables). uds0 conserva el signo para instantáneas de inventario negativo (backorders).
 	const uds = (s) => parseInt(String(s == null ? "" : s).replace(/\D/g, ""), 10) || 0;
+	const uds0 = (s) => { const n = parseInt(String(s == null ? "" : s).trim(), 10); return Number.isFinite(n) ? n : 0; };
 	// Un importe redondeado a los decimales de la tienda.
 	const redondearF = (m) => (v) => { const p = Math.pow(10, m.decimals); return Math.round((Number(v) || 0) * p) / p; };
 	const redondear = (v) => redondearF(formatoDe(monActual()))(v);
@@ -110,6 +111,11 @@
 		otras: [],                                // el saldo de esa clienta en otras monedas (solo informa): [{currency, balance, label}]
 		saldo: null,                              // el saldo de la clienta del teléfono escrito: {key, name, balance}
 		usar: 0,                                  // cuánto de ese saldo paga esta venta
+		usarTodo: false,                          // true si pidió cubrir todo lo posible con saldo (se ajusta al llegar el impuesto)
+		tax: 0,                                   // impuesto cotizado en tiendas con precios sin impuesto (cfg.tax_extra)
+		taxKey: "",                               // huella de la última cotización de impuesto aplicada
+		taxReq: "",                               // huella de la cotización en curso/programada
+		taxPend: false,                           // true mientras se cotiza el impuesto
 		entrada: [],                              // lo que llegó: [{vid, n}]
 		res: { venta: [], entrada: [] },          // últimos resultados de cada pestaña
 		abierto: { venta: null, entrada: null },  // producto desplegado en cada pestaña
@@ -187,7 +193,9 @@
 		const o = Object.assign({ credentials: "same-origin" }, opts || {});
 		// Los añadidos pueden mandar sus cabeceras en cada llamada (el Pro: la caja del equipo y el cajero del PIN).
 		const extra = window.DoxPOS && typeof window.DoxPOS.cabeceras === "function" ? window.DoxPOS.cabeceras() : {};
-		o.headers = Object.assign({ "X-WP-Nonce": cfg.nonce, Accept: "application/json" }, extra, o.headers || {});
+		const baseH = { "X-WP-Nonce": cfg.nonce, Accept: "application/json" };
+		if (cfg.locale) baseH["X-Dox-Locale"] = cfg.locale;
+		o.headers = Object.assign(baseH, extra, o.headers || {});
 		let r;
 		try {
 			r = await fetch(cfg.rest + path, o);
@@ -219,8 +227,8 @@
 			if (j && j.data) err.data = j.data; // lo que acompaña al error (el atributo parecido, por ejemplo)
 			throw err;
 		}
-		// Con la red probada y algo guardado en el teléfono, se aprovecha para mandarlo.
-		if (!st.sincronizando && leerCola().length) setTimeout(vaciarCola, 0);
+		// Con la red probada y algo guardado en el teléfono, se aprovecha para mandarlo (salvo si está pausado esperando PIN).
+		if (!st.sincronizando && !st.pinPausa && leerCola().length) setTimeout(vaciarCola, 0);
 		try {
 			return await r.json();
 		} catch (e) {
@@ -360,10 +368,22 @@
 		const b = bolsa(v);
 		return (modo === "venta" ? st.lineas : st.entrada).reduce((a, l) => { const d = st.vars[l.vid]; return a + (d && d.v.shared && d.v.parent === v.parent && bolsa(d.v) === b ? l.n : 0); }, 0);
 	}
-	// Lo que queda libre: las existencias de la tienda menos lo que ya está en este pedido.
-	const libres = (v) => (v.stock === null ? null : v.stock - (v.shared ? enPedidoCompartido(v, "venta") : enPedido(v.id, "venta")));
+	// Lo que queda libre: las existencias de la tienda menos lo que ya está en este pedido (y limitado por real_near si aplica).
+	function libres(v) {
+		if (v.status === "outofstock" || (v.split && v.split.avail === false)) return 0;
+		if (v.stock === null) return null;
+		let n = v.stock - (v.shared ? enPedidoCompartido(v, "venta") : enPedido(v.id, "venta"));
+		if (v.split && typeof v.split.max === "number") {
+			// Piezas reales cercanas disponibles menos las que este mismo pedido ya reservó de esas etiquetas.
+			const picks = Array.isArray(v.split.picks) ? v.split.picks : [];
+			const nearRem = (v.split.reals || []).reduce((a, r) => a + (picks.includes(r.id) ? Math.max(0, piezasLibres(r)) : 0), 0);
+			n = Math.min(n, nearRem);
+		}
+		return Math.max(0, n);
+	}
 	function disponible(v) {
-		return v.stock === null ? v.status !== "outofstock" : libres(v) > 0;
+		if (v.status === "outofstock" || (v.split && v.split.avail === false)) return false;
+		return v.stock === null ? true : libres(v) > 0;
 	}
 	// El grupo lleva prendas por talla real (0.52.0): el número es del grupo, y se dice de qué etiqueta hay.
 	// Las prendas de una talla real que quedan, sin las que ya van en esta venta.
@@ -392,6 +412,7 @@
 	}
 	// Cuántas quedan, en color: verde hay, ámbar pocas (el umbral de WooCommerce), rojo ninguna.
 	function nivelStock(v, modo) {
+		if (modo === "venta" && !disponible(v)) return "bad";
 		if (v.stock === null) return v.status === "outofstock" ? "bad" : "ok";
 		const n = modo === "venta" ? libres(v) : v.stock;
 		return n <= 0 ? "bad" : n <= (+cfg.low_stock || 0) ? "warn" : "ok";
@@ -541,12 +562,21 @@
 			const arr = modo === "venta" ? st.lineas : st.entrada;
 			const u = arr.reduce((a, l) => a + l.n, 0) + (modo === "venta" ? st.libres.reduce((a, l) => a + l.n, 0) + (st.abono ? 1 : 0) : 0);
 			if ($(vac)) $(vac).disabled = !u;
-			b.hidden = !u || $(ord).dataset.off === "0";
+			const soloEntradas = modo === "entrada" && !u && st.entradas.length > 0;
+			b.hidden = (!u && !soloEntradas) || $(ord).dataset.off === "0";
+			b.dataset.modo = soloEntradas ? "entradas" : "";
 			if (!b.hidden) {
-				b.innerHTML = '<span class="t"><b>' + esc(sprintf(_n("%d unit", "%d units", u, "dox-pos"), u)) + "</b><small>" +
-					esc(modo === "venta" ? dinero(totales().sub) : __("not saved yet", "dox-pos")) + '</small></span><span class="ir">' +
-					esc(modo === "venta" ? __("View the order", "dox-pos") : __("Review and save", "dox-pos")) + FLECHA + "</span>";
-				if (u > cestaN[modo]) { b.classList.remove("pop"); void b.offsetWidth; b.classList.add("pop"); }
+				if (soloEntradas) {
+					const nEnt = st.entradas.length;
+					b.innerHTML = '<span class="t"><b>' + esc(__("Latest stock entries", "dox-pos")) + "</b><small>" +
+						esc(sprintf(_n("%d recorded · labels", "%d recorded · labels", nEnt, "dox-pos"), nEnt)) + '</small></span><span class="ir">' +
+						esc(__("View", "dox-pos")) + FLECHA + "</span>";
+				} else {
+					b.innerHTML = '<span class="t"><b>' + esc(sprintf(_n("%d unit", "%d units", u, "dox-pos"), u)) + "</b><small>" +
+						esc(modo === "venta" ? dinero(totales().sub) : __("not saved yet", "dox-pos")) + '</small></span><span class="ir">' +
+						esc(modo === "venta" ? __("View the order", "dox-pos") : __("Review and save", "dox-pos")) + FLECHA + "</span>";
+					if (u > cestaN[modo]) { b.classList.remove("pop"); void b.offsetWidth; b.classList.add("pop"); }
+				}
 			}
 			cestaN[modo] = u;
 		});
@@ -570,7 +600,7 @@
 			const sp = d.v.split && d.v.split.state !== "unsplit" ? opcionesPieza(d.v, modo === "entrada") : [];
 			if (sp.length && !sp.some((r) => r.id === l.real)) l.real = modo === "entrada" ? d.v.split.entry : sp[0].id;
 			const pieza = sp.length > 1
-				? '<label class="pieza">' + esc(modo === "entrada" ? __("Tag", "dox-pos") : __("Piece", "dox-pos")) + ' <select aria-label="' + esc(modo === "entrada" ? __("Size on the tag of what arrived", "dox-pos") : __("Which piece leaves", "dox-pos")) + '">' + sp.map((r) => '<option value="' + r.id + '"' + (r.id === l.real ? " selected" : "") + ">" + esc(r.label) + (modo === "venta" ? " (" + r.qty + ")" : "") + "</option>").join("") + "</select></label>"
+				? '<label class="pieza">' + esc(modo === "entrada" ? __("Tag", "dox-pos") : __("Piece", "dox-pos")) + ' <select aria-label="' + esc(modo === "entrada" ? __("Size on the tag of what arrived", "dox-pos") : __("Which piece leaves", "dox-pos")) + '">' + sp.map((r) => '<option value="' + r.id + '"' + (r.id === l.real ? " selected" : "") + ">" + esc(r.label) + (r.qty !== null && r.qty !== undefined ? " (" + r.qty + ")" : "") + "</option>").join("") + "</select></label>"
 				: sp.length ? '<span class="pieza">' + esc(sprintf(modo === "entrada" ? __("Tag: %s", "dox-pos") : __("Piece: %s", "dox-pos"), sp[0].label)) + "</span>" : "";
 			li.innerHTML =
 				'<span class="n">' + esc(d.p.name) + "<i>" + esc(d.v.label) + " · " + esc(d.v.sku) + (modo === "entrada" && d.v.shared ? " · " + esc(__("goes to the total shared by all sizes", "dox-pos")) : "") + "</i>" + pieza + "</span>" +
@@ -761,37 +791,144 @@
 		};
 		$("#ml-nom").focus();
 	}
-	// ---------- el saldo a favor de la clienta del teléfono escrito ----------
-	let saldoTimer = 0, saldoPedido = "", docAuto = "";
+	// ---------- el saldo a favor y datos recurrentes del teléfono escrito ----------
+	let saldoTimer = 0, saldoPedido = "", docAuto = "", nomAuto = "", dirAuto = null;
 	function soltarDocAuto() {
 		if (docAuto && $("#f-doc") && $("#f-doc").value.trim() === docAuto) $("#f-doc").value = "";
 		docAuto = "";
 	}
+	function soltarNomAuto() {
+		if (nomAuto && $("#f-nom") && $("#f-nom").value.trim() === nomAuto) $("#f-nom").value = "";
+		nomAuto = "";
+	}
+	// Si la dirección se rellenó con el botón de cliente recurrente y la vendedora cambia de teléfono, la soltamos para no mezclar clientes.
+	function soltarDirAuto() {
+		if (!dirAuto) return;
+		let cambio = false;
+		if (dirAuto.dep && $("#f-dep") && $("#f-dep").value === dirAuto.dep) { $("#f-dep").value = ""; pintarCiudades(); cambio = true; }
+		if (dirAuto.ciu && $("#f-ciu") && plegar($("#f-ciu").value) === plegar(dirAuto.ciu)) { $("#f-ciu").value = ""; cambio = true; }
+		if (dirAuto.dir && $("#f-dir") && plegar($("#f-dir").value) === plegar(dirAuto.dir)) { $("#f-dir").value = ""; cambio = true; }
+		if (dirAuto.cp && $("#f-cp") && $("#f-cp").value.trim().toLowerCase() === dirAuto.cp.toLowerCase()) { $("#f-cp").value = ""; cambio = true; }
+		dirAuto = null;
+		if (cambio) {
+			++envioSeq; // Descarta cualquier cálculo de envío en vuelo del cliente anterior.
+			st.rates = [];
+			st.rate = null;
+			st.sinTarifa = false;
+			envioRestaurado = null;
+			if ($("#f-env")) $("#f-env").value = "0";
+			pintarEnvio();
+			pintarSum();
+			clearTimeout(borrVentaTimer);
+			guardarBorradorVenta();
+			programarEnvio();
+		}
+	}
+	function clienteAutoResumen(c) {
+		if (!c) return "";
+		return [c.address, c.city, c.state_label || c.state, c.postcode].filter(Boolean).join(", ");
+	}
+	function clienteAutoCoincide(c) {
+		if (!c) return true;
+		const dep = $("#f-dep") ? $("#f-dep").value : "";
+		const ciu = $("#f-ciu") ? $("#f-ciu").value.trim() : "";
+		const dir = $("#f-dir") ? $("#f-dir").value.trim() : "";
+		const cp = $("#f-cp") ? $("#f-cp").value.trim() : "";
+		if (c.state && $("#f-dep") && [...$("#f-dep").options].some((o) => o.value === c.state) && dep !== c.state) return false;
+		if (c.city && plegar(ciu) !== plegar(c.city)) return false;
+		if (c.address && plegar(dir) !== plegar(c.address)) return false;
+		if (c.postcode && $("#f-cp") && cp.toLowerCase() !== c.postcode.toLowerCase()) return false;
+		return true;
+	}
+	function aplicarClienteAuto() {
+		const c = st.clienteAuto;
+		if (!c) return;
+		if (c.name && $("#f-nom") && !$("#f-nom").value.trim()) { $("#f-nom").value = c.name; nomAuto = c.name; }
+		const lleno = { dep: "", ciu: "", dir: "", cp: "" };
+		// Reemplaza el bloque de dirección completo para evitar mezclar datos previos con los del cliente recurrente.
+		if ($("#f-dep")) {
+			const hayDep = !!(c.state && [...$("#f-dep").options].some((o) => o.value === c.state));
+			$("#f-dep").value = hayDep ? c.state : "";
+			pintarCiudades();
+			lleno.dep = $("#f-dep").value;
+		}
+		if ($("#f-ciu")) {
+			$("#f-ciu").value = c.city || "";
+			if (c.city) fijarCiudad();
+			lleno.ciu = $("#f-ciu").value.trim();
+		}
+		if ($("#f-dir")) { $("#f-dir").value = c.address || ""; lleno.dir = $("#f-dir").value.trim(); }
+		if ($("#f-cp")) { $("#f-cp").value = c.postcode || ""; lleno.cp = $("#f-cp").value.trim(); }
+		dirAuto = lleno.dep || lleno.ciu || lleno.dir || lleno.cp ? lleno : null;
+		if (c.tax_id && $("#f-doc") && !$("#f-doc").value.trim()) { $("#f-doc").value = c.tax_id; docAuto = c.tax_id; }
+		pintarClienteAuto();
+		programarEnvio();
+		programarBorradorVenta();
+	}
+	function pintarClienteAuto() {
+		const box = $("#f-cliente-auto");
+		if (!box) return;
+		const c = st.clienteAuto;
+		if (!c || !(c.orders_count > 0)) { box.hidden = true; box.innerHTML = ""; return; }
+		const pedidosTxt = sprintf(_n("%d previous order", "%d previous orders", c.orders_count, "dox-pos"), c.orders_count);
+		const resumen = clienteAutoResumen(c);
+		const falta = !!resumen && !clienteAutoCoincide(c);
+		box.hidden = false;
+		box.innerHTML = '<div class="ca-txt"><b>' + esc(__("Returning customer", "dox-pos")) + " · " + esc(pedidosTxt) + "</b>" +
+			(resumen ? "<span>" + esc(resumen) + "</span>" : "") + "</div>" +
+			(falta ? '<button type="button" class="mini" id="f-cli-fill">' + esc(__("Fill address", "dox-pos")) + "</button>" : "");
+		const btn = $("#f-cli-fill");
+		if (btn) btn.onclick = aplicarClienteAuto;
+	}
+	let saldoSeq = 0;
 	function programarSaldo() {
 		clearTimeout(saldoTimer);
+		const tel = $("#f-tel") ? $("#f-tel").value.trim() : "";
+		// Al cambiar el teléfono, soltamos al instante el saldo y datos del cliente anterior (evita carrera de 450 ms).
+		if (tel !== saldoPedido) {
+			saldoSeq++;
+			saldoPedido = "";
+			st.saldo = null;
+			st.otras = [];
+			st.usar = 0;
+			st.usarTodo = false;
+			st.clienteAuto = null;
+			soltarDocAuto();
+			soltarNomAuto();
+			soltarDirAuto();
+			pintarClienteAuto();
+			pintarSum();
+		}
 		saldoTimer = setTimeout(buscarSaldo, 450);
 	}
 	async function buscarSaldo() {
 		const tel = $("#f-tel").value.trim();
 		const digitos = tel.replace(/\D/g, "");
-		if (digitos.length < 7) { saldoPedido = ""; soltarDocAuto(); st.saldo = null; st.otras = []; st.usar = 0; pintarSum(); return; }
+		if (digitos.length < 7) { saldoSeq++; saldoPedido = ""; soltarDocAuto(); soltarNomAuto(); soltarDirAuto(); st.saldo = null; st.otras = []; st.usar = 0; st.usarTodo = false; st.clienteAuto = null; pintarClienteAuto(); pintarSum(); return; }
 		if (tel === saldoPedido) return;
-		if (saldoPedido) { st.usar = 0; soltarDocAuto(); } // Otro teléfono, otra clienta: su saldo y documento precargado no se arrastran.
+		if (saldoPedido) { st.usar = 0; st.usarTodo = false; st.clienteAuto = null; pintarClienteAuto(); soltarDocAuto(); soltarNomAuto(); soltarDirAuto(); } // Otro teléfono, otro cliente: su saldo y datos precargados no se arrastran.
+		const seq = ++saldoSeq;
 		saldoPedido = tel;
 		try {
 			const d = await api("credit?phone=" + encodeURIComponent(tel));
-			if ($("#f-tel").value.trim() !== tel) return; // Ya escribieron otro.
+			if (seq !== saldoSeq || $("#f-tel").value.trim() !== tel) return; // Ya escribieron otro.
 			st.saldo = d.balance > 0 ? d : null;
 			st.otras = Array.isArray(d.others) ? d.others : []; // Saldo en otras monedas (un añadido): solo se informa.
-			if (!st.saldo) st.usar = 0;
-			if (d.name && !$("#f-nom").value.trim()) $("#f-nom").value = d.name;
+			st.clienteAuto = d.customer && d.customer.orders_count > 0 ? d.customer : null;
+			if (!st.saldo) { st.usar = 0; st.usarTodo = false; }
+			if ($("#f-nom")) {
+				const curNom = $("#f-nom").value.trim();
+				if (d.name && (!curNom || curNom === nomAuto)) { $("#f-nom").value = d.name; nomAuto = d.name; }
+				else if (!d.name && curNom && curNom === nomAuto) { $("#f-nom").value = ""; nomAuto = ""; }
+			}
 			if ($("#f-doc")) {
 				const cur = $("#f-doc").value.trim();
 				if (d.tax_id && (!cur || cur === docAuto)) { $("#f-doc").value = d.tax_id; docAuto = d.tax_id; }
 				else if (!d.tax_id && cur && cur === docAuto) { $("#f-doc").value = ""; docAuto = ""; }
 			}
+			pintarClienteAuto();
 			pintarSum();
-		} catch (e) { saldoPedido = ""; }
+		} catch (e) { if (seq === saldoSeq) saldoPedido = ""; }
 	}
 	function pintarSaldo(t) {
 		const box = $("#f-saldo");
@@ -802,34 +939,107 @@
 		box.hidden = false;
 		if (!st.saldo) { box.innerHTML = otro; return; } // Solo en otra moneda: no se puede usar aquí, se informa.
 		const quien = st.saldo.name ? st.saldo.name.split(" ")[0] : "";
-		if (!st.usar) {
+		if (!st.usar && !st.usarTodo) {
 			box.innerHTML = "<span>" + esc(quien ? sprintf(__("%s has store credit", "dox-pos"), quien) : __("This customer has store credit", "dox-pos")) + " · <b>" + dinero(st.saldo.balance) + "</b>" + (otro ? "<br>" + otro : "") + '</span><button type="button" class="mini" id="f-saldo-usar">' + esc(__("Use it", "dox-pos")) + "</button>";
-			$("#f-saldo-usar").onclick = () => { st.usar = Math.min(st.saldo.balance, t.base); if (!st.usar) { toast(__("Add something to the sale first.", "dox-pos")); return; } pintarSum(); };
+			$("#f-saldo-usar").onclick = async () => {
+				if (cfg.tax_extra && (st.lineas.length || st.libres.length) && st.taxKey !== huellaImpuesto() && !sinRed()) await cargarImpuesto(true);
+				if (!st.saldo) return;
+				const tNow = totales();
+				if (!tNow.base) { toast(__("Add something to the sale first.", "dox-pos")); return; }
+				st.usarTodo = true;
+				st.usar = Math.min(st.saldo.balance, tNow.base);
+				pintarSum();
+			};
 			return;
 		}
 		box.innerHTML = '<label for="f-saldo-v">' + esc(sprintf(__("Paid with store credit (has %s)", "dox-pos"), dinero(st.saldo.balance))) + '</label><input id="f-saldo-v" inputmode="' + IM + '" value="' + esc(miles(t.cred)) + '"><button type="button" class="mini sec" id="f-saldo-no">' + esc(__("Do not use", "dox-pos")) + "</button>" + otro;
 		const inp = $("#f-saldo-v");
-		inp.addEventListener("input", () => { formatearMiles(inp); st.usar = num(inp.value); pintarSum(true); });
+		inp.addEventListener("input", () => { formatearMiles(inp); st.usarTodo = false; st.usar = num(inp.value); pintarSum(true); });
 		inp.addEventListener("change", () => pintarSum());
-		$("#f-saldo-no").onclick = () => { st.usar = 0; pintarSum(); };
+		$("#f-saldo-no").onclick = () => { st.usarTodo = false; st.usar = 0; pintarSum(); };
+	}
+	// ---------- impuesto en Vender (cuando los precios van sin impuesto: cfg.tax_extra) ----------
+	let taxTimer = null;
+	let taxSeq = 0;
+	function payloadImpuesto() {
+		const env = sinEnvio() ? 0 : num($("#f-env").value);
+		return {
+			lines: st.lineas.map((l) => ({ id: l.vid, qty: l.n })),
+			free: st.libres.map((l) => ({ price: l.price, qty: l.n })),
+			discount: num($("#f-desc").value),
+			shipping: env > 0 ? { cost: env, instance_id: st.rate ? st.rate.instance_id : 0 } : null,
+			customer: { state: $("#f-dep") ? $("#f-dep").value : "", city: ciudadDeLista(), postcode: codigoPostal() },
+		};
+	}
+	function huellaImpuesto() {
+		if (!cfg.tax_extra || (!st.lineas.length && !st.libres.length)) return "";
+		return JSON.stringify(payloadImpuesto());
+	}
+	function programarImpuesto() {
+		if (!cfg.tax_extra) return;
+		const key = huellaImpuesto();
+		if (!key) {
+			clearTimeout(taxTimer);
+			const habia = st.tax > 0 || st.taxPend;
+			st.tax = 0;
+			st.taxKey = "";
+			st.taxReq = "";
+			st.taxPend = false;
+			if (habia) pintarSum();
+			return;
+		}
+		if (key === st.taxKey || key === st.taxReq) return;
+		st.taxReq = key;
+		st.taxPend = true;
+		clearTimeout(taxTimer);
+		taxTimer = setTimeout(() => cargarImpuesto(false), 260);
+	}
+	async function cargarImpuesto(inmediato) {
+		if (!cfg.tax_extra) return;
+		clearTimeout(taxTimer);
+		const key = huellaImpuesto();
+		if (!key) { st.tax = 0; st.taxKey = ""; st.taxReq = ""; st.taxPend = false; return; }
+		if (!inmediato && key === st.taxKey) { st.taxPend = false; return; }
+		const seq = ++taxSeq;
+		st.taxReq = key;
+		st.taxPend = true;
+		try {
+			const q = await post("sale/quote", payloadImpuesto());
+			if (seq !== taxSeq) return;
+			st.tax = redondear(+(q && q.tax) || 0);
+			st.taxKey = key;
+			st.taxPend = false;
+			if (st.usarTodo && st.saldo) {
+				const sub = st.lineas.reduce((a, l) => a + l.n * (st.vars[l.vid] ? st.vars[l.vid].v.price : 0), 0) + st.libres.reduce((a, l) => a + l.n * l.price, 0);
+				const base = Math.max(0, redondear(sub - num($("#f-desc").value) + (sinEnvio() ? 0 : num($("#f-env").value)) + st.tax));
+				st.usar = Math.min(st.saldo.balance, base);
+			}
+			pintarSum();
+		} catch (e) {
+			if (seq === taxSeq) { st.taxPend = false; st.taxReq = ""; }
+		}
 	}
 	function totales() {
 		const sub = st.lineas.reduce((a, l) => a + l.n * (st.vars[l.vid] ? st.vars[l.vid].v.price : 0), 0) + st.libres.reduce((a, l) => a + l.n * l.price, 0);
 		const desc = num($("#f-desc").value);
 		const env = sinEnvio() ? 0 : num($("#f-env").value);
-		const base = Math.max(0, sub - desc + env);          // Lo que cuesta la venta (un abono no se paga con saldo).
+		const tax = cfg.tax_extra && (st.lineas.length || st.libres.length) ? redondear(st.tax || 0) : 0;
+		const base = Math.max(0, redondear(sub - desc + env + tax));          // Lo que cuesta la venta con impuesto (un abono no se paga con saldo).
 		const abono = st.abono ? st.abono.amount : 0;
-		const cred = redondear(Math.max(0, Math.min(st.usar || 0, base, st.saldo ? st.saldo.balance : 0)));
-		return { sub: sub, desc: desc, env: env, base: base, abono: abono, cred: cred, tot: base + abono - cred };
+		const usa = st.usarTodo && st.saldo ? Math.min(st.saldo.balance, base) : (st.usar || 0);
+		const cred = redondear(Math.max(0, Math.min(usa, base, st.saldo ? st.saldo.balance : 0)));
+		return { sub: sub, desc: desc, env: env, tax: tax, base: base, abono: abono, cred: cred, tot: redondear(base + abono - cred) };
 	}
 	const hayVenta = () => !!(st.lineas.length || st.libres.length || st.abono);
 	// escribiendo: el importe del saldo se está escribiendo, y su campo no se vuelve a pintar (se perdería el cursor).
 	function pintarSum(escribiendo) {
+		if (cfg.tax_extra && !escribiendo) programarImpuesto();
 		const t = totales();
 		$("#sum").innerHTML =
 			"<div><span>" + esc(__("Subtotal", "dox-pos")) + "</span><span>" + dinero(t.sub) + "</span></div>" +
 			(t.desc ? "<div><span>" + esc(__("Discount", "dox-pos")) + "</span><span>−" + dinero(t.desc) + "</span></div>" : "") +
 			(sinEnvio() ? "" : "<div><span>" + esc(__("Shipping", "dox-pos")) + "</span><span>" + dinero(t.env) + "</span></div>") +
+			(cfg.tax_extra && (t.tax > 0 || st.taxPend) ? "<div><span>" + esc(__("Tax", "dox-pos")) + "</span><span>" + (st.taxPend && !t.tax ? esc(__("Calculating\u2026", "dox-pos")) : dinero(t.tax)) + "</span></div>" : "") +
 			(t.abono ? "<div><span>" + esc(__("Deposit to store credit", "dox-pos")) + "</span><span>" + dinero(t.abono) + "</span></div>" : "") +
 			(t.cred ? "<div><span>" + esc(__("Paid with store credit", "dox-pos")) + "</span><span>−" + dinero(t.cred) + "</span></div>" : "") +
 			'<div class="tot"><span>' + esc(t.cred ? __("To pay", "dox-pos") : __("Total", "dox-pos")) + "</span><span>" + dinero(t.tot) + "</span></div>";
@@ -887,26 +1097,45 @@
 		const seq = ++envioSeq; // Si mientras tanto se pregunta otra vez, esta respuesta ya no vale.
 		const state = $("#f-dep").value;
 		const city = ciudadDeLista();
-		if (sinEnvio() || !st.lineas.length || (!state && !city && !codigoPostal())) {
+		const sinProductos = !(st.lineas.length || st.libres.length);
+		if (sinEnvio() || sinProductos || (!state && !city && !codigoPostal())) {
+			const sinDir = !state && !city && !codigoPostal();
+			const teniaTarifa = !!(st.rate || (envioRestaurado && envioRestaurado.rate));
 			st.rates = [];
 			st.rate = null;
 			st.sinTarifa = false;
 			envioRestaurado = null;
+			if ((teniaTarifa || ((sinDir || sinProductos) && $("#f-env") && num($("#f-env").value) > 0)) && $("#f-env")) {
+				$("#f-env").value = "0";
+				pintarSum();
+				clearTimeout(borrVentaTimer);
+				guardarBorradorVenta();
+			}
 			pintarEnvio();
 			return;
 		}
 		try {
-			const data = await post("shipping", { state: state, city: city, postcode: codigoPostal(), address: $("#f-dir").value.trim(), lines: st.lineas.map((l) => ({ id: l.vid, qty: l.n })) });
+			const data = await post("shipping", {
+				state: state,
+				city: city,
+				postcode: codigoPostal(),
+				address: $("#f-dir").value.trim(),
+				lines: st.lineas.map((l) => ({ id: l.vid, qty: l.n })),
+				free: st.libres.map((f) => ({ name: f.name, price: f.price, qty: f.n }))
+			});
 			if (seq !== envioSeq) return;
 			const rest = envioRestaurado;
+			const previa = st.rate;
 			envioRestaurado = null;
 			st.rates = data.rates || [];
 			st.sinTarifa = !st.rates.length; // Se preguntó y la tienda no cobra nada a ese destino: se dice, en vez de seguir pidiendo la ciudad.
 			const matchRest = rest && rest.rate ? st.rates.find((r) => (rest.rate.id && r.id === rest.rate.id) || (rest.rate.method_id && r.method_id === rest.rate.method_id && String(r.instance_id || 0) === String(rest.rate.instance_id || 0))) : null;
 			st.rate = matchRest || st.rates.find((r) => st.rate && r.id === st.rate.id) || st.rates[0] || null;
 			if (st.rate && !(rest && rest.mantenerCosto)) $("#f-env").value = miles(redondear(st.rate.cost)) || "0";
+			else if (!st.rate && previa && !(rest && rest.mantenerCosto) && $("#f-env")) $("#f-env").value = "0";
 			pintarEnvio();
 			pintarSum();
+			programarBorradorVenta();
 		} catch (e) {
 			if (e.message !== "sesion" && seq === envioSeq) { st.rates = []; st.sinTarifa = false; envioRestaurado = null; pintarEnvio(); } // No se sabe si cobra o no: no se dice que no.
 		}
@@ -1265,10 +1494,11 @@
 	];
 	const nombreTipo = (r) => { const t = tiposEnvio().find((x) => x.id === r.type); return t ? t.nombre : (r.label || ""); };
 	const nombreZona = (z) => (z.scope === "rest" ? __("Everywhere else", "dox-pos") : (z.name || z.where));
-	// Un importe sin los decimales cuando son ceros ("$6", no "$6.00"): en una fila estrecha se lee mejor.
+	// Un importe en moneda base sin los decimales cuando son ceros ("$6", no "$6.00"): las tarifas de WooCommerce van en moneda base (MB).
 	const dineroCorto = (n) => {
 		const v = Number(n) || 0;
-		return M.decimals > 0 && v === Math.round(v) ? dinero(v).replace(M.decimal + "0".repeat(M.decimals), "") : dinero(v);
+		const txt = MB.decimals > 0 && v === Math.round(v) ? dineroB(v).replace(MB.decimal + "0".repeat(MB.decimals), "") : dineroB(v);
+		return cfg.base_currency && cfg.base_currency !== CAJA ? txt + " " + cfg.base_currency : txt;
 	};
 	// Lo que dice una fila a la derecha: "$6", "from $150", "$6 to $16"...
 	function resumenCosto(r) {
@@ -1390,10 +1620,10 @@
 			},
 		};
 	}
-	// Un campo de importe, con el símbolo de la moneda dentro y del lado que lo pone la tienda.
+	// Un campo de importe en la moneda base de la tienda (WooCommerce guarda las tarifas de envío en moneda base, MB).
 	function campoImporte(id, valor, extra) {
-		const izq = String(M.pos).indexOf("left") === 0;
-		return '<span class="uwrap' + (izq ? " pre" : "") + '"><input id="' + id + '" inputmode="' + IM + '" autocomplete="off" placeholder="0" value="' + esc(valor === "" || valor == null ? "" : (miles(redondear(valor)) || "0")) + '"' + (extra || "") + "><i>" + esc(M.symbol) + "</i></span>";
+		const izq = String(MB.pos).indexOf("left") === 0;
+		return '<span class="uwrap' + (izq ? " pre" : "") + '"><input id="' + id + '" inputmode="' + IMB + '" autocomplete="off" placeholder="0" value="' + esc(valor === "" || valor == null ? "" : (milesB(redondearB(valor)) || "0")) + '"' + (extra || "") + "><i>" + esc(MB.symbol) + "</i></span>";
 	}
 	// Un costo: nuevo (r null, con su tipo) o uno que ya existe.
 	function vistaCosto(z, r, tipo) {
@@ -1426,16 +1656,16 @@
 				h += '<div class="grp"><label class="switch"><input type="checkbox" id="sh-on"' + (nuevo || r.enabled ? " checked" : "") + '><span class="switch-ui" aria-hidden="true"></span><span>' + esc(__("Offer it to customers", "dox-pos")) + "<i>" + esc(__("Off: it stays saved, but nobody sees it.", "dox-pos")) + "</i></span></label></div>" +
 					'<div class="sh-foot"><button type="button" class="go" id="sh-ok">' + esc(nuevo ? __("Add this cost", "dox-pos") : __("Save", "dox-pos")) + "</button>" + (nuevo || !r.editable ? "" : '<button type="button" class="sh-del" id="sh-del">' + esc(__("Delete this cost", "dox-pos")) + "</button>") + "</div>"; // Lo que aquí no se sabe volver a armar (una fórmula, el método de otro plugin) no se borra desde aquí: se apaga, que tiene vuelta.
 				el.innerHTML = h;
-				el.querySelectorAll(".uwrap input").forEach((i) => i.addEventListener("input", () => formatearMiles(i, true)));
+				el.querySelectorAll(".uwrap input").forEach((i) => i.addEventListener("input", () => formatearMiles(i, true, true)));
 				const caja = el.querySelector("#sh-tramos");
 				const leer = () => Array.from(caja.querySelectorAll(".tramo")).map((f) => ({ up_to: f.querySelector(".tw").value, cost: f.querySelector(".tc").value }));
-				// El precio de un tramo llega del servidor como número (6.5) y de los campos como texto con el formato de la
-				// tienda ("6,5"): num() solo sabe leer lo segundo, y con punto de miles un 6.5 pasado por él sería 65.
+				// El precio de un tramo llega del servidor como número (6.5) y de los campos como texto en moneda base:
+				// numB() usa los decimales de la moneda base (MB), evitando multiplicar ×100 cuando la caja está en zona sin decimales.
 				const pintarTramos = (foco) => {
 					caja.innerHTML = tramos.map((x, i) => '<div class="tramo"><span class="tl">' + esc(__("Up to", "dox-pos")) + '</span><span class="uwrap"><input class="tw" inputmode="decimal" autocomplete="off" aria-label="' + esc(sprintf(__("Weight of range %d", "dox-pos"), i + 1)) + '" value="' + esc(verMedida(medida(x.up_to))) + '"><i>' + esc(u) + "</i></span>" +
-						campoImporte("sh-t" + i, x.cost === "" ? "" : (typeof x.cost === "number" ? x.cost : num(x.cost)), ' class="tc" aria-label="' + esc(sprintf(__("Price of range %d", "dox-pos"), i + 1)) + '"') +
+						campoImporte("sh-t" + i, x.cost === "" ? "" : (typeof x.cost === "number" ? x.cost : numB(x.cost)), ' class="tc" aria-label="' + esc(sprintf(__("Price of range %d", "dox-pos"), i + 1)) + '"') +
 						'<button type="button" class="tx" data-i="' + i + '" aria-label="' + esc(sprintf(__("Remove range %d", "dox-pos"), i + 1)) + '">' + IC.minus + "</button></div>").join("");
-					caja.querySelectorAll(".tc").forEach((i) => i.addEventListener("input", () => formatearMiles(i, true))); // Un tramo puede costar cero.
+					caja.querySelectorAll(".tc").forEach((i) => i.addEventListener("input", () => formatearMiles(i, true, true))); // Un tramo puede costar cero.
 					caja.querySelectorAll("input").forEach((i) => i.addEventListener("input", () => { i.closest(".tramo").classList.remove("bad"); el.querySelector("#sh-terr").hidden = true; }));
 					caja.querySelectorAll(".tx").forEach((b) => { b.onclick = () => { tramos = leer(); tramos.splice(+b.dataset.i, 1); pintarTramos(); }; });
 					if (foco) { const f = caja.querySelectorAll(".tw"); if (f.length) f[f.length - 1].focus(); }
@@ -1449,8 +1679,8 @@
 					if (nuevo) body.type = t;
 					if (nuevo || r.editable) {
 						body.title = el.querySelector("#sh-nom").value.trim() || def.titulo;
-						if (t === "flat" || t === "pickup") body.cost = num(el.querySelector("#sh-cost").value);
-						else if (t === "free") body.min = num(el.querySelector("#sh-min").value);
+						if (t === "flat" || t === "pickup") body.cost = numB(el.querySelector("#sh-cost").value);
+						else if (t === "free") body.min = numB(el.querySelector("#sh-min").value);
 						else {
 							const filas = leer().filter((f) => f.up_to.trim() || f.cost.trim());
 							const over = el.querySelector("#sh-over").value.trim();
@@ -1466,9 +1696,9 @@
 							const malas = Array.from(caja.querySelectorAll(".tramo")).filter((f) => { const w = f.querySelector(".tw").value.trim(), c = f.querySelector(".tc").value.trim(); return (w || c) && (!medida(w) || !c); });
 							if (malas.length) { avisar(__("Every range needs its weight and its price.", "dox-pos"), malas); return; }
 							if (!filas.length && !over) { avisar(__("Add at least one weight range with its price.", "dox-pos")); return; }
-							body.tiers = filas.map((f) => [medida(f.up_to), num(f.cost)]);
-							body.over = over ? num(over) : "";
-							body.extra = el.querySelector("#sh-extra").value.trim() ? num(el.querySelector("#sh-extra").value) : "";
+							body.tiers = filas.map((f) => [medida(f.up_to), numB(f.cost)]);
+							body.over = over ? numB(over) : "";
+							body.extra = el.querySelector("#sh-extra").value.trim() ? numB(el.querySelector("#sh-extra").value) : "";
 						}
 					}
 					mandarCostos(e.currentTarget, __("Saving…", "dox-pos"), () => post("shipping/zones/" + z.id + "/rates" + (nuevo ? "" : "/" + r.id), body), nuevo ? 2 : 1);
@@ -1588,10 +1818,19 @@
 			$("#f-tel").focus();
 			return;
 		}
+		if (cfg.tax_extra && (st.lineas.length || st.libres.length) && st.taxKey !== huellaImpuesto() && !sinRed()) {
+			await cargarImpuesto(true);
+		}
 		const tt = totales();
-		if ((st.abono || tt.cred) && !$("#f-tel").value.trim()) {
+		const telActual = $("#f-tel").value.trim();
+		if ((st.abono || tt.cred) && !telActual) {
 			toast(__("Write the customer’s phone: the store credit is kept under it.", "dox-pos"));
 			$("#f-tel").focus();
+			return;
+		}
+		if (tt.cred && telActual !== saldoPedido) {
+			st.usar = 0; st.usarTodo = false; st.saldo = null; pintarSum();
+			toast(__("The phone number changed: check the customer’s store credit before charging.", "dox-pos"));
 			return;
 		}
 		// El saldo se mira y se gasta en la tienda en ese momento: sin señal no se puede.
@@ -1607,7 +1846,7 @@
 		st.ocupado = true;
 		pintarSum();
 		const soltar = ocupar(hold ? $("#apartar") : $("#reg"), hold ? __("Putting on layaway\u2026", "dox-pos") : __("Recording\u2026", "dox-pos"));
-		const conEnvio = !sinEnvio() && (st.rate || num($("#f-env").value) > 0);
+		const conEnvio = !sinEnvio() && (st.lineas.length || st.libres.length) && (st.rate || num($("#f-env").value) > 0);
 		const payload = {
 			ref: uuid(),
 			hold: hold,
@@ -1617,6 +1856,7 @@
 			free: st.libres.map((l) => ({ name: l.name, price: l.price, qty: l.n, image: l.image || 0 })),
 			deposit: st.abono ? { name: st.abono.name, amount: st.abono.amount } : null,
 			credit: tt.cred,
+			credit_all: !!(st.usarTodo && tt.cred > 0),
 			channel: st.canal,
 			payment: st.pago,
 			discount: num($("#f-desc").value),
@@ -1688,13 +1928,23 @@
 		st.saldo = null;
 		st.otras = [];
 		st.usar = 0;
+		st.usarTodo = false;
+		st.tax = 0;
+		st.taxKey = "";
+		st.taxReq = "";
+		st.taxPend = false;
+		st.clienteAuto = null;
+		pintarClienteAuto();
 		saldoPedido = "";
 		st.rate = null;
 		st.rates = [];
 		st.sinTarifa = false;
 		envioRestaurado = null;
 		["#f-nom", "#f-tel", "#f-doc", "#f-dir", "#f-nota", "#f-ciu", "#f-cp"].forEach((s) => { if ($(s)) $(s).value = ""; });
+		if ($("#f-dep")) { $("#f-dep").value = ""; pintarCiudades(); }
 		docAuto = "";
+		nomAuto = "";
+		dirAuto = null;
 		ponerOtroDia(false);
 		$("#f-desc").value = "0";
 		$("#f-env").value = "0";
@@ -1792,13 +2042,13 @@
 			wa();
 		} else if (p.status === "por_enviar") {
 			btn(__("Mark as shipped", "dox-pos"), false, () => modalEnvio(p));
-			// Ya pagado: anularlo no devuelve el dinero, y hay que decirlo antes (se confunde con cerrar la ventana).
-			btn(__("Cancel", "dox-pos"), true, () => confirmar(sprintf(p.paid && !p.cod ? __("Cancel order #%s? The stock goes back. What they paid is not refunded here: give it back yourself if needed.", "dox-pos") : __("Cancel order #%s? The stock goes back.", "dox-pos"), p.number), () => accion(p, "cancel")));
+			// Ya pagado: anularlo no devuelve el dinero, y si ya acreditó saldo a favor por devolución no se puede cancelar.
+			if (!(p.credit_returned > 0)) btn(__("Cancel", "dox-pos"), true, () => confirmar(sprintf(p.paid && !p.cod ? __("Cancel order #%s? The stock goes back. What they paid is not refunded here: give it back yourself if needed.", "dox-pos") : __("Cancel order #%s? The stock goes back.", "dox-pos"), p.number), () => accion(p, "cancel")));
 			wa();
 		} else if (p.status === "enviado") {
 			btn(__("Mark as delivered", "dox-pos"), false, () => confirmar(sprintf(__("Mark order #%s as delivered? The order is closed.", "dox-pos"), p.number), () => accion(p, "delivered")));
 			// Anular algo ya enviado solo lo puede quien administra (el servidor lo exige igual); el dinero no se devuelve desde aquí.
-			if (cfg.credit && cfg.credit.manage) btn(__("Cancel", "dox-pos"), true, () => confirmar(sprintf(p.paid && !p.cod ? __("Cancel order #%s? It was already shipped. The stock goes back. What they paid is not refunded here: give it back yourself if needed.", "dox-pos") : __("Cancel order #%s? It was already shipped. The stock goes back.", "dox-pos"), p.number), () => accion(p, "cancel")));
+			if (cfg.credit && cfg.credit.manage && !(p.credit_returned > 0)) btn(__("Cancel", "dox-pos"), true, () => confirmar(sprintf(p.paid && !p.cod ? __("Cancel order #%s? It was already shipped. The stock goes back. What they paid is not refunded here: give it back yourself if needed.", "dox-pos") : __("Cancel order #%s? It was already shipped. The stock goes back.", "dox-pos"), p.number), () => accion(p, "cancel")));
 			wa();
 		}
 	}
@@ -2009,8 +2259,11 @@
 		if (d.sku) h += "<span>" + esc(__("Code", "dox-pos")) + '</span><span><span class="sku">' + esc(d.sku) + "</span></span>";
 		h += "<span>" + esc(__("Price", "dox-pos")) + "</span><span>" + rango(d.price_min, d.price_max) + "</span>";
 		if (d.cost !== undefined) { // El costo y lo que deja cada unidad: solo quien administra.
-			let costo = d.cost === null ? '<span class="sub">' + esc(__("no cost", "dox-pos")) + "</span>" : (d.cost === "" ? rango(d.cost_min, d.cost_max) : dinero(d.cost));
-			if (d.cost > 0 && d.price_max > 0 && d.price_min === d.price_max) costo += " · " + pildoraGanancia(d.price_max - d.cost, Math.round((d.price_max - d.cost) / d.price_max * 100));
+			const monCosto = d.cost_currency || cfg.base_currency || "";
+			const mismaMon = !monCosto || !cfg.currency || monCosto.toUpperCase() === cfg.currency.toUpperCase();
+			let costo = enMoneda(mismaMon ? "" : monCosto, () => (d.cost === null ? '<span class="sub">' + esc(__("no cost", "dox-pos")) + "</span>" : (d.cost === "" ? rango(d.cost_min, d.cost_max) : dinero(d.cost))));
+			// Solo restamos precio - costo cuando ambos están en la misma moneda (en zonas con otra moneda nunca se restan monedas distintas).
+			if (mismaMon && d.cost > 0 && d.price_max > 0 && d.price_min === d.price_max) costo += " · " + pildoraGanancia(d.price_max - d.cost, Math.round((d.price_max - d.cost) / d.price_max * 100));
 			h += "<span>" + esc(__("Cost", "dox-pos")) + "</span><span>" + costo + "</span>";
 		}
 		if (d.categories && d.categories.length) h += "<span>" + esc(__("Category", "dox-pos")) + "</span><span>" + esc(d.categories.join(", ")) + "</span>";
@@ -2030,10 +2283,11 @@
 		}
 		if (d.description) h += '<p class="sub pc-desc">' + esc(d.description) + "</p>";
 		h += "</div>";
-		h += '<div class="mbtn stick odb"><div class="oda">' + (d.editable && hayProducto() ? '<button type="button" class="mini" id="m-edit">' + esc(__("Edit", "dox-pos")) + "</button>" : "") + (d.url ? '<a class="mini sec" href="' + esc(d.url) + '" target="_blank" rel="noopener">' + esc(__("View in the store", "dox-pos")) + "</a>" : "") + '</div><button type="button" class="go alt" id="m-no">' + esc(__("Close", "dox-pos")) + "</button></div>";
+		h += '<div class="mbtn stick odb"><div class="oda">' + (d.editable && hayProducto() ? '<button type="button" class="mini" id="m-edit">' + esc(__("Edit", "dox-pos")) + '</button><button type="button" class="mini sec" id="m-dup">' + esc(__("Create similar", "dox-pos")) + "</button>" : "") + (d.url ? '<a class="mini sec" href="' + esc(d.url) + '" target="_blank" rel="noopener">' + esc(__("View in the store", "dox-pos")) + "</a>" : "") + '</div><button type="button" class="go alt" id="m-no">' + esc(__("Close", "dox-pos")) + "</button></div>";
 		modal(h, "wide");
 		$("#m-no").onclick = cerrarModal;
 		if ($("#m-edit")) $("#m-edit").onclick = () => { cerrarModal(); editarDesdeLista(d.id); };
+		if ($("#m-dup")) $("#m-dup").onclick = () => { cerrarModal(); duplicarDesdeLista(d.id); };
 	}
 	function pintarPedidos() {
 		const tb = $("#tped");
@@ -2180,7 +2434,8 @@
 					limpiar();
 					await Promise.all([refrescarStock(), cargarEntradas()]);
 					const ch = (d.entry.cost_changes || []).length;
-					toast(sprintf(_n("Entry saved. The stock went up by %d unit.", "Entry saved. The stock went up by %d units.", d.entry.units, "dox-pos"), d.entry.units) + (ch ? " " + sprintf(_n("The average cost changed on %d product.", "The average cost changed on %d products.", ch, "dox-pos"), ch) : ""));
+					const msg = sprintf(_n("Entry saved. The stock went up by %d unit.", "Entry saved. The stock went up by %d units.", d.entry.units, "dox-pos"), d.entry.units) + (ch ? " " + sprintf(_n("The average cost changed on %d product.", "The average cost changed on %d products.", ch, "dox-pos"), ch) : "");
+					toast(msg, typeof window.DoxPOSTicket === "function" && d.entry && d.entry.id ? { texto: __("Print labels", "dox-pos"), fn: () => imprimirEtiquetasEntrada(d.entry.id) } : null);
 				}
 			} catch (e) {
 				if (e.red) {
@@ -2209,13 +2464,35 @@
 			'<div class="mbtn"><button type="button" class="go" id="m-ok">' + esc(__("Write off", "dox-pos")) + '</button><button type="button" class="go alt" id="m-no">' + esc(__("Cancel", "dox-pos")) + "</button></div>");
 		$("#m-no").onclick = cerrarModal;
 		$("#m-ok").onclick = async () => {
-			const payload = { reason: $("#m-bmot").value, note: $("#m-bnota").value.trim(), lines: st.entrada.map((l) => ({ id: l.vid, qty: l.n, cost: l.c || "", real: l.real || 0 })) };
+			// Si la etiqueta preseleccionada para entrada tiene 0 piezas, no la forzamos en la baja: elegimos una con piezas (> 0).
+			const payload = {
+				ref: uuid(),
+				reason: $("#m-bmot").value,
+				note: $("#m-bnota").value.trim(),
+				lines: st.entrada.map((l) => {
+					const d = st.vars[l.vid];
+					let real = l.real || 0;
+					if (d && d.v && d.v.split && Array.isArray(d.v.split.reals)) {
+						const cur = d.v.split.reals.find((r) => r.id === real);
+						if (!cur || !(cur.qty > 0)) {
+							const con = d.v.split.reals.find((r) => r.qty > 0);
+							real = con ? con.id : 0;
+						}
+					}
+					return { id: l.vid, qty: l.n, cost: l.c || "", real: real };
+				})
+			};
+			// Reintentar la misma baja tras un corte manda la misma referencia para nunca descontar dos veces.
+			const huellaBaja = JSON.stringify(Object.assign({}, payload, { ref: "" }));
+			if (st.refBaja && st.refBaja[0] === huellaBaja) payload.ref = st.refBaja[1];
+			else st.refBaja = [huellaBaja, payload.ref];
 			cerrarModal();
 			st.ocupado = true;
 			pintarSum();
 			const soltar = ocupar($("#baja2"), __("Saving\u2026", "dox-pos"));
 			try {
 				const r = await post("writeoffs", payload);
+				st.refBaja = null;
 				st.entrada = [];
 				$("#e-nota").value = "";
 				pintarTodo();
@@ -2271,6 +2548,16 @@
 				'<span class="v">+' + e.units + "</span>";
 			li.querySelectorAll("button.epz").forEach((b) => { b.onclick = () => verProducto(+b.dataset.pid); });
 			if (e.status === "ok") {
+				const acts = document.createElement("span");
+				acts.className = "eacts";
+				if (typeof window.DoxPOSTicket === "function") {
+					const bEt = document.createElement("button");
+					bEt.type = "button";
+					bEt.className = "undo";
+					bEt.textContent = __("Print labels", "dox-pos");
+					bEt.onclick = () => imprimirEtiquetasEntrada(e.id, bEt);
+					acts.appendChild(bEt);
+				}
 				const b = document.createElement("button");
 				b.type = "button";
 				b.className = "undo";
@@ -2284,14 +2571,32 @@
 						if (err.message !== "sesion") toast(err.message);
 					}
 				});
-				li.appendChild(b);
+				acts.appendChild(b);
+				li.appendChild(acts);
 			}
 			ul.appendChild(li);
 		});
+		pintarCestas();
 	}
 
 	// ---------- autoguardado de la venta en curso (sobrevive cambios a WhatsApp en celular) ----------
-	const BORR_VENTA = "dox_pos_borrador_venta:" + (cfg.url || "") + ":" + (cfg.user_id || cfg.user || "");
+	// Prefijo dinámico por sitio y actor efectivo (PIN o sesión WP) para que en equipos compartidos no se mezclen borradores ni cola offline.
+	const memScope = () => {
+		const pinOn = !!(cfg.counter && cfg.counter.pro && cfg.counter.pro.pin_on);
+		if (pinOn) {
+			if (!cfg.user_id) return ""; // Pantalla bloqueada por PIN: no leer ni pisar borradores ni colas de otro cajero.
+			// Si el navegador mandó una cookie PIN vieja en una pestaña nueva sin sessionStorage vigente, tampoco leemos borradores ni cola.
+			try {
+				const raw = sessionStorage.getItem("dox_pos_cashier");
+				const c = raw ? JSON.parse(raw) : null;
+				if (!c || !c.token || !(c.exp * 1000 > Date.now())) return "";
+			} catch (e) { return ""; }
+		}
+		return (cfg.url || "") + ":" + (cfg.user_id || cfg.user || "");
+	};
+	const borrVentaKey = () => { const sc = memScope(); return sc ? "dox_pos_borrador_venta:" + sc : ""; };
+	const colaKey = () => { const sc = memScope(); return sc ? "dox_pos_cola:" + sc : ""; };
+	const borradorKey = () => { const sc = memScope(); return sc ? "dox_pos_borrador:" + sc : ""; };
 	let borrVentaTimer = 0;
 	let restaurandoVenta = false;
 	function snapshotVars(lineas) {
@@ -2301,10 +2606,14 @@
 	}
 	function borrarBorradorVenta() {
 		clearTimeout(borrVentaTimer);
-		try { localStorage.removeItem(BORR_VENTA); } catch (e) { /* sin memoria */ }
+		const k = borrVentaKey();
+		if (!k) return;
+		try { localStorage.removeItem(k); } catch (e) { /* sin memoria */ }
 	}
 	function guardarBorradorVenta() {
 		if (restaurandoVenta || cfg.counter_only || !$("#f-nom")) return;
+		const k = borrVentaKey();
+		if (!k) return;
 		const nom = $("#f-nom").value;
 		const tel = $("#f-tel") ? $("#f-tel").value : "";
 		const doc = $("#f-doc") ? $("#f-doc").value : "";
@@ -2318,7 +2627,7 @@
 		const tiene = st.lineas.length || st.libres.length || st.abono || nom.trim() || tel.trim() || doc.trim() || dir.trim() || nota.trim();
 		if (!tiene) { borrarBorradorVenta(); return; }
 		try {
-			localStorage.setItem(BORR_VENTA, JSON.stringify({
+			localStorage.setItem(k, JSON.stringify({
 				at: Date.now(),
 				lineas: st.lineas,
 				libres: st.libres,
@@ -2328,6 +2637,9 @@
 				pago: st.pago,
 				rate: st.rate ? { id: st.rate.id, method_id: st.rate.method_id, instance_id: st.rate.instance_id } : null,
 				refVenta: st.refVenta || null,
+				nomAuto: nomAuto || "",
+				docAuto: docAuto || "",
+				dirAuto: dirAuto || null,
 				nom, tel, doc, dep, ciu, dir, cp, nota, desc, env,
 			}));
 		} catch (e) { /* sin memoria */ }
@@ -2340,7 +2652,9 @@
 	function restaurarBorradorVenta() {
 		if (cfg.counter_only || !$("#f-nom")) return;
 		let b = null;
-		try { b = JSON.parse(localStorage.getItem(BORR_VENTA) || "null"); } catch (e) { b = null; }
+		const k = borrVentaKey();
+		if (!k) return;
+		try { b = JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { b = null; }
 		if (!b || !b.at || Date.now() - b.at > 86400000) { borrarBorradorVenta(); return; }
 		restaurandoVenta = true;
 		try {
@@ -2361,6 +2675,9 @@
 			if ($("#f-nota")) $("#f-nota").value = b.nota || "";
 			if ($("#f-desc") && b.desc !== undefined) $("#f-desc").value = b.desc;
 			if ($("#f-env") && b.env !== undefined) $("#f-env").value = b.env;
+			nomAuto = typeof b.nomAuto === "string" ? b.nomAuto : "";
+			docAuto = typeof b.docAuto === "string" ? b.docAuto : "";
+			dirAuto = b.dirAuto && typeof b.dirAuto === "object" ? b.dirAuto : null;
 			if (b.rate || (b.env !== undefined && String(b.env).trim() !== "")) envioRestaurado = { rate: b.rate || null, mantenerCosto: true };
 			if (b.tel && b.tel.trim()) programarSaldo();
 			if (st.lineas.length || st.libres.length || st.abono) toast(__("Restored the sale in progress.", "dox-pos"));
@@ -2370,13 +2687,16 @@
 	}
 
 	// ---------- cola sin señal: lo que no pudo salir se guarda en el teléfono y se reintenta ----------
-	const COLA = "dox_pos_cola";
 	function leerCola() {
-		try { return JSON.parse(localStorage.getItem(COLA) || "[]"); } catch (e) { return []; }
+		const k = colaKey();
+		if (!k) return [];
+		try { return JSON.parse(localStorage.getItem(k) || "[]"); } catch (e) { return []; }
 	}
 	function guardarCola(c) {
+		const k = colaKey();
+		if (!k) return false;
 		try {
-			localStorage.setItem(COLA, JSON.stringify(c));
+			localStorage.setItem(k, JSON.stringify(c));
 			pintarCola();
 			return true;
 		} catch (e) {
@@ -2524,6 +2844,8 @@
 			if (conErr > 0) {
 				txt += esc(sprintf(_n("%d record could not be sent and is still saved on this phone.", "%d records could not be sent and are still saved on this phone.", conErr, "dox-pos"), conErr));
 				if (pend > 0) txt += " " + esc(sprintf(_n("%d more waiting.", "%d more waiting.", pend, "dox-pos"), pend));
+			} else if (st.pinPausa) {
+				txt += esc(sprintf(_n("%d record kept on this phone", "%d records kept on this phone", n, "dox-pos"), n)) + " · " + esc(__("Enter your PIN to send queued records.", "dox-pos"));
 			} else {
 				txt += esc(sprintf(_n("%d record kept on this phone", "%d records kept on this phone", n, "dox-pos"), n)) + esc(conectado ? __(", sending\u2026", "dox-pos") : __("; they go in on their own when the connection is back.", "dox-pos"));
 			}
@@ -2536,9 +2858,9 @@
 		const bv = $("#cola-ver");
 		if (bv) bv.onclick = modalCola;
 		const b = $("#cola-reintentar");
-		if (b) b.onclick = () => vaciarCola();
+		if (b) b.onclick = () => vaciarCola(null, true);
 	}
-	async function vaciarCola(soloId) {
+	async function vaciarCola(soloId, manual) {
 		if (st.sincronizando) { pintarCola(); return; }
 		const ini = leerCola();
 		const listaIni = soloId ? ini.filter((x) => x.id === soloId) : ini.filter((x) => !x.error);
@@ -2573,6 +2895,12 @@
 				else toast(sprintf(__("Sale recorded: order #%s.", "dox-pos"), d.order.number));
 			} catch (e) {
 				if (e.red || e.message === "sesion") break; // sigue sin señal: se espera
+				// Pantalla bloqueada por PIN (423): se pausa la cola sin marcar los registros como error permanente.
+				if (e.status === 423 || e.code === "dox_pos_pin") {
+					st.pinPausa = true;
+					if ((soloId || manual) && e.message) toast(e.message);
+					break;
+				}
 				// Un fallo del servidor o de lo que hay en medio (5xx, 429, HTML de Cloudflare, un error sin código HTTP):
 				// no es que la tienda lo rechazara, así que se conserva y se reintenta (la ref evita duplicados).
 				if (e.sinJson || e.status === undefined || e.status >= 500 || e.status === 429) break;
@@ -2646,7 +2974,7 @@
 		const states = cfg.states || {};
 		sel.innerHTML = '<option value="">' + esc(cfg.state_label || __("State", "dox-pos")) + "</option>" +
 			Object.keys(states).map((k) => '<option value="' + esc(k) + '">' + esc(states[k]) + "</option>").join("");
-		sel.onchange = () => { pintarCiudades(); fijarCiudad(); programarEnvio(); };
+		sel.onchange = () => { pintarCiudades(); fijarCiudad(); programarEnvio(); programarImpuesto(); };
 	}
 	// Las ciudades del departamento elegido, si el sitio tiene Colciudades.
 	function pintarCiudades() {
@@ -2822,7 +3150,7 @@
 				(tt.cred ? fila(__("Paid with store credit", "dox-pos"), "−" + dinero(tt.cred)) : "") +
 				(dep ? fila(__("Deposit now", "dox-pos"), "−" + dinero(dep)) : "") +
 				'<div class="tot"><span>' + esc(__("Left to pay", "dox-pos")) + "</span><span>" + dinero(Math.max(0, falta0 - dep)) + "</span></div>" +
-				(cfg.tax_extra ? '<p class="sub">' + esc(__("Plus tax: the exact amount is calculated when the layaway is saved.", "dox-pos")) + "</p>" : "");
+				(cfg.tax_extra && st.taxKey !== huellaImpuesto() ? '<p class="sub">' + esc(__("Plus tax: the exact amount is calculated when the layaway is saved.", "dox-pos")) + "</p>" : "");
 		};
 		// La tarjeta de la ventana es la misma para todas: al cerrarse esta, el oyente se quita solo
 		// (seguía vivo: fallaba en cada tecla de las ventanas siguientes, como la de etiquetas, y en un
@@ -2835,8 +3163,8 @@
 			const h = plazo();
 			if (h === null) { toast(__("Write how long the layaway lasts.", "dox-pos")); $("#pz-n").focus(); return; }
 			const a = abono();
-			// Con impuesto aparte, el tope lo pone la tienda al guardar (aquí no se sabe el impuesto).
-			if (a && !cfg.tax_extra && a.amount > falta0 + 0.00001) { toast(sprintf(__("The deposit cannot be more than what is left to pay (%s).", "dox-pos"), dinero(falta0))); return; }
+			// Con impuesto aparte sin cotizar todavía, el tope lo pone la tienda al guardar.
+			if (a && (!cfg.tax_extra || st.taxKey === huellaImpuesto()) && a.amount > falta0 + 0.00001) { toast(sprintf(__("The deposit cannot be more than what is left to pay (%s).", "dox-pos"), dinero(falta0))); return; }
 			cerrarModal();
 			cerrar(true, { hours: h, deposit: a && a.amount > 0 ? a : null });
 		};
@@ -3448,10 +3776,16 @@
 		a14: { page: "A4", cols: 2, rows: 7, w: 99.1, h: 38.1, top: 15.15, side: 4.65, gap: 2.5, txt: () => __("14 per sheet, 99.1 × 38.1 mm (Avery L7163)", "dox-pos") },
 	};
 	const MEM_HOJA = "dox_pos_label_sheet"; // La hoja que usa este equipo: la próxima vez sale la misma.
+	const MEM_ET_MODO = "dox_pos_label_mode"; // Por variación (talla/color) o por producto.
 	const hojaInicial = () => {
 		let h = "";
 		try { h = localStorage.getItem(MEM_HOJA) || ""; } catch (e) { /* sin memoria */ }
 		return HOJAS[h] ? h : cfg.paper === "a4" ? "a21" : "l30";
+	};
+	const modoEtInicial = () => {
+		let m = "";
+		try { m = localStorage.getItem(MEM_ET_MODO) || ""; } catch (e) { /* sin memoria */ }
+		return m === "prod" ? "prod" : "var";
 	};
 	const hayDe = (v) => (v.stock === null || v.stock === undefined ? v.status !== "outofstock" : v.stock > 0);
 	// Las tallas que hay, agrupadas por color si tiene colores: "Negro: 36, 37 · Café: 38".
@@ -3474,22 +3808,40 @@
 		const min = Math.min(...ps), max = Math.max(...ps);
 		return min === max ? dinero(min) : sprintf(__("from %s", "dox-pos"), dinero(min));
 	}
-	// La referencia que va en el código de barras: la del producto, o la de su única talla si es simple.
+	// La referencia que va en el código de barras: la de la variación (en modo por variación) o la del producto.
 	const skuEtiqueta = (p) => String(p.sku || (p.type !== "variable" && p.variations && p.variations[0] ? p.variations[0].sku : "") || "");
+	const skuItemEtiqueta = (x) => (x.kind === "var" ? String(x.sku || x.parent_sku || "") : skuEtiqueta(x.p));
 	// Tres tamaños de letra según el alto de la etiqueta: en las de 1 pulgada la referencia y las tallas van en una línea.
 	const tallaDe = (H) => (H.h < 30 ? "s" : H.h >= 45 ? "l" : "m");
 	const PAD = { s: [1.3, 2.2], m: [2.4, 3.2], l: [3.5, 4.5] }; // mm: arriba y abajo, a los lados.
-	function etiquetaHtml(p, T, H) {
+	function etiquetaHtml(item, T, H) {
 		const t0 = tallaDe(H);
-		const sku = skuEtiqueta(p);
+		const esVar = item && item.kind === "var";
+		const p = esVar ? item : (item && item.p ? item.p : item);
+		const sku = esVar ? String(item.sku || item.parent_sku || "") : skuEtiqueta(p);
 		let bc = "";
 		if (sku && /^[\x20-\x7E]+$/.test(sku)) { // El código de barras (Code 128) solo lleva letras, números y signos básicos.
 			const svg = T.codigo(sku), m = svg.match(/viewBox="0 0 (\d+)/);
 			const ancho = Math.min(H.w - 2 * PAD[t0][1], (m ? +m[1] : 120) * 0.33); // 0,33 mm por barra fina: la cámara del celular lo lee bien.
 			bc = '<div class="bc" style="width:' + ancho.toFixed(1) + 'mm">' + svg + "</div>";
 		}
-		const t = tallasEtiqueta(p);
 		const ref = sku ? sprintf(__("Ref. %s", "dox-pos"), sku) : "";
+		if (esVar) {
+			const precio = item.price > 0 ? dinero(item.price) : "";
+			const vtxt = item.variant || "";
+			let medio = "";
+			if (t0 === "s") {
+				const partes = [];
+				if (vtxt) partes.push("<b>" + esc(vtxt) + "</b>");
+				if (ref) partes.push(esc(ref));
+				if (partes.length) medio = '<div class="ref">' + partes.join(" · ") + "</div>";
+			} else {
+				if (vtxt) medio += '<div class="var">' + esc(vtxt) + "</div>";
+				if (ref) medio += '<div class="ref">' + esc(ref) + "</div>";
+			}
+			return '<div class="et"><div class="a"><span class="nom">' + esc(item.name) + '</span><span class="pre">' + esc(precio) + "</span></div>" + medio + bc + "</div>";
+		}
+		const t = tallasEtiqueta(p);
 		const vs = p.variations || [];
 		const soloColor = p.type === "variable" && !vs.some((v) => v.talla || v.fila); // Varía solo por color: no son tallas.
 		const otra = p.type === "variable" && !vs.some((v) => v.talla) && vs.some((v) => v.fila); // Varía por otra cosa (capacidad): sin título.
@@ -3503,10 +3855,10 @@
 		const H = HOJAS[formato] || HOJAS.l30, n = H.cols * H.rows, t0 = tallaDe(H);
 		const celdas = [];
 		for (let i = 1; i < desde; i++) celdas.push('<div class="c"></div>'); // Las que ya se usaron de una hoja empezada.
-		lista.forEach((x) => { const h = etiquetaHtml(x.p, T, H); for (let i = 0; i < x.n; i++) celdas.push('<div class="c">' + h + "</div>"); });
+		lista.forEach((x) => { const h = etiquetaHtml(x.kind ? x : x.p, T, H); for (let i = 0; i < x.n; i++) celdas.push('<div class="c">' + h + "</div>"); });
 		let paginas = "";
 		for (let i = 0; i < celdas.length; i += n) paginas += '<div class="hoja">' + celdas.slice(i, i + n).join("") + "</div>";
-		const F = { s: [7.5, 8.5, 6, 7.5], m: [10, 12, 7.5, 8], l: [12, 15, 9, 10] }[t0]; // pt: nombre, precio, referencia, tallas.
+		const F = { s: [7.5, 8.5, 6, 7.5, 6.5], m: [10, 12, 7.5, 8, 8.5], l: [12, 15, 9, 10, 10.5] }[t0]; // pt: nombre, precio, referencia, tallas, variación.
 		const mm = (x) => x + "mm";
 		const css = "@page{size:" + H.page + ";margin:0}html,body{margin:0;padding:0}*{box-sizing:border-box}" +
 			".hoja{display:grid;grid-template-columns:repeat(" + H.cols + "," + mm(H.w) + ");grid-auto-rows:" + mm(H.h) + ";column-gap:" + mm(H.gap) + ";padding:" + mm(H.top) + " " + mm(H.side) + " 0;break-after:page;page-break-after:always}" +
@@ -3515,6 +3867,7 @@
 			".et{height:100%;padding:" + mm(PAD[t0][0]) + " " + mm(PAD[t0][1]) + ";display:flex;flex-direction:column;font-family:Arial,Helvetica,sans-serif;color:#000;-webkit-print-color-adjust:exact;print-color-adjust:exact}" +
 			".a{display:flex;justify-content:space-between;align-items:baseline;gap:2mm}.nom{font-weight:700;font-size:" + F[0] + "pt;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
 			".pre{font-weight:700;font-size:" + F[1] + "pt;white-space:nowrap}.ref{font-size:" + F[2] + "pt;margin-top:.3mm;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
+			".var{font-weight:700;font-size:" + F[4] + "pt;margin-top:.4mm;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
 			".tal{font-size:" + F[3] + "pt;line-height:1.25;max-height:" + (t0 === "l" ? "3.75em" : "2.5em") + ";overflow:hidden;margin-top:.6mm}" +
 			".bc{margin-top:auto;height:" + (t0 === "s" ? "7.5mm" : t0 === "l" ? "12mm" : "8mm") + ";max-width:100%}.bc svg{display:block;width:100%;height:100%}";
 		return '<!doctype html><html><head><meta charset="utf-8"><title>' + esc(__("Labels", "dox-pos")) + "</title><style>" + css + "</style></head><body>" + paginas + "</body></html>";
@@ -3550,12 +3903,50 @@
 		}, 0);
 	}
 	const MAX_ET = 500; // De un producto, y en total como mucho el doble: más es un error de dedo, y el navegador se atasca al imprimirlo.
-	function modalEtiquetas() {
+	async function imprimirEtiquetasEntrada(entryId, btn) {
 		if (typeof window.DoxPOSTicket !== "function") { toast(__("The labels could not be loaded. Reload the page.", "dox-pos")); return; }
-		const sel = []; // [{p, n}]
+		if (sinRed()) { toast(__("Loading the entry labels needs a connection.", "dox-pos")); return; }
+		const soltar = btn ? ocupar(btn, __("Loading…", "dox-pos")) : null;
+		try {
+			const d = await api("entries/" + entryId + "/labels");
+			const items = (d && d.items) || [];
+			if (!items.length) { toast(__("None of the products from this entry are available for labels.", "dox-pos")); return; }
+			modalEtiquetas({
+				items: items,
+				title: sprintf(__("Labels for entry #%d", "dox-pos"), entryId),
+				subtitle: __("Pre-filled with the units from this stock entry. Each variation carries its own barcode so scanning it at the Counter adds it straight to the cart.", "dox-pos"),
+			});
+		} catch (e) {
+			if (e.message !== "sesion") toast(e.red ? __("No signal. Try again when the connection is back.", "dox-pos") : e.message);
+		} finally {
+			if (soltar) soltar();
+		}
+	}
+	function modalEtiquetas(opts) {
+		if (typeof window.DoxPOSTicket !== "function") { toast(__("The labels could not be loaded. Reload the page.", "dox-pos")); return; }
+		const pre = opts && Array.isArray(opts.items) ? opts : null; // Ignora un MouseEvent si se usa como onclick directo.
+		const sel = []; // [{key, kind: "var"|"prod", ... , n}]
+		let modo = pre ? "var" : modoEtInicial();
 		let formato = hojaInicial();
+		let ultRes = [];
+		let abierto = -1; // Índice del producto variable expandido en los resultados de búsqueda.
+		if (pre) {
+			pre.items.forEach((it) => {
+				sel.push({
+					key: "v:" + it.id, kind: "var", id: it.id, pid: it.pid || it.id,
+					name: it.name || "", variant: it.variant || "", sku: it.sku || "", parent_sku: it.parent_sku || "",
+					price: Number(it.price) || 0, stock: Math.max(0, parseInt(it.stock, 10) || 0),
+					n: Math.max(1, Math.min(MAX_ET, parseInt(it.qty, 10) || 1)),
+				});
+			});
+		}
 		const opciones = (pag, grupo) => '<optgroup label="' + esc(grupo) + '">' + Object.keys(HOJAS).filter((k) => HOJAS[k].page === pag).map((k) => '<option value="' + k + '">' + esc(HOJAS[k].txt()) + "</option>").join("") + "</optgroup>";
-		modal("<h3>" + esc(__("Labels for your products", "dox-pos")) + '</h3><p class="mp">' + esc(__("Each label carries the name, the SKU, the price, the sizes in stock right now and the barcode of the SKU: scan it at the Counter and its sizes show up. They print on the label sheets sold in stationery shops (any brand with the same measurements), or on a whole adhesive sheet to cut.", "dox-pos")) + "</p>" +
+		modal("<h3>" + esc((pre && pre.title) || __("Labels for your products", "dox-pos")) + '</h3>' +
+			'<p class="mp" id="et-desc"></p>' +
+			'<div class="seg et-mode" id="et-mode" role="group" aria-label="' + esc(__("Label type", "dox-pos")) + '"' + (pre ? " hidden" : "") + '>' +
+				'<button type="button" data-m="var" aria-pressed="' + (modo === "var") + '">' + esc(__("By variation (size/color)", "dox-pos")) + "</button>" +
+				'<button type="button" data-m="prod" aria-pressed="' + (modo === "prod") + '">' + esc(__("By product", "dox-pos")) + "</button>" +
+			"</div>" +
 			'<input type="search" id="et-q" placeholder="' + esc(__("Search by name or SKU", "dox-pos")) + '" autocomplete="off"><ul class="res et-res" id="et-res"></ul>' +
 			'<ul class="et-lista" id="et-sel" hidden></ul>' +
 			'<div class="g2"><div class="field"><label for="et-hoja">' + esc(__("Sheet", "dox-pos")) + '</label><select id="et-hoja">' + opciones("letter", __("Letter", "dox-pos")) + opciones("A4", "A4") + '</select></div><div class="field"><label for="et-desde">' + esc(__("Start at label no.", "dox-pos")) + '</label><input id="et-desde" inputmode="numeric" value="1"></div></div>' +
@@ -3563,14 +3954,56 @@
 			'<p class="et-total mt" id="et-total"></p><p class="mp">' + esc(__("In the print window, leave the scale at 100% (actual size) and the margins at none, so each label falls in its place.", "dox-pos")) + "</p>" +
 			'<div class="mbtn stick"><button type="button" class="go" id="m-ok" disabled>' + esc(__("Print labels", "dox-pos")) + '</button><button type="button" class="go alt" id="m-no">' + esc(__("Close", "dox-pos")) + "</button></div>", "wide");
 		$("#et-hoja").value = formato;
+		const pintarDesc = () => {
+			$("#et-desc").textContent = pre && pre.subtitle && modo === "var"
+				? pre.subtitle
+				: modo === "var"
+					? __("One barcode per size or color: scan it at the Counter to add that exact item straight to the cart. Prints on standard label sheets or on a full adhesive sheet.", "dox-pos")
+					: __("One barcode for the product with its available sizes: scan it at the Counter and its sizes show up. Prints on standard label sheets or on a full adhesive sheet.", "dox-pos");
+		};
 		const porHoja = () => HOJAS[formato].cols * HOJAS[formato].rows;
 		const desde = () => Math.max(1, Math.min(porHoja(), parseInt($("#et-desde").value, 10) || 1));
+		const agregarVar = (p, v, sumar) => {
+			const vid = v ? v.id : p.id;
+			const key = "v:" + vid;
+			const ya = sel.find((x) => x.key === key);
+			const inc = Math.max(1, sumar || 1);
+			if (ya) { ya.n = Math.min(MAX_ET, ya.n + inc); return; }
+			const esSimple = p.type !== "variable";
+			const vsku = v ? String(v.sku || "") : String(p.sku || "");
+			sel.push({
+				key: key, kind: "var", id: vid, pid: p.id,
+				name: p.name || "", variant: esSimple ? "" : (v && v.label ? v.label : ""),
+				sku: vsku, parent_sku: String(p.sku || ""),
+				price: Number(v && v.price > 0 ? v.price : p.price) || 0,
+				stock: v && v.stock > 0 ? Math.min(MAX_ET, v.stock) : (esSimple ? Math.min(MAX_ET, unidadesDe(p)) : 0),
+				n: Math.min(MAX_ET, inc),
+			});
+		};
+		const agregarProd = (p) => {
+			const key = "p:" + p.id;
+			const ya = sel.find((x) => x.key === key);
+			if (ya) ya.n = Math.min(MAX_ET, ya.n + 1);
+			else sel.push({ key: key, kind: "prod", p: p, n: 1 });
+		};
 		const pintarSel = () => {
 			const ul = $("#et-sel");
 			ul.hidden = !sel.length;
 			ul.innerHTML = sel.map((x, i) => {
+				const sku = skuItemEtiqueta(x);
+				const sinCodigo = !sku || !/^[\x20-\x7E]+$/.test(sku);
+				if (x.kind === "var") {
+					const unidades = Math.min(MAX_ET, x.stock || 0);
+					const usaPadre = !!(x.variant && !x.sku && x.parent_sku);
+					const sub = [sku, x.price > 0 ? dinero(x.price) : ""].filter(Boolean).join(" · ");
+					return '<li><span class="n">' + esc(x.name) + (x.variant ? '<span class="et-vtag">' + esc(x.variant) + "</span>" : "") +
+						(sub ? "<i>" + esc(sub) + "</i>" : "") +
+						(usaPadre ? '<i class="wrap">' + esc(__("Uses the product SKU (variation has no own SKU; scanning opens sizes).", "dox-pos")) + "</i>" : "") +
+						(sinCodigo ? '<i class="warn">' + esc(__("No barcode: it has no SKU, or its SKU has letters a barcode cannot carry (ñ, accents).", "dox-pos")) + "</i>" : "") +
+						'</span><span class="qty"><button type="button" data-i="' + i + '" data-d="-1" aria-label="' + esc(__("One less", "dox-pos")) + '">−</button><span>' + x.n + '</span><button type="button" data-i="' + i + '" data-d="1" aria-label="' + esc(__("One more", "dox-pos")) + '">+</button></span>' +
+						(unidades > 1 ? '<button type="button" class="undo" data-i="' + i + '" data-todas="' + unidades + '">' + esc(sprintf(__("One per unit (%d)", "dox-pos"), unidades)) + "</button>" : "") + "</li>";
+				}
 				const unidades = Math.min(MAX_ET, unidadesDe(x.p));
-				const sinCodigo = !/^[\x20-\x7E]+$/.test(skuEtiqueta(x.p));
 				return '<li><span class="n">' + esc(x.p.name) + "<i>" + esc([x.p.sku, tallasEtiqueta(x.p)].filter(Boolean).join(" · ")) + "</i>" + (sinCodigo ? '<i class="warn">' + esc(__("No barcode: it has no SKU, or its SKU has letters a barcode cannot carry (ñ, accents).", "dox-pos")) + "</i>" : "") + '</span><span class="qty"><button type="button" data-i="' + i + '" data-d="-1" aria-label="' + esc(__("One less", "dox-pos")) + '">−</button><span>' + x.n + '</span><button type="button" data-i="' + i + '" data-d="1" aria-label="' + esc(__("One more", "dox-pos")) + '">+</button></span>' +
 					(unidades > 1 ? '<button type="button" class="undo" data-i="' + i + '" data-todas="' + unidades + '">' + esc(sprintf(__("One per unit (%d)", "dox-pos"), unidades)) + "</button>" : "") + "</li>";
 			}).join("");
@@ -3589,28 +4022,93 @@
 			else x.n = Math.max(0, Math.min(MAX_ET, x.n + +b.dataset.d));
 			if (!x.n) sel.splice(+b.dataset.i, 1);
 			pintarSel();
+			if (abierto >= 0) pintarResEt();
 		});
 		let timer = 0, pedido = 0;
 		const ul = $("#et-res"), campo = $("#et-q"); // Los de esta ventana: si se cierra y se abre otra, una respuesta tardía no toca la nueva.
+		const pintarResEt = () => {
+			if (!ul.isConnected) return;
+			if (!ultRes.length) { ul.innerHTML = campo.value.trim().length >= 2 ? '<li class="empty">' + esc(__("No product matches that search.", "dox-pos")) + "</li>" : ""; return; }
+			ul.innerHTML = ultRes.map((p, i) => {
+				const esVar = modo === "var" && p.type === "variable" && (p.variations || []).length > 0;
+				const acc = esVar ? (abierto === i ? __("Hide", "dox-pos") : __("Choose", "dox-pos")) : __("Add", "dox-pos");
+				let subHtml = "";
+				if (esVar && abierto === i) {
+					const vs = p.variations || [];
+					const conStock = vs.filter(hayDe);
+					subHtml = '<div class="et-vars"><div class="et-vbulk">' +
+						(conStock.length ? '<button type="button" class="mini" data-all-stock="' + i + '">' + esc(sprintf(__("Add all in stock (%d)", "dox-pos"), conStock.length)) + "</button>" : "") +
+						(conStock.length !== vs.length ? '<button type="button" class="mini sec" data-all-vars="' + i + '">' + esc(sprintf(__("Add all (%d)", "dox-pos"), vs.length)) + "</button>" : "") +
+						'</div><div class="et-vchips">' + vs.map((v, j) => {
+							const ya = sel.find((x) => x.key === "v:" + v.id);
+							const stTxt = v.stock !== null && v.stock !== undefined ? " (" + v.stock + ")" : "";
+							return '<button type="button" class="chip" aria-pressed="' + (ya ? "true" : "false") + '" data-pi="' + i + '" data-vi="' + j + '">' + esc(v.label) + (stTxt ? '<span class="et-vc">' + esc(stTxt) + "</span>" : "") + (ya ? ' <span class="et-vc">×' + ya.n + "</span>" : "") + "</button>";
+						}).join("") + "</div></div>";
+				}
+				return '<li><button type="button" class="prod" data-k="' + i + '"><span class="n">' + esc(p.name) + "<i>" + esc([p.sku, precioEtiqueta(p)].filter(Boolean).join(" · ")) + '</i></span><span class="v">' + esc(acc) + "</span></button>" + subHtml + "</li>";
+			}).join("");
+			ul.querySelectorAll("[data-k]").forEach((b) => {
+				b.onclick = () => {
+					const i = +b.dataset.k, p = ultRes[i];
+					if (modo === "var" && p.type === "variable" && (p.variations || []).length > 0) {
+						abierto = abierto === i ? -1 : i;
+						pintarResEt();
+						return;
+					}
+					if (modo === "var") agregarVar(p, (p.variations || [])[0] || null, 1);
+					else agregarProd(p);
+					pintarSel();
+				};
+			});
+			ul.querySelectorAll("[data-pi]").forEach((b) => {
+				b.onclick = () => {
+					const p = ultRes[+b.dataset.pi], v = (p.variations || [])[+b.dataset.vi];
+					if (!v) return;
+					agregarVar(p, v, 1);
+					pintarSel();
+					pintarResEt();
+				};
+			});
+			ul.querySelectorAll("[data-all-stock]").forEach((b) => {
+				b.onclick = () => {
+					const p = ultRes[+b.dataset.allStock];
+					(p.variations || []).filter(hayDe).forEach((v) => agregarVar(p, v, 1));
+					pintarSel();
+					pintarResEt();
+				};
+			});
+			ul.querySelectorAll("[data-all-vars]").forEach((b) => {
+				b.onclick = () => {
+					const p = ultRes[+b.dataset.allVars];
+					(p.variations || []).forEach((v) => agregarVar(p, v, 1));
+					pintarSel();
+					pintarResEt();
+				};
+			});
+		};
 		const buscarEt = async () => {
 			if (!ul.isConnected) return;
 			const q = campo.value.trim();
 			const n = ++pedido;
-			if (q.length < 2) { ul.innerHTML = ""; return; }
+			if (q.length < 2) { ultRes = []; abierto = -1; ul.innerHTML = ""; return; }
 			try {
 				const d = await api("search?q=" + encodeURIComponent(q));
 				if (n !== pedido || !ul.isConnected) return;
-				ul.innerHTML = (d.items || []).length ? d.items.map((p, i) => '<li><button type="button" class="prod" data-k="' + i + '"><span class="n">' + esc(p.name) + "<i>" + esc([p.sku, precioEtiqueta(p)].filter(Boolean).join(" · ")) + '</i></span><span class="v">' + esc(__("Add", "dox-pos")) + "</span></button></li>").join("") : '<li class="empty">' + esc(__("No product matches that search.", "dox-pos")) + "</li>";
-				ul.querySelectorAll("[data-k]").forEach((b) => {
-					b.onclick = () => {
-						const p = d.items[+b.dataset.k];
-						const ya = sel.find((x) => x.p.id === p.id);
-						if (ya) ya.n = Math.min(MAX_ET, ya.n + 1); else sel.push({ p: p, n: 1 });
-						pintarSel();
-					};
-				});
+				ultRes = d.items || [];
+				abierto = ultRes.length === 1 && modo === "var" && ultRes[0].type === "variable" ? 0 : -1;
+				pintarResEt();
 			} catch (e) { if (e.message !== "sesion") toast(e.message); }
 		};
+		$("#et-mode").querySelectorAll("button").forEach((b) => {
+			b.onclick = () => {
+				modo = b.dataset.m === "prod" ? "prod" : "var";
+				$("#et-mode").querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", x.dataset.m === modo));
+				try { localStorage.setItem(MEM_ET_MODO, modo); } catch (e) { /* sin memoria */ }
+				abierto = -1;
+				pintarDesc();
+				pintarResEt();
+			};
+		});
 		$("#et-q").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(buscarEt, 300); });
 		$("#et-q").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); } }); // Enter aquí no imprime: está buscando.
 		$("#et-desde").addEventListener("input", pintarSel);
@@ -3627,8 +4125,9 @@
 			if (!lista.length || lista.reduce((a, x) => a + x.n, 0) > 2 * MAX_ET) return;
 			imprimirDocumento(hojasEtiquetas(lista, formato, desde(), $("#et-corte").checked));
 		};
+		pintarDesc();
 		pintarSel();
-		$("#et-q").focus();
+		if (!pre) $("#et-q").focus();
 	}
 	async function comprobarNombre() {
 		const box = $("#p-nom-dup");
@@ -3671,12 +4170,27 @@
 			if (raw !== s) el.value = s;
 			return;
 		}
-		const s = ml(nm(raw)) || (ceroVale && /\d/.test(raw) ? "0" : "");
+		// Con decimales, conservar un "0" escrito permite teclear importes menores a 1 como "0.50".
+		const s = ml(nm(raw)) || ((ceroVale || m.decimals > 0) && /\d/.test(raw) ? "0" : "");
 		if (raw !== s) el.value = s;
 	}
-	function formatearPrecio() { formatearMiles($("#p-precio"), false, true); formatearMiles($("#p-costo"), false, true); }
+	function formatearPrecio() { formatearMiles($("#p-precio"), false, true); formatearMiles($("#p-oferta"), !!(pr.edit && pr.edit.sale_mixed), true); formatearMiles($("#p-costo"), false, true); }
 	// El costo escrito en el formulario (0 si no hay campo o está vacío).
 	const costoForm = () => ($("#p-costo") ? numB($("#p-costo").value) : 0); // El costo es de la moneda base.
+	const ofertaForm = () => ($("#p-oferta") ? numB($("#p-oferta").value) : 0); // El precio rebajado en la moneda base.
+	// Qué oferta se manda: '' = no tocar; 0 = quitar oferta existente; >0 = aplicar oferta.
+	function ofertaPayload() {
+		if (!$("#p-oferta")) return "";
+		const v = ofertaForm();
+		if (!pr.edit) return v > 0 ? v : "";
+		if (pr.edit.sale_mixed && !v) {
+			// Con ofertas distintas por talla: vacío las conserva; escribir 0 las quita todas.
+			return $("#p-oferta").value.trim() === "0" ? 0 : "";
+		}
+		const was = pr.edit.sale_price === null || pr.edit.sale_price === undefined || pr.edit.sale_price === "" ? 0 : redondearB(pr.edit.sale_price);
+		if (v === was) return "";
+		return v > 0 ? v : 0;
+	}
 	// Qué costo se manda: al crear, el escrito; al editar, solo si cambió ('' = no tocar; 0 = quitarlo).
 	function costoPayload() {
 		if (!cfg.costs || !$("#p-costo")) return "";
@@ -3691,11 +4205,14 @@
 		const v = numB($("#p-precio").value);
 		return pr.edit && pr.edit.price === "" && !v ? "" : v;
 	}
-	// Lo que deja cada unidad con el precio y el costo escritos.
+	// Lo que deja cada unidad con el precio (o el precio rebajado, si hay oferta válida) y el costo escritos.
 	function pintarMargen() {
 		const el = $("#p-margen");
 		if (!el) return;
-		const precio = numB($("#p-precio").value), costo = costoForm();
+		const regular = numB($("#p-precio").value), oferta = ofertaForm(), costo = costoForm();
+		const regMin = pr.edit && pr.edit.price === "" ? Number(pr.edit.price_min) || 0 : 0;
+		const ofertaOk = oferta > 0 && ((regular > 0 && oferta < regular) || (regular <= 0 && regMin > 0 && oferta < regMin));
+		const precio = ofertaOk ? oferta : regular;
 		el.className = "margen";
 		if (!precio && pr.edit && pr.edit.price === "") { el.textContent = sprintf(__("The sizes have different prices: from %1$s to %2$s.", "dox-pos"), dineroB(pr.edit.price_min), dineroB(pr.edit.price_max)); return; } // Vacío es no tocarlos: no falta nada.
 		if (!precio && !costo) { el.textContent = __("Enter a price and a cost.", "dox-pos"); return; }
@@ -3791,6 +4308,7 @@
 	function ejes() {
 		const f = pr.form || {};
 		if (pr.edit) return { row: pr.edit.size_attr || pr.edit.add_size_attr || "", col: pr.edit.color_attr || pr.edit.add_color_attr || "" };
+		if (pr.dupAxes) return pr.dupAxes;
 		const c = catElegida();
 		if (c && c.vary) return ejesDe(c.vary);
 		if (!f.attrs) return { row: f.size_attr || "", col: f.has_color ? f.color_attr || "" : "" }; // Un formulario de antes de la 0.57.
@@ -4111,8 +4629,15 @@
 		// y se soltó deja sus claves, y no deben pisar las unidades que el producto ya tenía.
 		const m = (o, f) => { const n = {}; const ks = Object.keys(o); ks.forEach((k) => { if (f(k) === k) n[k] = o[k]; }); ks.forEach((k) => { if (f(k) !== k) n[f(k)] = o[k]; }); return n; };
 		pr.qty = m(pr.qty, fn); pr.grupos = m(pr.grupos, fn); pr.realQty = m(pr.realQty, fn);
+		if (pr.qty0) pr.qty0 = m(pr.qty0, fn);
+		if (pr.grupos0) pr.grupos0 = m(pr.grupos0, fn);
+		if (pr.realQty0) pr.realQty0 = m(pr.realQty0, fn);
 		pr.real = new Set([...pr.real].map(fn));
-		if (fnPool) pr.totales = m(pr.totales, fnPool);
+		if (pr.real0) pr.real0 = new Set([...pr.real0].map(fn));
+		if (fnPool) {
+			pr.totales = m(pr.totales, fnPool);
+			if (pr.totales0) pr.totales0 = m(pr.totales0, fnPool);
+		}
 	}
 	function adoptarColumna(key) {
 		pr.adopt.color = key;
@@ -4854,6 +5379,11 @@
 		if (!$("#p-nom").value.trim()) return { msg: __("Give the product a name.", "dox-pos"), sel: "#p-nom" };
 		if (!pr.cats.length) return { msg: __("Choose a category.", "dox-pos"), sel: "#p-cats" };
 		if (numB($("#p-precio").value) <= 0 && !(pr.edit && pr.edit.price === "")) return { msg: __("Set a price.", "dox-pos"), sel: "#p-precio" }; // Editando un producto con precios distintos por talla, vacío = no tocarlos.
+		const oferta = ofertaForm();
+		if (oferta > 0) {
+			const regRef = numB($("#p-precio").value) || (pr.edit && pr.edit.price === "" ? Number(pr.edit.price_min) || 0 : 0);
+			if (!(regRef > 0) || oferta >= regRef) return { msg: __("The sale price must be lower than the regular price.", "dox-pos"), sel: "#p-oferta" };
+		}
 		if (!pr.edit && pr.form && pr.form.sku_format !== "none" && !$("#p-sku").value.trim()) return { msg: __("The SKU is missing.", "dox-pos"), sel: "#p-sku" };
 		if (!pr.edit && pr.skuOk === false) return { msg: __("That SKU is already taken.", "dox-pos"), sel: "#p-sku" };
 		// Las tres medidas o ninguna. Al editar solo se exige si se tocó alguna (un producto que llegó de WooCommerce con dos
@@ -4893,7 +5423,7 @@
 	}
 	// Los añadidos dicen si el formulario tiene algo suyo escrito: productoTocado, con x.tocado en true.
 	const formularioTocado = () => { const x = { tocado: false }; emit("productoTocado", x); return x.tocado || formularioNucleoTocado(); };
-	const formularioNucleoTocado = () => !!($("#p-nom").value.trim() || pr.cats.length || pr.fotos.length || $("#p-desc").value.trim() || ($("#p-corta") && $("#p-corta").value.trim()) || num($("#p-precio").value) || costoForm() || !paqueteVacio(paqueteForm()));
+	const formularioNucleoTocado = () => !!($("#p-nom").value.trim() || pr.cats.length || pr.fotos.length || $("#p-desc").value.trim() || ($("#p-corta") && $("#p-corta").value.trim()) || numB($("#p-precio").value) || ofertaForm() || costoForm() || !paqueteVacio(paqueteForm()));
 	function pintarResumenProducto() {
 		const nt = pr.tallas.length, nc = pr.colores.length, u = unidadesTotales();
 		const vars = (nt || 1) * (nc || 1);
@@ -4905,12 +5435,19 @@
 			? sprintf(_n("%d variation", "%d variations", vars, "dox-pos"), vars) + (nt && nc ? " (" + detalle + ")" : "")
 			: __("One-size product", "dox-pos");
 		if (pr.edit && pr.edit.type !== "variable" && !(convirtiendo() && (pr.tallas.length > 0 || pr.colores.length > 0))) que = __("One-size product", "dox-pos");
-		const precio = numB($("#p-precio").value);
-		const txtPrecio = precio > 0 ? dineroB(precio) : (pr.edit && pr.edit.price === "" ? sprintf(__("from %1$s to %2$s", "dox-pos"), dineroB(pr.edit.price_min), dineroB(pr.edit.price_max)) : dineroB(0));
+		const precio = numB($("#p-precio").value), oferta = ofertaForm();
+		const regMin = pr.edit && pr.edit.price === "" ? Number(pr.edit.price_min) || 0 : 0;
+		const ofertaOk = oferta > 0 && ((precio > 0 && oferta < precio) || (precio <= 0 && regMin > 0 && oferta < regMin));
+		const efectivo = ofertaOk ? oferta : precio;
+		const txtPrecio = ofertaOk && precio > 0
+			? '<s style="opacity:.6;font-weight:400">' + esc(dineroB(precio)) + "</s> " + esc(dineroB(oferta))
+			: (ofertaOk && regMin > 0
+				? esc(dineroB(oferta))
+				: (precio > 0 ? esc(dineroB(precio)) : (pr.edit && pr.edit.price === "" ? esc(sprintf(__("from %1$s to %2$s", "dox-pos"), dineroB(pr.edit.price_min), dineroB(pr.edit.price_max))) : esc(dineroB(0)))));
 		const costo = costoForm();
-		const txtCosto = costo > 0 ? dineroB(costo) + (precio > 0 ? " · " + sprintf(__("leaves %1$s (%2$d %%)", "dox-pos"), dineroB(precio - costo), Math.round((precio - costo) / precio * 100)) : "") : (pr.edit && pr.edit.cost === "" ? sprintf(__("from %1$s to %2$s", "dox-pos"), dineroB(pr.edit.cost_min), dineroB(pr.edit.cost_max)) : "");
+		const txtCosto = costo > 0 ? dineroB(costo) + (efectivo > 0 ? " · " + sprintf(__("leaves %1$s (%2$d %%)", "dox-pos"), dineroB(efectivo - costo), Math.round((efectivo - costo) / efectivo * 100)) : "") : (pr.edit && pr.edit.cost === "" ? sprintf(__("from %1$s to %2$s", "dox-pos"), dineroB(pr.edit.cost_min), dineroB(pr.edit.cost_max)) : "");
 		$("#p-sum").innerHTML = "<div><span>" + esc(que) + "</span><span>" + esc(sprintf(_n("%d unit", "%d units", u, "dox-pos"), u)) + "</span></div>" +
-			(cfg.costs && txtCosto ? "<div><span>" + esc(__("Cost", "dox-pos")) + "</span><span>" + txtCosto + "</span></div>" : "") +
+			(cfg.costs && txtCosto ? "<div><span>" + esc(__("Cost", "dox-pos")) + "</span><span>" + esc(txtCosto) + "</span></div>" : "") +
 			'<div class="tot"><span>' + esc(__("Price", "dox-pos")) + "</span><span>" + txtPrecio + "</span></div>";
 		pintarMargen();
 		$("#p-crear").textContent = pr.edit ? __("Save changes", "dox-pos") : __("Review and create", "dox-pos");
@@ -4928,7 +5465,8 @@
 			const cats = (form.categories || []).filter((c) => pr.cats.includes(c.id)).map((c) => c.name);
 			const rows = filas(), cols = columnas();
 			const u = unidadesTotales();
-			const precio = numB($("#p-precio").value);
+			const precio = numB($("#p-precio").value), oferta = ofertaForm();
+			const precioEf = oferta > 0 && oferta < precio ? oferta : precio;
 			const fotosOk = pr.fotos.filter((f) => f.estado === "ok");
 			const avisos = [];
 			if (!fotosOk.length) avisos.push(__("No photo: it will show a gray box in the store.", "dox-pos"));
@@ -4936,7 +5474,7 @@
 			const pr0 = form.price_range || [0, 0];
 			if (pr0[0] > 0 && (precio < pr0[0] / 2 || precio > pr0[1] * 2)) avisos.push(sprintf(__("The price is outside what is usual: in the store it goes from %1$s to %2$s. Check the zeros.", "dox-pos"), dinero(pr0[0]), dinero(pr0[1])));
 			if (pr.dup) avisos.push(sprintf(__("There is already a product called %s.", "dox-pos"), pr.dup.name + (pr.dup.sku ? " (" + pr.dup.sku + ")" : "")));
-			if (cfg.costs && costoForm() > precio) avisos.push(__("The cost is higher than the price: it would sell at a loss.", "dox-pos"));
+			if (cfg.costs && costoForm() > precioEf) avisos.push(__("The cost is higher than the price: it would sell at a loss.", "dox-pos"));
 			const paq = paqueteForm();
 			if (form.weight_matters && !paq.weight) avisos.push(__("No weight: the shipping by weight will charge it as if it weighed nothing.", "dox-pos"));
 			const rp = repartoPendiente(); // Avisa, no frena: se puede guardar y repartir después.
@@ -4957,7 +5495,8 @@
 				li(esc(__("Name", "dox-pos")), esc($("#p-nom").value.trim())) +
 				li(esc(__("SKU", "dox-pos")), esc($("#p-sku").value.trim() || __("no SKU", "dox-pos"))) +
 				li(esc(__("Price", "dox-pos")), dineroB(precio)) +
-				(cfg.costs ? li(esc(__("Cost", "dox-pos")), costoForm() ? dineroB(costoForm()) + " · " + esc(sprintf(__("leaves %s per unit", "dox-pos"), dineroB(precio - costoForm()))) : esc(__("No cost", "dox-pos"))) : "") +
+				(oferta > 0 ? li(esc(__("Sale price", "dox-pos")), dineroB(oferta)) : "") +
+				(cfg.costs ? li(esc(__("Cost", "dox-pos")), costoForm() ? dineroB(costoForm()) + " · " + esc(sprintf(__("leaves %s per unit", "dox-pos"), dineroB(precioEf - costoForm()))) : esc(__("No cost", "dox-pos"))) : "") +
 				li(esc(__("Category", "dox-pos")), esc(cats.join(", "))) +
 				(pr.colores.length ? li(esc(titCol()), esc(pr.colores.map((c) => c.name).join(", "))) : "") +
 				li(esc(__("Units", "dox-pos")), esc(sprintf(_n("%d unit", "%d units", u, "dox-pos"), u)) + tabla) +
@@ -4994,7 +5533,7 @@
 				const tVivos = totalesVivos();
 				Object.values(tVivos).forEach((n) => { totalNuevo += uds(n); });
 				columnas().forEach((c) => { filas().forEach((r) => { if (!gVivos[qKey(c.key, r.id)]) totalNuevo += cantidad(c.key, r.id); }); });
-				const antes = uds(pr.edit.units);
+				const antes = Math.max(0, uds0(pr.edit.units));
 				const msgConv = antes > 0 && totalNuevo === 0
 					? sprintf(_n("This product had %d unit and the new sizes or colors are all at 0. Convert it to variable with 0 units?", "This product had %d units and the new sizes or colors are all at 0. Convert it to variable with 0 units?", antes, "dox-pos"), antes)
 					: antes > 0 && totalNuevo < antes
@@ -5008,12 +5547,64 @@
 		pintarResumenProducto();
 		const soltar = ocupar($("#p-crear"), pr.edit ? __("Saving\u2026", "dox-pos") : __("Creating\u2026", "dox-pos"));
 		const rows = tallasOrdenadas();
+		const esEdicion = !!(pr.edit && !convirtiendo());
+		const gVivos = gruposVivos();
+		const tVivos = totalesVivos();
 		const qty = {};
-		columnas().forEach((c) => { qty[c.key] = {}; filas().forEach((r) => { qty[c.key][r.id] = cantidad(c.key, r.id); }); });
+		const qtyBase = {};
+		columnas().forEach((c) => {
+			filas().forEach((r) => {
+				const k = qKey(c.key, r.id);
+				const v = cantidad(c.key, r.id);
+				if (!esEdicion) {
+					if (!qty[c.key]) qty[c.key] = {};
+					qty[c.key][r.id] = v;
+					return;
+				}
+				const existia = pr.qty0 && Object.prototype.hasOwnProperty.call(pr.qty0, k);
+				const eraComp = !!(pr.grupos0 && pr.grupos0[k]);
+				const esComp = !!gVivos[k];
+				const disp0 = existia ? Math.max(0, pr.qty0[k]) : 0;
+				const cambio = !existia || (eraComp && !esComp) || v !== disp0;
+				if (cambio) {
+					if (!qty[c.key]) qty[c.key] = {};
+					qty[c.key][r.id] = v;
+					if (existia && !eraComp && !esComp) {
+						if (!qtyBase[c.key]) qtyBase[c.key] = {};
+						qtyBase[c.key][r.id] = pr.qty0[k];
+					}
+				}
+			});
+		});
+		const poolStock = {};
+		const poolStockBase = {};
+		Object.keys(tVivos).forEach((pk) => {
+			const v0 = uds0(tVivos[pk]);
+			const v = Math.max(0, v0);
+			if (!esEdicion || pr.legacy) {
+				poolStock[pk] = v;
+				return;
+			}
+			const existia = pr.totales0 && Object.prototype.hasOwnProperty.call(pr.totales0, pk);
+			const base0 = existia ? uds0(pr.totales0[pk]) : 0;
+			if (!existia || v0 !== base0) {
+				poolStock[pk] = v;
+				if (existia) poolStockBase[pk] = base0;
+			}
+		});
+		const rVivas = realesVivas();
+		const realQtyPayload = {};
+		rVivas.forEach((k) => {
+			if (pr.realQty[k] === undefined) return;
+			if (!esEdicion || !pr.realQty0 || pr.realQty[k] !== pr.realQty0[k] || !(pr.real0 && pr.real0.has(k))) {
+				realQtyPayload[k] = pr.realQty[k];
+			}
+		});
 		const payload = {
 			ref: uuid(),
 			name: $("#p-nom").value.trim(),
 			price: precioPayload(),
+			sale_price: ofertaPayload(),
 			cost: costoPayload(),
 			package: paquetePayload(),
 			sku: $("#p-sku").value.trim(),
@@ -5029,11 +5620,13 @@
 			adopt_color: pr.edit && pr.adopt.color ? pr.adopt.color : undefined, // toman sus variaciones de hoy.
 			convert_to_variable: convirtiendo() && (pr.tallas.length > 0 || pr.colores.length > 0) ? true : undefined,
 			qty: qty,
+			qty_base: Object.keys(qtyBase).length ? qtyBase : undefined,
 			shared_cells: compartidasVivas(), // Las tallas que comparten unidades (clave color|talla)...
-			shared_groups: gruposVivos(),     // ...en qué grupo está cada una (1, 2...)...
-			pool_stock: totalesVivos(),       // ...y las unidades de cada bolsa (columna de color, y "#2" del segundo grupo en adelante)...
-			real_cells: realesVivas(),        // ...y la talla real de cada grupo (la etiqueta de la pieza).
-			real_qty: Object.fromEntries(realesVivas().filter((k) => pr.realQty[k] !== undefined).map((k) => [k, pr.realQty[k]])), // Y cuántas prendas de cada una.
+			shared_groups: gVivos,            // ...en qué grupo está cada una (1, 2...)...
+			pool_stock: poolStock,            // ...y las unidades de cada bolsa editada o nueva...
+			pool_stock_base: Object.keys(poolStockBase).length ? poolStockBase : undefined,
+			real_cells: rVivas,               // ...y la talla real de cada grupo (la etiqueta de la pieza).
+			real_qty: Object.keys(realQtyPayload).length ? realQtyPayload : undefined, // Solo prendas reales modificadas o nuevas.
 			images: pr.fotos.filter((f) => f.id).map((f) => ({ id: f.id, color: f.color || "" })),
 		};
 		const evp = { payload, edicion: !!pr.edit, cancelar: "" };
@@ -5072,16 +5665,20 @@
 	}
 	function modalProductoCreado(p, resp) {
 		const que = p.variations ? sprintf(_n("%d variation", "%d variations", p.variations, "dox-pos"), p.variations) : __("one size", "dox-pos");
-		modal("<h3>" + esc(p.name) + '</h3><p class="mp">' + esc(p.status === "publish" ? __("It is already in the store", "dox-pos") : __("Saved hidden, not published", "dox-pos")) + " · " + esc(p.sku || __("no SKU", "dox-pos")) + " · " + esc(que) + " · " + esc(sprintf(_n("%d unit", "%d units", p.units, "dox-pos"), p.units)) + ".</p>" + avisosGuardado(resp, !pr.edit) + '<div class="mbtn"><a class="go" href="' + esc(p.url) + '" target="_blank" rel="noopener">' + esc(__("View in the store", "dox-pos")) + '</a><button type="button" class="go alt" id="m-fix">' + esc(__("Fix something", "dox-pos")) + '</button><button type="button" class="go alt" id="m-no">' + esc(__("Create another", "dox-pos")) + "</button></div>");
+		modal("<h3>" + esc(p.name) + '</h3><p class="mp">' + esc(p.status === "publish" ? __("It is already in the store", "dox-pos") : __("Saved hidden, not published", "dox-pos")) + " · " + esc(p.sku || __("no SKU", "dox-pos")) + " · " + esc(que) + " · " + esc(sprintf(_n("%d unit", "%d units", p.units, "dox-pos"), p.units)) + ".</p>" + avisosGuardado(resp, !pr.edit) + '<div class="mbtn"><a class="go" href="' + esc(p.url) + '" target="_blank" rel="noopener">' + esc(__("View in the store", "dox-pos")) + '</a><button type="button" class="go alt" id="m-dup">' + esc(__("Create similar", "dox-pos")) + '</button><button type="button" class="go alt" id="m-fix">' + esc(__("Fix something", "dox-pos")) + '</button><button type="button" class="go alt" id="m-no">' + esc(__("Create another", "dox-pos")) + "</button></div>");
 		$("#m-no").onclick = () => { cerrarModal(); nuevoProducto(); };
 		$("#m-fix").onclick = () => { cerrarModal(); editarDesdeLista(p.id); };
+		$("#m-dup").onclick = () => { cerrarModal(); duplicarDesdeLista(p.id); };
 	}
 	function limpiarProducto() {
 		pr.fotos.forEach((f) => { if (f.local) { try { URL.revokeObjectURL(f.local); } catch (e) { /* nada */ } } });
 		pr.fotos = []; pr.cats = []; pr.colores = []; pr.tallas = []; pr.qty = {};
 		pr.manual = false; pr.tallasTocadas = false; pr.skuOk = undefined; pr.grupos = {}; pr.totales = {}; pr.real = new Set(); pr.realQty = {}; pr.legacy = false; pr.legacyTotal = 0;
-		pr.grupo = null; pr.masColores = false; pr.masTallas = false; pr.dup = null; pr.sinTonos = false; // "Ahora no" vale para un producto.
-		["#p-nom", "#p-precio", "#p-costo", "#p-sku", "#p-desc", "#p-corta", "#p-color-nom", "#p-peso", "#p-largo", "#p-ancho", "#p-alto"].forEach((s) => { const el = $(s); if (el) el.value = ""; });
+		pr.qty0 = null; pr.grupos0 = null; pr.totales0 = null; pr.realQty0 = null; pr.real0 = null;
+		pr.grupo = null; pr.masColores = false; pr.masTallas = false; pr.dup = null; pr.dupAxes = null; pr.sinTonos = false; // "Ahora no" vale para un producto.
+		["#p-nom", "#p-precio", "#p-oferta", "#p-costo", "#p-sku", "#p-desc", "#p-corta", "#p-color-nom", "#p-peso", "#p-largo", "#p-ancho", "#p-alto"].forEach((s) => { const el = $(s); if (el) el.value = ""; });
+		if ($("#p-oferta")) $("#p-oferta").placeholder = "0";
+		if ($("#p-oferta-hint")) { $("#p-oferta-hint").hidden = true; $("#p-oferta-hint").textContent = ""; }
 		pr.paquete0 = null;
 		$("#p-pub").checked = true;
 		$("#p-nuevocolor").hidden = true;
@@ -5107,7 +5704,6 @@
 	// El borrador: lo escrito se guarda en el teléfono mientras se rellena y, si la página se recarga
 	// (o cae la sesión, o el iPhone descarga la pestaña al ir a buscar una foto), al volver se ofrece
 	// seguir con él. Las fotos ya subidas se conservan un día: después la tienda las borra.
-	const BORRADOR = "dox_pos_borrador";
 	let borradorTimer = null;
 	function programarBorrador() {
 		if (!hayProducto() || pr.edit || pr.restaurando || !pr.cargado) return;
@@ -5116,23 +5712,30 @@
 	}
 	function guardarBorrador() {
 		if (pr.edit || pr.restaurando) return;
+		const bk = borradorKey();
+		if (!bk) return;
 		const b = {
-			ts: Date.now(), nombre: $("#p-nom").value, precio: $("#p-precio").value, costo: $("#p-costo") ? $("#p-costo").value : "", sku: $("#p-sku").value, manual: pr.manual,
+			ts: Date.now(), nombre: $("#p-nom").value, precio: $("#p-precio").value, oferta: $("#p-oferta") ? $("#p-oferta").value : "", costo: $("#p-costo") ? $("#p-costo").value : "", sku: $("#p-sku").value, manual: pr.manual,
 			cats: pr.cats, colores: pr.colores, tallas: pr.tallas, tocadas: pr.tallasTocadas, qty: pr.qty,
+			grupos: pr.grupos, totales: pr.totales, real: [...pr.real], realQty: pr.realQty,
 			desc: $("#p-desc").value, corta: $("#p-corta") ? $("#p-corta").value : "", pub: $("#p-pub").checked, paquete: paqueteForm(),
 			fotos: pr.fotos.filter((f) => f.estado === "ok" && f.id).map((f) => ({ id: f.id, url: f.url, color: f.color, kb: f.kb })),
 		};
 		emit("productoBorrador", { borrador: b }); // Los añadidos suman lo suyo al borrador.
 		try {
-			if (!formularioTocado()) { if (!pendiente) localStorage.removeItem(BORRADOR); return; }
-			localStorage.setItem(BORRADOR, JSON.stringify(b));
+			if (!formularioTocado()) { if (!pendiente) localStorage.removeItem(bk); return; }
+			localStorage.setItem(bk, JSON.stringify(b));
 		} catch (e) { /* sin espacio: se sigue sin borrador */ }
 	}
 	function leerBorrador() {
-		try { const b = JSON.parse(localStorage.getItem(BORRADOR) || "null"); return b && typeof b === "object" ? b : null; } catch (e) { return null; }
+		const bk = borradorKey();
+		if (!bk) return null;
+		try { const b = JSON.parse(localStorage.getItem(bk) || "null"); return b && typeof b === "object" ? b : null; } catch (e) { return null; }
 	}
 	function borrarBorrador() {
-		try { localStorage.removeItem(BORRADOR); } catch (e) { /* nada */ }
+		const bk = borradorKey();
+		if (!bk) return;
+		try { localStorage.removeItem(bk); } catch (e) { /* nada */ }
 	}
 	async function ofrecerBorrador() {
 		const b = leerBorrador();
@@ -5146,6 +5749,7 @@
 		pr.restaurando = true;
 		$("#p-nom").value = b.nombre || "";
 		$("#p-precio").value = b.precio || "";
+		if ($("#p-oferta")) $("#p-oferta").value = b.oferta || "";
 		if ($("#p-costo")) $("#p-costo").value = b.costo || "";
 		$("#p-sku").value = b.sku || "";
 		$("#p-desc").value = b.desc || "";
@@ -5159,6 +5763,10 @@
 		pr.tallas = (b.tallas || []).slice();
 		pr.tallasTocadas = !!b.tocadas;
 		pr.qty = Object.assign({}, b.qty || {});
+		pr.grupos = Object.assign({}, b.grupos || {});
+		pr.totales = Object.assign({}, b.totales || {});
+		pr.real = new Set(Array.isArray(b.real) ? b.real : []);
+		pr.realQty = Object.assign({}, b.realQty || {});
 		pr.fotos = sinFotos ? [] : (b.fotos || []).map((f) => ({ uid: ++uidN, file: null, ext: "", estado: "ok", url: f.url, local: "", id: f.id, color: f.color || "", kb: f.kb || 0, error: "" }));
 		pr.grupo = null;
 		if (pr.form) ajustarAEjes(); // La categoría pudo cambiar de opciones desde que se guardó el borrador.
@@ -5216,7 +5824,7 @@
 	// Lo que los añadidos meten en la huella del formulario (el Pro: los textos de cada idioma), para saber si hay cambios sin guardar.
 	function huellaExtra() { const x = { extra: [] }; emit("productoHuella", x); return x.extra; }
 	function huellaProducto() {
-		return JSON.stringify([$("#p-nom").value, $("#p-precio").value, $("#p-costo") ? $("#p-costo").value : "", $("#p-desc").value, $("#p-corta") ? $("#p-corta").value : "", huellaExtra(), $("#p-pub").checked,
+		return JSON.stringify([$("#p-nom").value, $("#p-precio").value, $("#p-oferta") ? $("#p-oferta").value : "", $("#p-costo") ? $("#p-costo").value : "", $("#p-desc").value, $("#p-corta") ? $("#p-corta").value : "", huellaExtra(), $("#p-pub").checked,
 			pr.cats, pr.tallas, pr.colores, pr.qty, pr.grupos, pr.totales, [...pr.real].sort(), pr.realQty, paqueteForm(), pr.fotos.map((f) => [f.id, f.color, f.estado])]);
 	}
 	const fichaConCambios = () => (pr.edit ? huellaProducto() !== pr.huella : pr.modo === "nuevo" && formularioTocado());
@@ -5292,11 +5900,10 @@
 			ul.appendChild(li);
 		});
 	}
-	async function cargarProducto(id) {
-		await abrirProducto();
-		let d;
+	// Lee un producto para editarlo o duplicarlo; si tiene atributo local convertible, ofrece pasarlo a global.
+	async function leerProductoParaFormulario(id) {
 		try {
-			d = await api("products/" + id);
+			return await api("products/" + id);
 		} catch (e) {
 			if (e.code === "dox_pos_local_attr" && e.data && e.data.fixable) {
 				const ok = await preguntar(
@@ -5304,19 +5911,24 @@
 					__("Convert and open", "dox-pos"),
 					__("Cancel", "dox-pos")
 				);
-				if (!ok) return false;
+				if (!ok) return null;
 				try {
-					d = await post("products/" + id + "/normalize-attributes", {});
+					const d = await post("products/" + id + "/normalize-attributes", {});
 					toast(__("Attribute converted. You can edit this product now.", "dox-pos"));
+					return d;
 				} catch (e2) {
 					if (e2.message !== "sesion") toast(e2.message);
-					return false;
+					return null;
 				}
-			} else {
-				if (e.message !== "sesion") toast(e.message);
-				return false;
 			}
+			if (e.message !== "sesion") toast(e.red ? __("No signal: the product could not be loaded.", "dox-pos") : e.message);
+			return null;
 		}
+	}
+	async function cargarProducto(id) {
+		await abrirProducto();
+		const d = await leerProductoParaFormulario(id);
+		if (!d) return false;
 		if (pr.edit || pr.fotos.length) limpiarProducto();
 		pr.modo = "editar";
 		pr.edit = d;
@@ -5335,13 +5947,44 @@
 		pr.tallas = (d.sizes || []).slice();
 		pr.colores = (d.colors || []).map((c) => ({ key: String(c.key), id: c.id, name: c.name, hex: c.hex, img: !!c.img }));
 		pr.qty = {};
-		Object.keys(d.qty || {}).forEach((ck) => { Object.keys(d.qty[ck] || {}).forEach((sid) => { pr.qty[qKey(ck, sid)] = uds(d.qty[ck][sid]); }); });
+		pr.qty0 = {};
+		Object.keys(d.qty || {}).forEach((ck) => {
+			Object.keys(d.qty[ck] || {}).forEach((sid) => {
+				const k = qKey(ck, sid);
+				const realN = uds0(d.qty[ck][sid]);
+				pr.qty[k] = Math.max(0, realN);
+				// Instantánea inicial con signo (para no bloquear la edición si una variación estaba en stock negativo por backorder).
+				pr.qty0[k] = realN;
+			});
+		});
+		// Instantánea inicial al abrir la ficha: al guardar solo mandamos las cantidades tocadas para no pisar ventas concurrentes.
+		pr.grupos0 = Object.assign({}, pr.grupos);
+		pr.totales0 = Object.assign({}, pr.totales);
+		pr.realQty0 = Object.assign({}, pr.realQty);
+		pr.real0 = new Set(pr.real);
 		pr.fotos = (d.images || []).map((im) => ({ uid: ++uidN, file: null, ext: "", estado: "ok", url: im.url || "", local: "", id: im.id, color: im.color || "", kb: 0, error: "", existing: true }));
 		pr.manual = true; pr.tallasTocadas = true; pr.skuOk = undefined;
 		pr.masColores = true; pr.masTallas = true; pr.grupo = null; pr.dup = null;
 		$("#p-nom-dup").hidden = true;
 		$("#p-nom").value = d.name || "";
 		$("#p-precio").value = d.price === "" || d.price === null ? "" : milesB(redondearB(d.price));
+		if ($("#p-oferta")) {
+			$("#p-oferta").value = d.sale_price === "" || d.sale_price === null || d.sale_price === undefined ? "" : milesB(redondearB(d.sale_price));
+			$("#p-oferta").placeholder = d.sale_mixed ? __("Different by size", "dox-pos") : "0";
+		}
+		if ($("#p-oferta-hint")) {
+			const oh = $("#p-oferta-hint");
+			if (d.sale_scheduled) {
+				oh.textContent = __("This sale price has scheduled dates in WooCommerce: changing the amount keeps those dates; clearing it removes them.", "dox-pos");
+				oh.hidden = false;
+			} else if (d.sale_mixed) {
+				oh.textContent = __("Different sale prices by size. Leave empty to keep them, enter a price for all, or enter 0 to clear them.", "dox-pos");
+				oh.hidden = false;
+			} else {
+				oh.textContent = "";
+				oh.hidden = true;
+			}
+		}
 		if ($("#p-costo")) $("#p-costo").value = d.cost === "" || d.cost === null || d.cost === undefined ? "" : milesB(redondearB(d.cost));
 		formatearPrecio();
 		$("#p-sku").value = d.sku || "";
@@ -5372,6 +6015,71 @@
 		const que = p.variations ? sprintf(_n("%d variation", "%d variations", p.variations, "dox-pos"), p.variations) : __("one size", "dox-pos");
 		modal("<h3>" + esc(__("Saved", "dox-pos")) + '</h3><p class="mp">' + esc(p.name) + " · " + esc(p.status === "publish" ? __("published", "dox-pos") : __("hidden", "dox-pos")) + " · " + esc(p.sku || __("no SKU", "dox-pos")) + " · " + esc(que) + " · " + esc(sprintf(_n("%d unit", "%d units", p.units, "dox-pos"), p.units)) + ".</p>" + avisosGuardado(resp, !pr.edit) + '<div class="mbtn"><a class="go" href="' + esc(p.url) + '" target="_blank" rel="noopener">' + esc(__("View in the store", "dox-pos")) + '</a><button type="button" class="go alt" id="m-no">' + esc(__("Done", "dox-pos")) + "</button></div>");
 		$("#m-no").onclick = cerrarModal;
+	}
+
+	// Duplicar un producto ("Crear parecido"): abre el formulario en modo Nuevo con categoría, precio,
+	// oferta, costo, empaque, descripción, tallas y colores precargados; SKU, fotos y unidades en blanco.
+	function duplicarProducto(d) {
+		if (!d) return;
+		const origen = d.name || "";
+		pr.modo = "nuevo"; // Antes de limpiarProducto(), para que no lance un GET products/find innecesario.
+		pr.desde = null;
+		limpiarProducto();
+		pr.cats = (d.categories || []).slice();
+		// Conserva los ejes del producto origen si tenía atributos propios (evita perder tallas o colores al duplicar).
+		pr.dupAxes = (d.size_attr || d.color_attr) ? { row: d.size_attr || "", col: d.color_attr || "" } : null;
+		pr.tallas = (d.sizes || []).slice();
+		pr.colores = (d.colors || []).map((c) => ({ key: String(c.key), id: c.id, name: c.name, hex: c.hex, img: !!c.img }));
+		pr.grupos = Object.assign({}, d.shared_groups || {});
+		if (!Object.keys(pr.grupos).length) (d.shared_cells || []).forEach((k) => { pr.grupos[k] = 1; });
+		pr.real = new Set((d.real_cells || []).map(String));
+		pr.tallasTocadas = true;
+		pr.masColores = true;
+		pr.masTallas = true;
+		if (pr.form) ajustarAEjes();
+		$("#p-nom").value = origen;
+		$("#p-precio").value = d.price === "" || d.price === null ? "" : milesB(redondearB(d.price));
+		// Si la oferta del origen tenía fechas programadas, no la dejamos activa de inmediato en el nuevo producto.
+		if ($("#p-oferta")) $("#p-oferta").value = d.sale_scheduled || d.sale_price === "" || d.sale_price === null || d.sale_price === undefined ? "" : milesB(redondearB(d.sale_price));
+		if ($("#p-costo")) $("#p-costo").value = d.cost === "" || d.cost === null || d.cost === undefined ? "" : milesB(redondearB(d.cost));
+		formatearPrecio();
+		$("#p-desc").value = d.description || "";
+		if ($("#p-corta")) $("#p-corta").value = d.short || "";
+		if (d.package) {
+			const cleanPkg = {};
+			const mixed = d.package.mixed_fields || [];
+			["weight", "length", "width", "height"].forEach((k) => { if (!mixed.includes(k) && d.package[k]) cleanPkg[k] = d.package[k]; });
+			ponerPaquete(cleanPkg);
+		}
+		$("#p-pub").checked = d.status === "publish";
+		emit("productoDuplicado", { datos: d }); // El Pro copia precios manuales por zona si los había.
+		pintarProducto();
+		pintarModo();
+		const cat = catElegida();
+		if (cat && cat.prefix) sugerirCodigo(cat.prefix);
+		comprobarNombre();
+		$("#t-producto .scroll").scrollTop = 0;
+		toast(sprintf(__("Pre-filled from %s. SKU, photos and units start blank.", "dox-pos"), origen));
+		setTimeout(() => { const inp = $("#p-nom"); if (inp) { inp.focus(); inp.select(); } }, 60);
+	}
+	async function duplicarDesdeLista(id) {
+		let descartarNuevo = false;
+		if (fichaConCambios()) {
+			const tab0 = document.querySelector('#tabs button[data-t="producto"]');
+			if (tab0) tab0.click();
+			if (!(await preguntar(pr.edit ? __("You have unsaved changes in the product that is open. Discard them and create a similar product?", "dox-pos") : __("You have a new product half done. Discard it and create a similar product?", "dox-pos"), __("Yes, continue", "dox-pos"), __("No", "dox-pos")))) return;
+			descartarNuevo = !pr.edit;
+		}
+		const d = await leerProductoParaFormulario(id);
+		if (!d) return;
+		if (descartarNuevo) {
+			pr.fotos.filter((f) => f.id && !f.existing).forEach((f) => api("products/image/" + f.id, { method: "DELETE" }).catch(() => {}));
+			borrarBorrador();
+		}
+		const tab = document.querySelector('#tabs button[data-t="producto"]');
+		if (tab) tab.click();
+		await abrirProducto();
+		duplicarProducto(d);
 	}
 
 	// Desde la lista de Vender o de Entró mercancía: "Editar este producto".
@@ -5481,7 +6189,7 @@
 			'<td><div class="whoav">' + avatar(p.customer) + '<div><span class="who">' + esc(p.customer || __("No name", "dox-pos")) + '</span><br><span class="sub">' + esc(p.city) + "</span></div></div></td>" +
 			'<td class="items">' + esc(p.items) + "</td><td>" + canal + "</td>" +
 			"<td>" + esc(p.payment) + (p.cod && p.status !== "entregado" && p.status !== "anulado" ? '<br><span class="sub">' + esc(__("pays on delivery", "dox-pos")) + "</span>" : "") + "</td>" +
-			'<td class="num">' + dinero(p.total) + (p.loss ? '<br><span class="tag r">' + esc(__("Loss", "dox-pos")) + " −" + dinero(p.loss) + "</span>" : "") + "</td>" +
+			'<td class="num">' + dinero(vendido && p.net !== undefined ? p.net : p.total) + (vendido && p.refunded > 0 ? '<br><span class="sub">−' + dinero(p.refunded) + "</span>" : "") + (p.loss ? '<br><span class="tag r">' + esc(__("Loss", "dox-pos")) + " −" + dinero(p.loss) + "</span>" : "") + "</td>" +
 			(conCosto ? '<td class="num">' + (vendido ? (p.profit !== null && p.profit !== undefined ? pildoraGanancia(p.profit, p.margin) : '<span class="sub">' + esc(__("no cost", "dox-pos")) + "</span>") : "") + "</td>" : "") +
 			'<td><span class="tag ' + cls + '">' + esc(p.label) + "</span></td></tr>";
 	}
@@ -5550,8 +6258,10 @@
 		if (d.items.length) {
 			const conCosto = !!d.costs; // El costo por unidad de cada movimiento (el de compra en una entrada), para quien administra.
 			h += '<div class="wrapx2"><table class="ped kdx"><thead><tr><th>' + esc(__("When", "dox-pos")) + '</th><th>' + esc(__("Product", "dox-pos")) + '</th><th class="num">' + esc(__("Before", "dox-pos")) + '</th><th class="num">' + esc(__("Change", "dox-pos")) + '</th><th class="num">' + esc(__("After", "dox-pos")) + "</th>" + (conCosto ? '<th class="num">' + esc(__("Unit cost", "dox-pos")) + "</th>" : "") + "<th>" + esc(__("Reason", "dox-pos")) + "</th><th>" + esc(__("Who", "dox-pos")) + "</th></tr></thead><tbody>";
+			const monCosto = d.cost_currency || cfg.base_currency || "";
 			d.items.forEach((r) => {
-				h += '<tr><td class="num"><span class="sub">' + esc(r.date) + '</span></td><td><button type="button" class="linkp" data-pid="' + r.product_id + '" data-name="' + esc(r.name) + '">' + esc(r.name) + '</button><br><span class="sub">' + esc(r.sku) + '</span></td><td class="num">' + (r.before === null ? "" : r.before) + '</td><td class="num"><span class="delta ' + (r.delta > 0 ? "in" : r.delta < 0 ? "out" : "zero") + '">' + (r.delta > 0 ? "+" : r.delta < 0 ? "−" : "") + Math.abs(r.delta) + '</span></td><td class="num"><b>' + (r.after === null ? "" : r.after) + "</b></td>" + (conCosto ? '<td class="num">' + (r.unit_cost === null || r.unit_cost === undefined ? "" : dinero(r.unit_cost)) + "</td>" : "") + "<td>" + esc(r.label) + (r.note ? '<br><span class="sub">' + esc(r.note) + "</span>" : "") + "</td><td>" + esc(r.user) + "</td></tr>";
+				const costoCelda = r.unit_cost === null || r.unit_cost === undefined ? "" : enMoneda(monCosto, () => dinero(r.unit_cost));
+				h += '<tr><td class="num"><span class="sub">' + esc(r.date) + '</span></td><td><button type="button" class="linkp" data-pid="' + r.product_id + '" data-name="' + esc(r.name) + '">' + esc(r.name) + '</button><br><span class="sub">' + esc(r.sku) + '</span></td><td class="num">' + (r.before === null ? "" : r.before) + '</td><td class="num"><span class="delta ' + (r.delta > 0 ? "in" : r.delta < 0 ? "out" : "zero") + '">' + (r.delta > 0 ? "+" : r.delta < 0 ? "−" : "") + Math.abs(r.delta) + '</span></td><td class="num"><b>' + (r.after === null ? "" : r.after) + "</b></td>" + (conCosto ? '<td class="num">' + costoCelda + "</td>" : "") + "<td>" + esc(r.label) + (r.note ? '<br><span class="sub">' + esc(r.note) + "</span>" : "") + "</td><td>" + esc(r.user) + "</td></tr>";
 			});
 			h += "</tbody></table></div>";
 			if (d.pages > 1) h += '<div class="pager"><button type="button" class="mini" id="h-prev"' + (d.page <= 1 ? " disabled" : "") + ">" + esc(__("Previous", "dox-pos")) + "</button><span>" + esc(sprintf(__("%1$s-%2$s of %3$s", "dox-pos"), (d.page - 1) * 50 + 1, Math.min(d.total, d.page * 50), d.total)) + '</span><button type="button" class="mini" id="h-next"' + (d.page >= d.pages ? " disabled" : "") + ">" + esc(__("Next", "dox-pos")) + "</button></div>";
@@ -5588,19 +6298,22 @@
 		if ($("#hs-next")) $("#hs-next").onclick = () => { sa.page++; cargarHistorial(); };
 	}
 	async function verClienta(tel) {
-		modal("<h3>" + esc(__("Store credit", "dox-pos")) + '</h3><p class="mp">' + esc(__("Loading\u2026", "dox-pos")) + "</p>", "wide");
+		enMoneda("", () => modal("<h3>" + esc(__("Store credit", "dox-pos")) + '</h3><p class="mp">' + esc(__("Loading\u2026", "dox-pos")) + "</p>", "wide"));
 		let c;
 		try { c = await api("credit/customer?phone=" + encodeURIComponent("+" + String(tel).replace(/^\+/, ""))); } catch (e) {
 			if (e.message !== "sesion") { toast(e.message); cerrarModal(); }
 			return;
 		}
-		// Dos columnas, para que quepa también en el teléfono: qué fue (con la fecha, el pedido y quién lo hizo) y el importe con el saldo que quedó.
-		const mov = c.movements.map((m) => "<tr><td><b>" + esc(m.label) + "</b>" + (m.note ? '<br><span class="sub">' + (m.order && String(m.note).includes("#" + m.number) ? esc(m.note).replace("#" + esc(m.number), '<button type="button" class="lnk" data-ver="' + m.order + '">#' + esc(m.number) + "</button>") : esc(m.note)) + "</span>" : "") + '<br><span class="sub">' + esc(m.date) + " · " + (m.order && !String(m.note).includes("#" + m.number) ? '<button type="button" class="lnk" data-ver="' + m.order + '">' + esc(sprintf(__("Order #%s", "dox-pos"), m.number)) + "</button> · " : "") + esc(m.user) + '</span></td><td class="num"><span class="delta ' + (m.amount > 0 ? "in" : "out") + '">' + (m.amount > 0 ? "+" : "−") + dinero(Math.abs(m.amount)) + '</span><br><span class="sub">' + esc(sprintf(__("balance %s", "dox-pos"), dinero(m.balance))) + "</span></td></tr>").join("");
-		modal("<h3>" + esc(c.name || c.phone) + '</h3><p class="mp">' + esc(c.phone) + '</p><div class="kpis">' + kpi(dinero(c.balance), __("Store credit", "dox-pos")) + "</div>" +
-			(mov ? '<table class="ped hsm"><thead><tr><th>' + esc(__("Movements", "dox-pos")) + '</th><th class="num">' + esc(__("Amount", "dox-pos")) + "</th></tr></thead><tbody>" + mov + "</tbody></table>" : "") +
-			'<div class="mbtn stick odb"><div class="oda">' + (c.message ? '<a class="mini sec" href="' + esc(c.message) + '" target="_blank" rel="noopener">' + esc(MSG.tell) + "</a>" : "") + (cfg.credit && cfg.credit.manage ? '<button type="button" class="mini" id="mc-aj">' + esc(__("Adjust", "dox-pos")) + "</button>" : "") + '</div><button type="button" class="go alt" id="m-no">' + esc(__("Close", "dox-pos")) + "</button></div>", "wide");
-		$("#m-no").onclick = cerrarModal;
-		if ($("#mc-aj")) $("#mc-aj").onclick = () => modalAjusteSaldo(c);
+		// Siempre pintamos el saldo en su propia moneda (la de la caja si no viene otra), sin heredar la de un pedido abierto antes.
+		enMoneda(c.currency || "", () => {
+			// Dos columnas, para que quepa también en el teléfono: qué fue (con la fecha, el pedido y quién lo hizo) y el importe con el saldo que quedó.
+			const mov = c.movements.map((m) => "<tr><td><b>" + esc(m.label) + "</b>" + (m.note ? '<br><span class="sub">' + (m.order && String(m.note).includes("#" + m.number) ? esc(m.note).replace("#" + esc(m.number), '<button type="button" class="lnk" data-ver="' + m.order + '">#' + esc(m.number) + "</button>") : esc(m.note)) + "</span>" : "") + '<br><span class="sub">' + esc(m.date) + " · " + (m.order && !String(m.note).includes("#" + m.number) ? '<button type="button" class="lnk" data-ver="' + m.order + '">' + esc(sprintf(__("Order #%s", "dox-pos"), m.number)) + "</button> · " : "") + esc(m.user) + '</span></td><td class="num"><span class="delta ' + (m.amount > 0 ? "in" : "out") + '">' + (m.amount > 0 ? "+" : "−") + dinero(Math.abs(m.amount)) + '</span><br><span class="sub">' + esc(sprintf(__("balance %s", "dox-pos"), dinero(m.balance))) + "</span></td></tr>").join("");
+			modal("<h3>" + esc(c.name || c.phone) + '</h3><p class="mp">' + esc(c.phone) + '</p><div class="kpis">' + kpi(dinero(c.balance), __("Store credit", "dox-pos")) + "</div>" +
+				(mov ? '<table class="ped hsm"><thead><tr><th>' + esc(__("Movements", "dox-pos")) + '</th><th class="num">' + esc(__("Amount", "dox-pos")) + "</th></tr></thead><tbody>" + mov + "</tbody></table>" : "") +
+				'<div class="mbtn stick odb"><div class="oda">' + (c.message ? '<a class="mini sec" href="' + esc(c.message) + '" target="_blank" rel="noopener">' + esc(MSG.tell) + "</a>" : "") + (cfg.credit && cfg.credit.manage ? '<button type="button" class="mini" id="mc-aj">' + esc(__("Adjust", "dox-pos")) + "</button>" : "") + '</div><button type="button" class="go alt" id="m-no">' + esc(__("Close", "dox-pos")) + "</button></div>", "wide");
+			$("#m-no").onclick = cerrarModal;
+			if ($("#mc-aj")) $("#mc-aj").onclick = () => modalAjusteSaldo(c);
+		});
 	}
 	// Un ajuste a mano, con su motivo (corregir un error, o cargar un saldo que se llevaba en una hoja de cálculo).
 	function modalAjusteSaldo(c) {
@@ -5685,19 +6398,27 @@
 		const t = d.today, y = d.yesterday, w = d.week, m = d.month, p = d.pending;
 		const conCosto = !!d.costs;
 		const dif = (a, b) => { if (!(b > 0)) return ""; const pc = Math.round((a - b) / b * 100); return ' <em class="' + (pc >= 0 ? "up" : "down") + '">' + (pc >= 0 ? "+" : "\u2212") + Math.abs(pc) + "\u00a0%</em>"; };
-		const cobrar = (p.cod || 0) + (p.holds || 0);
+		const byCur = Array.isArray(p.by_currency) ? p.by_currency.filter((c) => (c.cod || 0) + (c.holds || 0) > 0 || (c.cod_n || 0) + (c.holds_n || 0) > 0) : [];
+		const cobrarVal = byCur.length > 1
+			? byCur.map((c) => enMoneda(c.currency, () => dinero((c.cod || 0) + (c.holds || 0)))).join(" + ")
+			: (byCur.length === 1 ? enMoneda(byCur[0].currency, () => dinero((byCur[0].cod || 0) + (byCur[0].holds || 0))) : dinero((p.cod || 0) + (p.holds || 0)));
+		const cobrarSub = byCur.length > 1
+			? byCur.map((c) => enMoneda(c.currency, () => sprintf(__("cash on delivery %1$s (%2$d) · layaway %3$s (%4$d)", "dox-pos"), dinero(c.cod || 0), c.cod_n || 0, dinero(c.holds || 0), c.holds_n || 0))).join(" · ")
+			: (byCur.length === 1
+				? enMoneda(byCur[0].currency, () => sprintf(__("cash on delivery %1$s (%2$d) · layaway %3$s (%4$d)", "dox-pos"), dinero(byCur[0].cod || 0), byCur[0].cod_n || 0, dinero(byCur[0].holds || 0), byCur[0].holds_n || 0))
+				: sprintf(__("cash on delivery %1$s (%2$d) · layaway %3$s (%4$d)", "dox-pos"), dinero(p.cod || 0), p.cod_n || 0, dinero(p.holds || 0), p.holds_n || 0));
 		let h = '<div class="pnl-head"><p class="hsub">' + esc(d.date_label) + '</p><button type="button" class="mini" id="pnl-ref">' + esc(__("Refresh", "dox-pos")) + "</button></div>";
-		// Lo de hoy, en grande: lo que se vendió, lo que dejó y lo que falta por cobrar.
+		// Lo de hoy, en grande: lo que se vendió, lo que dejó y lo que falta por cobrar (separado por moneda).
 		h += '<div class="kpis big">' +
 			kpi(dinero(t.sold), __("Sold today", "dox-pos"), ventasN(t.orders) + " · " + unidadesN(t.units) + " · " + sprintf(__("yesterday %s", "dox-pos"), dinero(y.sold)), "historial/ventas/hoy") +
 			(conCosto ? kpi(dinero(t.profit || 0), __("Profit today", "dox-pos"), [t.margin !== null && t.margin !== undefined ? sprintf(__("%d %% margin", "dox-pos"), t.margin) : "", t.no_cost_n ? sprintf(_n("%d sale with no cost", "%d sales with no cost", t.no_cost_n, "dox-pos"), t.no_cost_n) : "", d.losses && t.loss > 0 ? sprintf(__("losses %s", "dox-pos"), dinero(t.loss)) : ""].filter(Boolean).join(" · "), "historial/caja") : "") +
-			kpi(dinero(cobrar), __("To collect", "dox-pos"), sprintf(__("cash on delivery %1$s (%2$d) · layaway %3$s (%4$d)", "dox-pos"), dinero(p.cod || 0), p.cod_n || 0, dinero(p.holds || 0), p.holds_n || 0), "pedidos") +
+			kpi(cobrarVal, __("To collect", "dox-pos"), cobrarSub, "pedidos") +
 			"</div>";
 		// La semana, el mes y lo que añadan los módulos: una franja seguida, que no deja huecos aunque cambie el número de casillas.
 		h += '<div class="kstrip">' +
 			ks(dinero(w.sold), __("This week", "dox-pos"), dif(w.sold, w.prev), ventasN(w.orders) + " · " + sprintf(__("last week at this point: %s", "dox-pos"), dinero(w.prev)), "historial/ventas/semana") +
 			ks(dinero(m.sold), __("This month", "dox-pos"), dif(m.sold, m.prev), ventasN(m.orders) + " · " + sprintf(__("last month at this point: %s", "dox-pos"), dinero(m.prev)), "historial/ventas/mes") +
-			(d.extra || []).map((x) => ks(x.money !== undefined && x.money !== null ? dinero(x.money) : esc(x.text || ""), x.label || "", "", x.sub || "", x.go || "")).join("") +
+			(d.extra || []).map((x) => ks(x.money !== undefined && x.money !== null ? enMoneda(x.currency || "", () => dinero(x.money)) : esc(x.text || ""), x.label || "", "", x.sub || "", x.go || "")).join("") +
 			"</div>";
 		// La gráfica va aparte, que se repinta sola al cambiar de tramo.
 		h += '<div class="pcard pchart" id="pnl-graf"></div>';
@@ -5705,14 +6426,16 @@
 			(d.top.length ? '<ul class="bl ptop">' + d.top.map((x) => "<li>" + thumbHtml(x) + '<button type="button" class="lnk n" data-prod="' + x.id + '">' + esc(x.name) + "</button><span>" + esc(unidadesN(x.units)) + " · <b>" + dinero(x.total) + "</b></span></li>").join("") + "</ul>" : '<p class="empty">' + esc(__("No sales in the last 30 days.", "dox-pos")) + "</p>") + "</div>";
 		h += '<div class="pside"><div class="pcard"><h4>' + esc(__("Collected today", "dox-pos")) + '<span class="cnt">' + dinero(t.cashed) + "</span></h4>" +
 			(d.methods.length ? '<ul class="bl">' + d.methods.map((x) => "<li><span>" + esc(x.name) + "</span><span>" + esc(ventasN(x.n)) + " · <b>" + dinero(x.total) + "</b></span></li>").join("") + "</ul>" : '<p class="empty">' + esc(__("Nothing collected yet today.", "dox-pos")) + "</p>") + "</div>";
-		// Los apartados que vencen pronto (y los vencidos con abonos): para llamar a la clienta antes de que se cancele.
+		// Los apartados que vencen pronto (y los vencidos con abonos): cada fila se pinta en la moneda del pedido.
 		const lay = d.layaways || [];
 		if (lay.length) {
 			h += '<div class="pcard"><h4>' + esc(__("Layaways due soon", "dox-pos")) + '<span class="cnt">' + lay.length + '</span></h4><ul class="bl playa">' + lay.map((x) =>
-				'<li><span><button type="button" class="lnk" data-ver="' + x.id + '">' + esc((x.customer || __("No name", "dox-pos")) + " · #" + x.number) + '</button><br><span class="sub">' +
-				(x.expired ? '<span class="tag r">' + esc(__("Expired", "dox-pos")) + "</span> " : esc(x.hours_left <= 48 ? sprintf(__("in %d h", "dox-pos"), x.hours_left) : x.due) + " · ") +
-				esc(x.deposited ? sprintf(__("deposited %s", "dox-pos"), dinero(x.deposited)) : __("no deposit", "dox-pos")) + "</span></span>" +
-				"<span><b>" + esc(sprintf(__("left %s", "dox-pos"), dinero(x.remaining))) + "</b>" + (x.whatsapp ? ' <a class="mini sec" href="' + esc(x.whatsapp) + '" target="_blank" rel="noopener">' + esc(MSG.name) + "</a>" : "") + "</span></li>").join("") + "</ul></div>";
+				enMoneda(x.currency || "", () =>
+					'<li><span><button type="button" class="lnk" data-ver="' + x.id + '">' + esc((x.customer || __("No name", "dox-pos")) + " · #" + x.number) + '</button><br><span class="sub">' +
+					(x.expired ? '<span class="tag r">' + esc(__("Expired", "dox-pos")) + "</span> " : esc(x.hours_left <= 48 ? sprintf(__("in %d h", "dox-pos"), x.hours_left) : x.due) + " · ") +
+					esc(x.deposited ? sprintf(__("deposited %s", "dox-pos"), dinero(x.deposited)) : __("no deposit", "dox-pos")) + "</span></span>" +
+					"<span><b>" + esc(sprintf(__("left %s", "dox-pos"), dinero(x.remaining))) + "</b>" + (x.whatsapp ? ' <a class="mini sec" href="' + esc(x.whatsapp) + '" target="_blank" rel="noopener">' + esc(MSG.name) + "</a>" : "") + "</span></li>"
+				)).join("") + "</ul></div>";
 		}
 		const pend = [[__("To ship", "dox-pos"), p.por_enviar, "por_enviar"], [__("On the way", "dox-pos"), p.enviado, "enviado"], [__("Layaways", "dox-pos"), p.apartado, "apartado"], [__("Payments to confirm", "dox-pos"), p.por_confirmar, "por_confirmar"], [__("Website orders unpaid", "dox-pos"), p.sin_pagar, "sin_pagar"]].filter((f) => f[1] > 0);
 		h += '<div class="pcard"><h4>' + esc(__("Orders to handle", "dox-pos")) + "</h4>" +
@@ -5891,7 +6614,13 @@
 			zona.addEventListener("drop", (e) => { e.preventDefault(); zona.classList.remove("over"); if (e.dataTransfer) agregarArchivos(e.dataTransfer.files); });
 			$("#p-nom").addEventListener("input", () => { pintarResumenProducto(); programarNombre(); });
 			$("#p-precio").addEventListener("input", () => { formatearPrecio(); pintarResumenProducto(); });
+			if ($("#p-oferta")) $("#p-oferta").addEventListener("input", () => { formatearPrecio(); pintarResumenProducto(); });
 			if ($("#p-costo")) $("#p-costo").addEventListener("input", () => { formatearPrecio(); pintarResumenProducto(); });
+			if ($("#p-duplicar")) $("#p-duplicar").onclick = async () => {
+				if (!pr.edit) return;
+				if (fichaConCambios() && !(await preguntar(__("You have unsaved changes in this product. Create a similar product without saving them?", "dox-pos"), __("Yes, create similar", "dox-pos"), __("No", "dox-pos")))) return;
+				duplicarProducto(pr.edit);
+			};
 			["#p-peso", "#p-largo", "#p-ancho", "#p-alto"].forEach((q) => { if ($(q)) $(q).addEventListener("input", () => { pintarPaquetes(); pintarResumenProducto(); }); });
 			$("#p-desc").addEventListener("input", programarBorrador);
 			if ($("#p-corta")) $("#p-corta").addEventListener("input", programarBorrador);
@@ -5914,7 +6643,7 @@
 						pr.realQty = {};
 						pr.fotos.forEach((f) => { f.color = ""; });
 						pr.qty = {};
-						Object.keys(pr.edit.qty || {}).forEach((ck) => { Object.keys(pr.edit.qty[ck] || {}).forEach((sid) => { pr.qty[qKey(ck, sid)] = uds(pr.edit.qty[ck][sid]); }); });
+						Object.keys(pr.edit.qty || {}).forEach((ck) => { Object.keys(pr.edit.qty[ck] || {}).forEach((sid) => { pr.qty[qKey(ck, sid)] = Math.max(0, uds0(pr.edit.qty[ck][sid])); }); });
 					}
 					pintarProducto();
 				};
@@ -5986,7 +6715,14 @@
 			$(ord).dataset.off = "1";
 		});
 		$("#cesta").onclick = () => verPane("#paneseg", "pedido");
-		$("#cesta2").onclick = () => verPane("#paneseg2", "pedido");
+		$("#cesta2").onclick = () => {
+			const irEntradas = $("#cesta2").dataset.modo === "entradas";
+			verPane("#paneseg2", "pedido");
+			if (irEntradas && $("#entradas")) {
+				const grp = $("#entradas").closest(".grp") || $("#entradas");
+				setTimeout(() => grp.scrollIntoView({ block: "start", behavior: "smooth" }), 50);
+			}
+		};
 		document.querySelectorAll(".volver .atras").forEach((b) => { b.onclick = () => verPane(b.dataset.seg, "buscar"); });
 		$("#vaciar").onclick = () => preguntar(__("Empty the order? The products and the customer details are removed.", "dox-pos"), __("Empty all", "dox-pos"), __("Cancel", "dox-pos")).then((ok) => { if (ok) limpiarPedido(); });
 		$("#vaciar2").onclick = () => {
@@ -6009,7 +6745,8 @@
 		if ($("#f-dep")) $("#f-dep").addEventListener("change", programarBorradorVenta);
 		$("#f-tel").addEventListener("input", programarSaldo);
 		$("#f-libre").onclick = modalLibre;
-		["#f-ciu", "#f-dir", "#f-cp"].forEach((s) => { if ($(s)) $(s).addEventListener("input", programarEnvio); });
+		["#f-ciu", "#f-dir", "#f-cp"].forEach((s) => { if ($(s)) $(s).addEventListener("input", () => { programarEnvio(); programarImpuesto(); pintarClienteAuto(); }); });
+		if ($("#f-dep")) $("#f-dep").addEventListener("change", pintarClienteAuto);
 		$("#f-ciu").addEventListener("change", fijarCiudad); // Al salir del campo o al elegir la sugerencia.
 		// Los costos de envío se ponen sin salir de la caja (quien administra): el engranaje y el enlace del envío de la venta.
 		armarHoja();
@@ -6095,8 +6832,19 @@
 		// Los eventos online/offline del navegador son solo una pista: se comprueba la red de verdad.
 		window.addEventListener("online", () => { pintarCola(); vaciarCola(); });
 		window.addEventListener("offline", () => { ping().then(pintarCola); });
-		// Cada 30 segundos: si hay algo guardado se intenta mandar; si no, y la caja cree que no hay red, se comprueba.
-		setInterval(() => { if (leerCola().length) vaciarCola(); else if (!conectado) ping(); }, 30000);
+		// Cada 30 segundos: si hay algo guardado se intenta mandar (salvo pausa por PIN); si no, y la caja cree que no hay red, se comprueba.
+		setInterval(() => { if (!st.pinPausa && leerCola().length) vaciarCola(); else if (!conectado) ping(); }, 30000);
+		on("pin:desbloqueado", (d) => {
+			if (d && d.id) { cfg.user_id = Number(d.id); cfg.user = d.name || cfg.user; }
+			st.pinPausa = false;
+			pintarCola();
+			if (leerCola().length) vaciarCola();
+		});
+		on("pin:bloqueado", () => {
+			cfg.user_id = 0;
+			cfg.user = "";
+			pintarCola();
+		});
 		pintarCola();
 		vaciarCola();
 		// En el teléfono no: el buscador con el foco esconde la barra de abajo (como mientras se escribe) aunque el

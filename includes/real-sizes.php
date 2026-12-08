@@ -163,13 +163,13 @@ function dox_pos_real_candidates( $v, $split = null ) {
 }
 
 /**
- * ¿Se puede ofrecer esta talla? Null si el ajuste está apagado o el grupo no tiene reparto (manda el stock de
- * siempre); si no, si queda alguna prenda real lo bastante cerca.
+ * Cuántas piezas reales cercanas existen para esta variación cuando el límite de cercanía (real_near)
+ * está encendido. Null si el límite está apagado o el grupo aún no tiene reparto (manda el stock normal).
  *
  * @param WC_Product $v Variación.
- * @return bool|null
+ * @return int|null
  */
-function dox_pos_real_available( $v ) {
+function dox_pos_real_available_qty( $v ) {
 	if ( ! dox_pos_real_near() ) {
 		return null;
 	}
@@ -177,7 +177,23 @@ function dox_pos_real_available( $v ) {
 	if ( ! $split || 'unsplit' === $split['state'] ) {
 		return null;
 	}
-	return (bool) dox_pos_real_candidates( $v, $split );
+	$sum = 0;
+	foreach ( dox_pos_real_candidates( $v, $split ) as $c ) {
+		$sum += (int) $c['qty'];
+	}
+	return $sum;
+}
+
+/**
+ * ¿Se puede ofrecer esta talla? Null si el ajuste está apagado o el grupo no tiene reparto (manda el stock de
+ * siempre); si no, si queda alguna prenda real lo bastante cerca.
+ *
+ * @param WC_Product $v Variación.
+ * @return bool|null
+ */
+function dox_pos_real_available( $v ) {
+	$qty = dox_pos_real_available_qty( $v );
+	return null === $qty ? null : $qty > 0;
 }
 
 /**
@@ -233,18 +249,37 @@ function dox_pos_real_plan_label( $plan ) {
  * @param int $delta Cuántas (negativo: salen).
  * @return bool Si se movió.
  */
-function dox_pos_real_adjust( $rid, $delta ) {
-	$r = wc_get_product( (int) $rid );
-	if ( ! $r || 0 === (int) $delta ) {
+function dox_pos_real_adjust( $rid, $delta, $sync_twins = true ) {
+	$rid   = (int) $rid;
+	$delta = (int) $delta;
+	if ( $rid <= 0 || 0 === $delta ) {
+		return false;
+	}
+	clean_post_cache( $rid );
+	$r = wc_get_product( $rid );
+	if ( ! $r ) {
 		return false;
 	}
 	$raw = $r->get_meta( DOX_POS_REAL_QTY_META, true, 'edit' );
 	if ( '' === $raw || null === $raw ) {
 		return false;
 	}
-	$r->update_meta_data( DOX_POS_REAL_QTY_META, max( 0, (int) $raw + (int) $delta ) );
+	$r->update_meta_data( DOX_POS_REAL_QTY_META, max( 0, (int) $raw + $delta ) );
 	$r->save_meta_data();
 	dox_pos_real_forget();
+	// Con Polylang/WPML activo, espejamos el mismo ajuste de piezas reales a las variaciones hermanas en otros idiomas.
+	if ( $sync_twins && $r->is_type( 'variation' ) && function_exists( 'dox_pos_lang_plugin' ) && '' !== dox_pos_lang_plugin() && function_exists( 'dox_pos_lang_translation_ids' ) && function_exists( 'dox_pos_lang_twin_variation' ) ) {
+		$parent_id = (int) $r->get_parent_id();
+		foreach ( dox_pos_lang_translation_ids( $parent_id ) as $tid ) {
+			if ( (int) $tid === $parent_id ) {
+				continue;
+			}
+			$twin = dox_pos_lang_twin_variation( $rid, (int) $tid );
+			if ( $twin && $twin !== $rid ) {
+				dox_pos_real_adjust( $twin, $delta, false );
+			}
+		}
+	}
 	return true;
 }
 
@@ -281,37 +316,63 @@ function dox_pos_real_on_reduce( $item, $change, $order ) {
 		return;
 	}
 	$product = $item->get_product();
-	if ( ! dox_pos_real_split( $product ) ) {
+	if ( ! $product instanceof WC_Product ) {
 		return;
 	}
-	$qty  = (int) $item->get_quantity();
-	$plan = (array) $item->get_meta( DOX_POS_REAL_PICK_ITEM );
-	// Lo planeado al crear la línea pudo quedarse sin prendas (otra venta a la vez): se rehace lo que falte.
-	$ok = array();
-	foreach ( $plan as $rid => $n ) {
-		$s = dox_pos_real_split( wc_get_product( (int) $rid ) );
-		foreach ( $s ? $s['reals'] : array() as $r ) {
-			if ( (int) $r['id'] === (int) $rid && (int) $r['qty'] >= (int) $n ) {
-				$ok[ (int) $rid ] = (int) $n;
+	$locks  = function_exists( 'dox_pos_pool_lock_names' ) ? dox_pos_pool_lock_names( array( $product ) ) : array();
+	$locked = $locks && function_exists( 'dox_pos_pool_lock_acquire' ) ? dox_pos_pool_lock_acquire( $locks, 10 ) : false;
+	try {
+		clean_post_cache( (int) $product->get_id() );
+		if ( $product->is_type( 'variation' ) && $product->get_parent_id() ) {
+			$rpid = (int) $product->get_parent_id();
+			clean_post_cache( $rpid );
+			if ( function_exists( 'dox_pos_real_size_ids' ) ) {
+				foreach ( dox_pos_real_size_ids( $rpid ) as $rsid ) {
+					clean_post_cache( (int) $rsid );
+				}
 			}
 		}
+		dox_pos_real_forget();
+		$product = wc_get_product( (int) $product->get_id() ) ?: $product;
+		if ( ! dox_pos_real_split( $product ) ) {
+			return;
+		}
+		$qty  = (int) $item->get_quantity();
+		$plan = (array) $item->get_meta( DOX_POS_REAL_PICK_ITEM );
+		// Lo planeado al crear la línea pudo quedarse sin prendas (otra venta a la vez): se rehace lo que falte.
+		$ok = array();
+		foreach ( $plan as $rid => $n ) {
+			clean_post_cache( (int) $rid );
+			dox_pos_real_forget();
+			$s = dox_pos_real_split( wc_get_product( (int) $rid ) );
+			foreach ( $s ? $s['reals'] : array() as $r ) {
+				if ( (int) $r['id'] === (int) $rid && (int) $r['qty'] >= (int) $n ) {
+					$ok[ (int) $rid ] = (int) $n;
+				}
+			}
+		}
+		if ( array_sum( $ok ) < $qty ) {
+			$ok = dox_pos_real_plan( $product, $qty, $ok ? (int) array_key_first( $ok ) : 0 );
+		}
+		if ( ! $ok ) {
+			return; // Sin reparto que alcance: la línea queda como siempre (el grupo saldrá "no cuadra").
+		}
+		foreach ( $ok as $rid => $n ) {
+			dox_pos_real_adjust( $rid, -$n );
+		}
+		$label = dox_pos_real_plan_label( $ok );
+		$item->update_meta_data( DOX_POS_REAL_OUT_ITEM, $ok );
+		$item->delete_meta_data( DOX_POS_REAL_PICK_ITEM );
+		$item->update_meta_data( DOX_POS_REAL_SIZE_ITEM, $label );
+		$item->save_meta_data();
+		$log_pid = function_exists( 'dox_pos_lang_main_id' ) ? dox_pos_lang_main_id( (int) $product->get_id() ) : (int) $product->get_id();
+		/* translators: %s: actual size of the piece that left */
+		dox_pos_stock_log_note_last( $log_pid, sprintf( __( 'Piece: %s', 'dox-pos' ), $label ) );
+	} finally {
+		if ( $locked ) {
+			dox_pos_pool_lock_release( $locks );
+		}
 	}
-	if ( array_sum( $ok ) < $qty ) {
-		$ok = dox_pos_real_plan( $product, $qty, $ok ? (int) array_key_first( $ok ) : 0 );
-	}
-	if ( ! $ok ) {
-		return; // Sin reparto que alcance: la línea queda como siempre (el grupo saldrá "no cuadra").
-	}
-	foreach ( $ok as $rid => $n ) {
-		dox_pos_real_adjust( $rid, -$n );
-	}
-	$label = dox_pos_real_plan_label( $ok );
-	$item->update_meta_data( DOX_POS_REAL_OUT_ITEM, $ok );
-	$item->delete_meta_data( DOX_POS_REAL_PICK_ITEM );
-	$item->update_meta_data( DOX_POS_REAL_SIZE_ITEM, $label );
-	$item->save_meta_data();
-	/* translators: %s: actual size of the piece that left */
-	dox_pos_stock_log_note_last( (int) $product->get_id(), sprintf( __( 'Piece: %s', 'dox-pos' ), $label ) );
 }
 
 add_action( 'woocommerce_restore_order_item_stock', 'dox_pos_real_on_restore', 10, 4 );
@@ -332,13 +393,23 @@ function dox_pos_real_on_restore( $item, $new_stock, $old_stock, $order ) {
 	if ( ! $out ) {
 		return;
 	}
-	$back = max( 0, (int) $new_stock - (int) $old_stock );
-	$back = $back ? $back : array_sum( $out );
-	dox_pos_real_give_back( $item, $back );
 	$product = $item->get_product();
-	if ( $product ) {
-		/* translators: %s: actual size of the piece that came back */
-		dox_pos_stock_log_note_last( (int) $product->get_id(), sprintf( __( 'Piece: %s', 'dox-pos' ), dox_pos_real_plan_label( $out ) ) );
+	$locks   = $product && function_exists( 'dox_pos_pool_lock_names' ) ? dox_pos_pool_lock_names( array( $product ) ) : array();
+	$locked  = $locks && function_exists( 'dox_pos_pool_lock_acquire' ) ? dox_pos_pool_lock_acquire( $locks, 10 ) : false;
+	try {
+		dox_pos_real_forget();
+		$back = max( 0, (int) $new_stock - (int) $old_stock );
+		$back = $back ? $back : array_sum( $out );
+		dox_pos_real_give_back( $item, $back );
+		if ( $product ) {
+			$log_pid = function_exists( 'dox_pos_lang_main_id' ) ? dox_pos_lang_main_id( (int) $product->get_id() ) : (int) $product->get_id();
+			/* translators: %s: actual size of the piece that came back */
+			dox_pos_stock_log_note_last( $log_pid, sprintf( __( 'Piece: %s', 'dox-pos' ), dox_pos_real_plan_label( $out ) ) );
+		}
+	} finally {
+		if ( $locked ) {
+			dox_pos_pool_lock_release( $locks );
+		}
 	}
 }
 
@@ -359,11 +430,27 @@ function dox_pos_real_on_refund( $refund_id, $args ) {
 	if ( ! $order ) {
 		return;
 	}
+	$prods = array();
 	foreach ( (array) $args['line_items'] as $item_id => $li ) {
-		$qty  = abs( (int) ( $li['qty'] ?? 0 ) );
 		$item = $order->get_item( (int) $item_id );
-		if ( $qty && $item instanceof WC_Order_Item_Product ) {
-			dox_pos_real_give_back( $item, $qty );
+		if ( $item instanceof WC_Order_Item_Product && $item->get_product() ) {
+			$prods[] = $item->get_product();
+		}
+	}
+	$locks  = $prods && function_exists( 'dox_pos_pool_lock_names' ) ? dox_pos_pool_lock_names( $prods ) : array();
+	$locked = $locks && function_exists( 'dox_pos_pool_lock_acquire' ) ? dox_pos_pool_lock_acquire( $locks, 10 ) : false;
+	try {
+		dox_pos_real_forget();
+		foreach ( (array) $args['line_items'] as $item_id => $li ) {
+			$qty  = abs( (int) ( $li['qty'] ?? 0 ) );
+			$item = $order->get_item( (int) $item_id );
+			if ( $qty && $item instanceof WC_Order_Item_Product ) {
+				dox_pos_real_give_back( $item, $qty );
+			}
+		}
+	} finally {
+		if ( $locked ) {
+			dox_pos_pool_lock_release( $locks );
 		}
 	}
 }
@@ -420,17 +507,37 @@ function dox_pos_real_info( $v ) {
 		'reals' => $split['reals'],
 		'picks' => array_map( fn( $c ) => (int) $c['id'], $cands ), // Las que pueden salir, la propuesta primero.
 		'avail' => dox_pos_real_available( $v ),
+		'max'   => dox_pos_real_available_qty( $v ), // Tope vendible cuando real_near > 0 (null si está apagado o sin repartir).
 		'entry' => dox_pos_real_entry_target( $v ), // A qué talla real suma una entrada de esta talla, de entrada.
 	);
 }
 
 /*
  * Con el ajuste de distancia encendido, una talla sin prenda real cerca sale agotada: en la web (no se puede
- * elegir ni añadir al carrito) y en la caja. Se calcula al vuelo con las cantidades de cada talla real, así que
- * cambia sola con cada venta, devolución, entrada o reparto.
+ * elegir ni añadir al carrito) y en la caja. Además, el máximo comprable queda limitado a las piezas reales
+ * dentro del rango (evita sobrevender más allá de las piezas cercanas y desajustar el reparto).
  */
 add_filter( 'woocommerce_product_is_in_stock', 'dox_pos_real_is_in_stock', 20, 2 );
 add_filter( 'woocommerce_product_variation_get_stock_status', 'dox_pos_real_stock_status', 20, 2 );
+add_filter( 'woocommerce_quantity_input_max', 'dox_pos_real_max_purchase_qty', 20, 2 );
+add_filter( 'woocommerce_product_variation_get_max_purchase_quantity', 'dox_pos_real_max_purchase_qty', 20, 2 );
+add_filter( 'woocommerce_store_api_product_quantity_maximum', 'dox_pos_real_max_purchase_qty', 20, 2 );
+
+/**
+ * @param int        $max Tope que calculó WooCommerce (-1 si ilimitado).
+ * @param WC_Product $p   La variación.
+ * @return int
+ */
+function dox_pos_real_max_purchase_qty( $max, $p ) {
+	if ( ! $p instanceof WC_Product || ! $p->is_type( 'variation' ) ) {
+		return $max;
+	}
+	$avail = dox_pos_real_available_qty( $p );
+	if ( null === $avail ) {
+		return $max;
+	}
+	return $max < 0 ? $avail : min( (int) $max, $avail );
+}
 
 /**
  * @param bool       $in  Lo que dice WooCommerce.
@@ -565,4 +672,50 @@ function dox_pos_real_entry_target( $p, $want = 0 ) {
 		}
 	}
 	return $best;
+}
+
+/**
+ * En una baja de inventario (writeoff): elige qué prendas reales salen sin restar jamás de una etiqueta
+ * que tenga 0 piezas (eso dejaría la bolsa en mismatch). Si el usuario eligió una etiqueta con piezas,
+ * sale de ahí primero; si tenía 0 o no alcanzó, completa con la etiqueta real más cercana con existencias.
+ *
+ * @param WC_Product $p    La variación dada de baja.
+ * @param int        $qty  Unidades dadas de baja.
+ * @param int        $want Etiqueta elegida en la caja (0: decidir aquí).
+ * @return array [variación real => cuántas]
+ */
+function dox_pos_real_writeoff_plan( $p, $qty, $want = 0 ) {
+	$split = dox_pos_real_split( $p );
+	if ( ! $split || 'unsplit' === $split['state'] ) {
+		return array();
+	}
+	$me    = $split['pos'][ (int) $p->get_id() ] ?? 0;
+	$cands = array();
+	foreach ( $split['reals'] as $r ) {
+		if ( (int) $r['qty'] < 1 ) {
+			continue;
+		}
+		$cands[] = $r + array( 'dist' => abs( ( $split['pos'][ $r['id'] ] ?? 0 ) - $me ) );
+	}
+	usort(
+		$cands,
+		function ( $a, $b ) use ( $want ) {
+			$pa = $want && (int) $a['id'] === (int) $want ? 0 : 1;
+			$pb = $want && (int) $b['id'] === (int) $want ? 0 : 1;
+			return $pa <=> $pb ?: ( $a['dist'] <=> $b['dist'] ?: $b['qty'] <=> $a['qty'] );
+		}
+	);
+	$plan = array();
+	$left = max( 0, (int) $qty );
+	foreach ( $cands as $c ) {
+		if ( $left < 1 ) {
+			break;
+		}
+		$take = min( $left, (int) $c['qty'] );
+		if ( $take > 0 ) {
+			$plan[ (int) $c['id'] ] = $take;
+			$left                  -= $take;
+		}
+	}
+	return $plan;
 }

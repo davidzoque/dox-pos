@@ -97,6 +97,7 @@
 					else h += fila(esc(__("Tax", "dox-pos")), dinero(tax)); // Sin desglose: una sola línea.
 				}
 				if (r.credit) h += fila(esc(__("Paid with store credit", "dox-pos")), "−" + dinero(r.credit));
+				if (r.layaway_deposits) h += fila(esc(__("Deposits", "dox-pos")), "−" + dinero(r.layaway_deposits));
 				h += fila(esc(__("TOTAL", "dox-pos")), dinero(r.total), "big");
 				if (r.included && tax && ver(s, "taxes")) h += '<div class="s0">' + esc(sprintf(__("Includes %s", "dox-pos"), r.taxes.map((t) => t.label + " " + dinero(t.amount)).join(", "))) + "</div>";
 				h += "<hr>";

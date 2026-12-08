@@ -85,7 +85,7 @@ function dox_pos_stock_log_event( $reason, $product, $units, $note = '' ) {
 		if ( ! $product instanceof WC_Product ) {
 			return;
 		}
-		$user = wp_get_current_user();
+		$user = dox_pos_actor();
 		global $wpdb;
 		$wpdb->insert( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
 			dox_pos_stock_log_table(),
@@ -267,7 +267,7 @@ function dox_pos_stock_changed( $product ) {
 		}
 		$GLOBALS['dox_pos_stock_last'][ $id ] = $key;
 		$ctx  = dox_pos_stock_guess_context( $creating );
-		$user = wp_get_current_user();
+		$user = dox_pos_actor();
 		// El costo por unidad en este momento: el de compra si es una entrada que lo trae; si no, el del producto.
 		$unit = isset( $ctx['costs'][ $id ] ) ? (float) $ctx['costs'][ $id ] : dox_pos_product_cost( $product );
 		global $wpdb;

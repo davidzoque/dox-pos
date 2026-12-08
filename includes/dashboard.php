@@ -22,6 +22,29 @@ const DOX_POS_DASH_DAYS = 30;
 const DOX_POS_DASH_RANGES = array( 7, 14, 30, 90 );
 
 /**
+ * La fecha de hoy para la cabecera del Panel ("Martes, 8 de diciembre"). Si el sitio está en español
+ * pero falta el paquete de idioma del núcleo de WordPress (pasa con Polylang sin es_ES.mo del core),
+ * wp_date() devolvería días y meses en inglés; en ese caso los traducimos desde la caja.
+ *
+ * @return string
+ */
+function dox_pos_dashboard_date_label() {
+	$fmt   = /* translators: PHP date format: https://wordpress.org/documentation/article/customize-date-and-time-format/ */ _x( 'l, F j', 'date format with weekday', 'dox-pos' );
+	$label = wp_date( $fmt );
+	$loc   = determine_locale();
+	if ( 0 === strpos( $loc, 'es_' ) && isset( $GLOBALS['wp_locale'] ) && 'Monday' === $GLOBALS['wp_locale']->get_weekday( 1 ) ) {
+		// Traducimos el día y el mes al español si $wp_locale sigue en inglés.
+		$days   = array( 'domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado' );
+		$months = array( 1 => 'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre' );
+		$w      = (int) wp_date( 'w' );
+		$m      = (int) wp_date( 'n' );
+		$d      = (int) wp_date( 'j' );
+		$label  = ( $days[ $w ] ?? '' ) . ', ' . $d . ' de ' . ( $months[ $m ] ?? '' );
+	}
+	return function_exists( 'mb_strtoupper' ) ? mb_strtoupper( mb_substr( $label, 0, 1, 'UTF-8' ), 'UTF-8' ) . mb_substr( $label, 1, null, 'UTF-8' ) : ucfirst( $label );
+}
+
+/**
  * Todo lo que pinta el Panel. Los añadidos meten sus tarjetas en 'extra' con el filtro
  * dox_pos_dashboard: [{label, money|text, sub, go}] (go: la pestaña que abre, como en el #).
  *
@@ -88,7 +111,7 @@ function dox_pos_dashboard() {
 	}
 
 	$data = array(
-		'date_label' => ucfirst( wp_date( /* translators: PHP date format: https://wordpress.org/documentation/article/customize-date-and-time-format/ */ _x( 'l, F j', 'date format with weekday', 'dox-pos' ) ) ),
+		'date_label' => dox_pos_dashboard_date_label(),
 		'today'      => array(
 			'sold'      => $ts['sold'],
 			'orders'    => $ts['orders'],
@@ -201,28 +224,60 @@ function dox_pos_dashboard_pending() {
 	if ( ! dox_pos_show_web_orders() ) {
 		$args['created_via'] = DOX_POS_VIA;
 	}
-	$out = array( 'por_enviar' => 0, 'enviado' => 0, 'apartado' => 0, 'por_confirmar' => 0, 'sin_pagar' => 0, 'cod' => 0.0, 'cod_n' => 0, 'holds' => 0.0, 'holds_n' => 0 );
+	$active = strtoupper( dox_pos_report_currency() ?: dox_pos_currency() );
+	$out    = array( 'por_enviar' => 0, 'enviado' => 0, 'apartado' => 0, 'por_confirmar' => 0, 'sin_pagar' => 0, 'cod' => 0.0, 'cod_n' => 0, 'holds' => 0.0, 'holds_n' => 0, 'by_currency' => array() );
+	$by_cur = array();
 	foreach ( wc_get_orders( $args ) as $o ) {
 		$status = $o->get_status();
 		$total  = (float) $o->get_total();
+		$cur    = strtoupper( (string) $o->get_currency() );
+		if ( '' === $cur ) {
+			$cur = $active;
+		}
 		if ( in_array( $status, array( 'processing', 'enviado' ), true ) ) {
 			$out[ 'processing' === $status ? 'por_enviar' : 'enviado' ]++;
 			if ( 'cod' === $o->get_payment_method() ) {
-				$out['cod'] += $total;
-				$out['cod_n']++;
+				if ( ! isset( $by_cur[ $cur ] ) ) {
+					$by_cur[ $cur ] = array( 'currency' => $cur, 'cod' => 0.0, 'cod_n' => 0, 'holds' => 0.0, 'holds_n' => 0 );
+				}
+				$by_cur[ $cur ]['cod'] += $total;
+				$by_cur[ $cur ]['cod_n']++;
 			}
 		} elseif ( 'caja' === dox_pos_order_origin( $o ) ) { // En la caja, sin pagar es un apartado (también si el link de pago falló).
 			$out['apartado']++;
-			$out['holds'] += $total;
-			$out['holds_n']++;
+			if ( ! isset( $by_cur[ $cur ] ) ) {
+				$by_cur[ $cur ] = array( 'currency' => $cur, 'cod' => 0.0, 'cod_n' => 0, 'holds' => 0.0, 'holds_n' => 0 );
+			}
+			$by_cur[ $cur ]['holds'] += $total;
+			$by_cur[ $cur ]['holds_n']++;
 		} elseif ( 'on-hold' === $status ) {
 			$out['por_confirmar']++;
 		} elseif ( 'pending' === $status ) {
 			$out['sin_pagar']++;
 		}
 	}
-	$out['cod']   = round( $out['cod'], 2 );
-	$out['holds'] = round( $out['holds'], 2 );
+	// Redondeamos cada moneda con sus decimales y ponemos primero la moneda activa de la caja.
+	$ordered = array();
+	if ( isset( $by_cur[ $active ] ) ) {
+		$ordered[] = $by_cur[ $active ];
+		unset( $by_cur[ $active ] );
+	}
+	foreach ( $by_cur as $row ) {
+		$ordered[] = $row;
+	}
+	foreach ( $ordered as &$row ) {
+		$dec          = dox_pos_decimals( $row['currency'] );
+		$row['cod']   = round( (float) $row['cod'], $dec );
+		$row['holds'] = round( (float) $row['holds'], $dec );
+	}
+	unset( $row );
+	$out['by_currency'] = $ordered;
+	if ( $ordered && $ordered[0]['currency'] === $active ) {
+		$out['cod']     = $ordered[0]['cod'];
+		$out['cod_n']   = $ordered[0]['cod_n'];
+		$out['holds']   = $ordered[0]['holds'];
+		$out['holds_n'] = $ordered[0]['holds_n'];
+	}
 	return $out;
 }
 
@@ -329,7 +384,7 @@ function dox_pos_top_products( $days = 30, $fresh = false ) {
 				"SELECT
 					CAST(mp.meta_value AS UNSIGNED) AS pid,
 					SUM( GREATEST( 0, CAST(mq.meta_value AS SIGNED) - COALESCE(rf.rqty, 0) ) ) AS units,
-					SUM( CASE WHEN CAST(mq.meta_value AS SIGNED) - COALESCE(rf.rqty, 0) > 0 THEN GREATEST( 0, CAST(mt.meta_value AS DECIMAL(19,6)) - COALESCE(rf.rtotal, 0) ) ELSE 0 END ) AS total
+					SUM( CASE WHEN CAST(mq.meta_value AS SIGNED) - COALESCE(rf.rqty, 0) > 0 THEN LEAST( GREATEST( 0, CAST(mt.meta_value AS DECIMAL(19,6)) - COALESCE(rf.rtotal, 0) ), CAST(mt.meta_value AS DECIMAL(19,6)) * ( CAST(mq.meta_value AS SIGNED) - COALESCE(rf.rqty, 0) ) / GREATEST( 1, CAST(mq.meta_value AS SIGNED) ) ) ELSE 0 END ) AS total
 				FROM {$oi} oi
 				INNER JOIN {$im} mp ON mp.order_item_id = oi.order_item_id AND mp.meta_key = '_product_id'
 				INNER JOIN {$im} mq ON mq.order_item_id = oi.order_item_id AND mq.meta_key = '_qty'

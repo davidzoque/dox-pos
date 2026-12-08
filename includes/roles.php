@@ -102,13 +102,107 @@ function dox_pos_install_counter_role() {
 }
 
 /**
- * ¿Este usuario solo cobra en el Mostrador? Tiene el rol y nada que le dé más (gerente, editor).
+ * Actor efectivo de la caja: el cajero identificado por PIN en Mostrador Pro o el usuario de WordPress.
  *
- * @param WP_User|null $user Por defecto, el usuario actual.
+ * @return WP_User
+ */
+function dox_pos_actor() {
+	if ( function_exists( 'dox_pos_counter_actor' ) ) {
+		return dox_pos_counter_actor();
+	}
+	$u = apply_filters( 'dox_pos_counter_actor', wp_get_current_user() );
+	return $u instanceof WP_User && $u->exists() ? $u : wp_get_current_user();
+}
+
+/**
+ * ¿Es una petición REST de las rutas exclusivas de Ajustes en wp-admin lanzada por un administrador?
+ * La cabecera X-Dox-Admin lleva un nonce que solo se imprime dentro de wp-admin (nunca en /pos/),
+ * y además se limita estrictamente a las 5 rutas de ajustes para que nunca pueda eludir el PIN en la caja.
+ *
+ * @param string $sub Subruta opcional bajo /dox-pos/v1 (ej. /settings/slug).
+ * @return bool
+ */
+function dox_pos_is_wp_admin_rest( $sub = '' ) {
+	if ( ! ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || ! current_user_can( 'manage_woocommerce' ) ) {
+		return false;
+	}
+	$tok = isset( $_SERVER['HTTP_X_DOX_ADMIN'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_DOX_ADMIN'] ) ) : '';
+	if ( '' === $tok || ! wp_verify_nonce( $tok, 'dox_pos_admin_rest' ) ) {
+		return false;
+	}
+	$path = '' !== $sub ? $sub : (string) ( $GLOBALS['wp']->query_vars['rest_route'] ?? '' );
+	if ( '' === $path && isset( $_SERVER['REQUEST_URI'] ) ) {
+		$path = (string) wp_parse_url( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ), PHP_URL_PATH );
+	}
+	$path = strtolower( untrailingslashit( $path ) );
+	if ( false !== strpos( $path, '/dox-pos/v1/' ) ) {
+		$path = substr( $path, strpos( $path, '/dox-pos/v1/' ) + strlen( '/dox-pos/v1' ) );
+	}
+	return (bool) preg_match( '#^/(settings/slug|counter/terminal/readers|assistant/test|demo(?:/(?:on|off))?|notices/international)$#', $path );
+}
+
+/**
+ * ID del actor efectivo (0 si el modo PIN está activo pero bloqueado, fallando cerrado).
+ *
+ * @return int
+ */
+function dox_pos_actor_id() {
+	if ( 0 === get_current_user_id() ) {
+		return 0;
+	}
+	if ( ( is_admin() && ! ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) || dox_pos_is_wp_admin_rest() ) {
+		return get_current_user_id();
+	}
+	if ( apply_filters( 'dox_pos_counter_pin_active', false ) && ! apply_filters( 'dox_pos_counter_pin_unlocked', false ) ) {
+		return 0;
+	}
+	$u = dox_pos_actor();
+	return $u instanceof WP_User && $u->exists() ? (int) $u->ID : 0;
+}
+
+/**
+ * Comprueba una capacidad sobre el actor efectivo (PIN en Mostrador Pro o sesión WordPress).
+ * Respeta WP-Cron (usuario 0 con filtros de capacidad temporales) y pantallas wp-admin.
+ *
+ * @param string $cap     Capacidad de WordPress (ej. manage_woocommerce, delete_post).
+ * @param mixed  ...$args Argumentos opcionales (ej. ID de post).
+ * @return bool
+ */
+function dox_pos_actor_can( $cap, ...$args ) {
+	if ( 0 === get_current_user_id() ) {
+		return current_user_can( $cap, ...$args );
+	}
+	if ( ( is_admin() && ! ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) || dox_pos_is_wp_admin_rest() ) {
+		return current_user_can( $cap, ...$args );
+	}
+	if ( apply_filters( 'dox_pos_counter_pin_active', false ) && ! apply_filters( 'dox_pos_counter_pin_unlocked', false ) ) {
+		if ( DOX_POS_CAP !== $cap ) {
+			return false;
+		}
+	}
+	$u = dox_pos_actor();
+	return $u instanceof WP_User && $u->exists() && user_can( $u, $cap, ...$args );
+}
+
+/**
+ * ¿Este usuario solo cobra en el Mostrador? Tiene el rol y nada que le dé más (gerente, editor).
+ * Sin parámetro evalúa al actor efectivo (cajero del PIN si el modo PIN está activo).
+ *
+ * @param WP_User|null $user Usuario explícito, o null para evaluar al actor efectivo.
  * @return bool
  */
 function dox_pos_is_counter_only( $user = null ) {
-	$user = $user instanceof WP_User ? $user : wp_get_current_user();
+	if ( ! ( $user instanceof WP_User ) ) {
+		$in_wp_admin = is_admin() && ! ( defined( 'REST_REQUEST' ) && REST_REQUEST );
+		if ( ! $in_wp_admin && get_current_user_id() > 0 && apply_filters( 'dox_pos_counter_pin_active', false ) ) {
+			if ( ! apply_filters( 'dox_pos_counter_pin_unlocked', false ) ) {
+				return true; // Pantalla bajo bloqueo de PIN: falla cerrado a solo Mostrador.
+			}
+			$user = dox_pos_actor();
+		} else {
+			$user = wp_get_current_user();
+		}
+	}
 	if ( ! $user || ! $user->exists() ) {
 		return false;
 	}
@@ -126,7 +220,7 @@ function dox_pos_is_counter_only( $user = null ) {
  * @return bool
  */
 function dox_pos_counter_only_allows( $request ) {
-	$route  = preg_replace( '#^/dox-pos/v1#', '', (string) $request->get_route() );
+	$route  = strtolower( untrailingslashit( preg_replace( '#^/dox-pos/v1#i', '', (string) $request->get_route() ) ) );
 	$method = $request->get_method();
 	if ( ! dox_pos_counter_on() ) {
 		return false; // Con el Mostrador apagado, quien solo cobra en él no tiene nada que hacer en la caja.

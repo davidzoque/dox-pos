@@ -120,7 +120,7 @@ function dox_pos_line_image_ok( $id ) {
 	if ( $id <= 0 || 'attachment' !== get_post_type( $id ) || ! get_post_meta( $id, '_dox_pos_pending', true ) ) {
 		return false;
 	}
-	return (int) get_post_field( 'post_author', $id ) === get_current_user_id() || current_user_can( dox_pos_products_cap() );
+	return (int) get_post_field( 'post_author', $id ) === dox_pos_actor_id() || dox_pos_actor_can( dox_pos_products_cap() );
 }
 
 // Los datos internos de la caja en cada línea (_dox_pos_free, _dox_pos_image, el costo...) no se enseñan
@@ -185,7 +185,7 @@ function dox_pos_backdate_window() {
  */
 function dox_pos_backdate_check( $raw ) {
 	// Solo quien administra la tienda (el mismo permiso con que se devuelve al saldo): una vendedora no cambia fechas.
-	if ( ! current_user_can( 'manage_woocommerce' ) ) {
+	if ( ! dox_pos_actor_can( 'manage_woocommerce' ) ) {
 		return new WP_Error( 'dox_pos_otro_dia_permiso', __( 'Only the store manager can record a sale from another day.', 'dox-pos' ) );
 	}
 	$raw  = is_array( $raw ) ? $raw : array();
@@ -273,30 +273,43 @@ function dox_pos_create_order( $data, $hold ) {
 	} else {
 		$hd = null;
 	}
-	// Con pago con saldo, la clienta queda bloqueada mientras se crea el pedido: otra caja que quisiera
-	// gastar el mismo saldo a la vez espera a que este termine y ve lo que queda.
-	$key  = (float) dox_pos_parse_money( $data['credit'] ?? 0 ) > 0 ? dox_pos_credit_key( (string) ( $cust['phone'] ?? '' ) ) : '';
-	if ( '' !== $key && ! dox_pos_credit_lock( $key ) ) {
-		return new WP_Error( 'dox_pos_ocupado', __( 'That balance is being used on another device. Try again in a moment.', 'dox-pos' ) );
+	// Con referencia, bloqueamos la referencia primero para que dos reintentos simultáneos (cola offline o 504)
+	// nunca creen pedidos duplicados ni descuenten el stock dos veces.
+	global $wpdb;
+	$ref      = sanitize_text_field( (string) ( $data['ref'] ?? '' ) );
+	$ref_lock = '' !== $ref ? 'dox_pos_ref_' . md5( $ref ) : '';
+	if ( '' !== $ref_lock && ! (bool) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 15)', $ref_lock ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return new WP_Error( 'dox_pos_ocupado', __( 'This sale is already being recorded. Wait a moment and check Orders.', 'dox-pos' ) );
 	}
 	try {
-		$out = dox_pos_create_order_locked( $data, $hold );
+		// Con pago con saldo, la clienta queda bloqueada mientras se crea el pedido: otra caja que quisiera
+		// gastar el mismo saldo a la vez espera a que este termine y ve lo que queda.
+		$key = ( (float) dox_pos_parse_money( $data['credit'] ?? 0 ) > 0 || ! empty( $data['credit_all'] ) ) ? dox_pos_credit_key( (string) ( $cust['phone'] ?? '' ) ) : '';
+		if ( '' !== $key && ! dox_pos_credit_lock( $key ) ) {
+			return new WP_Error( 'dox_pos_ocupado', __( 'That balance is being used on another device. Try again in a moment.', 'dox-pos' ) );
+		}
+		try {
+			$out = dox_pos_create_order_locked( $data, $hold );
+		} finally {
+			if ( '' !== $key ) {
+				dox_pos_credit_unlock( $key );
+			}
+		}
+		// El apartado ya quedó: ahora entra su abono. Si fallara, el apartado sigue en pie sin abono y se avisa.
+		if ( $hd && ! is_wp_error( $out ) ) {
+			$dep = dox_pos_layaway_add_deposit( (int) $out['order']['id'], $hd_amt, (string) $hd['payment'], '' !== $ref ? $ref . '-h' : '' );
+			if ( is_wp_error( $dep ) ) {
+				$out['deposit_error'] = $dep->get_error_message();
+			} else {
+				$out = dox_pos_order_response( wc_get_order( (int) $out['order']['id'] ), true );
+			}
+		}
+		return $out;
 	} finally {
-		if ( '' !== $key ) {
-			dox_pos_credit_unlock( $key );
+		if ( '' !== $ref_lock ) {
+			$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $ref_lock ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		}
 	}
-	// El apartado ya quedó: ahora entra su abono. Si fallara, el apartado sigue en pie sin abono y se avisa.
-	if ( $hd && ! is_wp_error( $out ) ) {
-		$ref = sanitize_text_field( $data['ref'] ?? '' );
-		$dep = dox_pos_layaway_add_deposit( (int) $out['order']['id'], $hd_amt, (string) $hd['payment'], '' !== $ref ? $ref . '-h' : '' );
-		if ( is_wp_error( $dep ) ) {
-			$out['deposit_error'] = $dep->get_error_message();
-		} else {
-			$out = dox_pos_order_response( wc_get_order( (int) $out['order']['id'] ), true );
-		}
-	}
-	return $out;
 }
 
 /**
@@ -364,6 +377,7 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	}
 	$credit_want = dox_pos_parse_money( $data['credit'] ?? 0 );
 	$credit_want = null === $credit_want ? 0.0 : max( 0.0, round( $credit_want, $dec ) );
+	$credit_all  = ! empty( $data['credit_all'] );
 	if ( ! $lines && ! $free && ! $deposit ) {
 		return new WP_Error( 'dox_pos_sin_lineas', __( 'The order has no products.', 'dox-pos' ) );
 	}
@@ -439,7 +453,7 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	);
 	// El saldo se lleva por teléfono: sin él no hay a quién abonarle ni de quién gastar.
 	$credit_key = ! empty( $data['credit_key'] ) ? sanitize_text_field( (string) $data['credit_key'] ) : dox_pos_credit_key( $address['phone'] );
-	if ( ( $deposit || $credit_want > 0 ) && '' === $credit_key ) {
+	if ( ( $deposit || $credit_want > 0 || $credit_all ) && '' === $credit_key ) {
 		return new WP_Error( 'dox_pos_telefono', __( 'Store credit is kept by phone number: write the customer’s phone.', 'dox-pos' ) );
 	}
 	// Un abono es plata que entra ya: no se aparta ni se deja para cobrar en la entrega.
@@ -524,14 +538,17 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	if ( $deposit ) {
 		dox_pos_add_deposit_fee( $order, $deposit['name'], $deposit['amount'] );
 	}
-	$ship = $counter ? array() : (array) ( $data['shipping'] ?? array() );
+	$ship       = $counter ? array() : (array) ( $data['shipping'] ?? array() );
+	$ship_item  = null;
+	$ship_gross = 0.0;
 	if ( ! empty( $ship['label'] ) ) {
-		$item = new WC_Order_Item_Shipping();
-		$item->set_method_title( sanitize_text_field( $ship['label'] ) );
-		$item->set_method_id( sanitize_key( $ship['method_id'] ?? 'dox_pos' ) );
-		$item->set_instance_id( (int) ( $ship['instance_id'] ?? 0 ) );
-		$item->set_total( max( 0, (float) ( $ship['cost'] ?? 0 ) ) );
-		$order->add_item( $item );
+		$ship_gross = max( 0.0, (float) ( $ship['cost'] ?? 0 ) );
+		$ship_item  = new WC_Order_Item_Shipping();
+		$ship_item->set_method_title( sanitize_text_field( $ship['label'] ) );
+		$ship_item->set_method_id( sanitize_key( $ship['method_id'] ?? 'dox_pos' ) );
+		$ship_item->set_instance_id( (int) ( $ship['instance_id'] ?? 0 ) );
+		$ship_item->set_total( $ship_gross );
+		$order->add_item( $ship_item );
 	}
 	$order->set_address( $address, 'billing' );
 	$order->set_address( $address, 'shipping' );
@@ -542,7 +559,7 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	$order->set_payment_method( $pay['id'] );
 	$order->set_payment_method_title( $pay['title'] );
 	$order->set_customer_note( sanitize_textarea_field( $data['note'] ?? '' ) );
-	$user = $counter ? dox_pos_counter_actor() : wp_get_current_user(); // En el mostrador, quien atiende (el Pro: el cajero del PIN).
+	$user = dox_pos_actor(); // El cajero del PIN (si está activo) o el usuario de la sesión.
 	$order->update_meta_data( '_dox_pos', 1 );
 	$order->update_meta_data( '_dox_pos_channel', $channel );
 	$order->update_meta_data( '_dox_pos_seller', $user->ID );
@@ -570,8 +587,18 @@ function dox_pos_create_order_locked( $data, $hold ) {
 		return new WP_Error( 'dox_pos_moneda', sprintf( __( 'This layaway is in %s and the register cannot charge in that currency now. Nothing was charged.', 'dox-pos' ), $want ) );
 	}
 	$order->calculate_totals();
-	// En tiendas con precios impuesto incluido, WooCommerce calcula impuesto negativo sobre el descuento en proporción a todas
-	// las líneas positivas (productos, envío, abonos). Ajustamos el monto neto usando esa tasa efectiva real para que descuento + impuesto = -$discount exacto.
+	// En tiendas con precios impuesto incluido, WC_Order_Item_Shipping siempre suma el impuesto encima de set_total().
+	// Si el envío generó impuesto, lo ajustamos a su neto para que envío neto + impuesto = $ship_gross exacto (antes del descuento).
+	if ( $ship_item instanceof WC_Order_Item_Shipping && $ship_gross > 0 && wc_tax_enabled() && wc_prices_include_tax() ) {
+		$ship_tax  = array_sum( array_map( 'floatval', (array) ( $ship_item->get_taxes()['total'] ?? array() ) ) );
+		$ship_base = (float) $ship_item->get_total();
+		if ( $ship_tax > 0 && $ship_base > 0 ) {
+			$ship_item->set_total( $ship_gross / ( 1.0 + ( $ship_tax / $ship_base ) ) );
+			$order->calculate_totals();
+		}
+	}
+	// En tiendas con precios impuesto incluido, ajustamos el monto neto del descuento usando su tasa efectiva real
+	// (calculada solo sobre los productos por dox_pos_discount_fee_taxes) para que descuento + impuesto = -$discount exacto.
 	if ( $discount_fee instanceof WC_Order_Item_Fee && wc_tax_enabled() && wc_prices_include_tax() ) {
 		// Usamos los impuestos crudos sin redondear y el total real del fee (por si WooCommerce recortó un descuento > 84 % en la primera pasada).
 		$fee_tax  = array_sum( array_map( 'floatval', (array) ( $discount_fee->get_taxes()['total'] ?? array() ) ) );
@@ -585,18 +612,25 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	}
 	// El pago con saldo, ya con el total (impuestos incluidos): como mucho lo que la clienta tiene y lo
 	// que cuesta la venta (un abono no se paga con saldo). Si mientras tanto gastó parte en otra caja,
-	// se avisa en vez de cobrar menos de lo que se dijo.
-	if ( $credit_want > 0 ) {
+	// se avisa en vez de cobrar menos de lo que se dijo. Con credit_all = true, cubre todo lo posible del total real (incluido impuesto).
+	if ( $credit_want > 0 || $credit_all ) {
 		$balance = dox_pos_credit_balance( $credit_key );
-		if ( $balance + 0.00001 < $credit_want ) {
+		$room    = round( (float) $order->get_total() - ( $deposit ? $deposit['amount'] : 0 ), $dec );
+		if ( ! $credit_all && $balance + 0.00001 < $credit_want ) {
 			$order->delete( true );
 			/* translators: %s: balance */
 			$msg = sprintf( __( 'The customer’s store credit is %s now. Check the amount.', 'dox-pos' ), dox_pos_money( $balance ) );
 			$msg = apply_filters( 'dox_pos_credit_short_message', $msg, $credit_key, $balance ); // Un añadido puede avisar de otro saldo (el Pro: el que tiene en otra moneda).
 			return new WP_Error( 'dox_pos_saldo', $msg, array( 'balance' => $balance ) );
 		}
-		$room = round( (float) $order->get_total() - ( $deposit ? $deposit['amount'] : 0 ), $dec );
-		$take = round( min( $credit_want, max( 0.0, $room ) ), $dec );
+		if ( $credit_all && $credit_want > 0 && $balance + 0.00001 < min( $credit_want, max( 0.0, $room ) ) ) {
+			$order->delete( true );
+			/* translators: %s: balance */
+			$msg = sprintf( __( 'The customer’s store credit is %s now. Check the amount.', 'dox-pos' ), dox_pos_money( $balance ) );
+			$msg = apply_filters( 'dox_pos_credit_short_message', $msg, $credit_key, $balance );
+			return new WP_Error( 'dox_pos_saldo', $msg, array( 'balance' => $balance ) );
+		}
+		$take = round( min( $credit_all ? $balance : $credit_want, max( 0.0, $room ) ), $dec );
 		if ( $take > 0 ) {
 			// Sin volver a calcular: WooCommerce reparte un cargo negativo entre los impuestos (como un
 			// descuento) y lo limita al subtotal sin impuesto. Pagar con saldo es una forma de pago: el
@@ -756,11 +790,14 @@ function dox_pos_stock_problem( $p, $qty ) {
 		return null;
 	}
 	list( $free, $held ) = dox_pos_stock_free( $p );
-	if ( $free >= $qty ) {
+	// Con real_near > 0, no se pueden vender más piezas que las reales dentro del rango de cercanía.
+	$real_max = function_exists( 'dox_pos_real_available_qty' ) ? dox_pos_real_available_qty( $p ) : null;
+	$limit    = null === $real_max ? $free : min( $free, $real_max );
+	if ( $limit >= $qty ) {
 		return null;
 	}
-	$msg = sprintf( /* translators: 1: product, 2: how many are left, 3: how many were asked for */ __( 'There are %2$d of %1$s left, not %3$d.', 'dox-pos' ), $name, max( 0, $free ), $qty );
-	if ( $held > 0 ) {
+	$msg = sprintf( /* translators: 1: product, 2: how many are left, 3: how many were asked for */ __( 'There are %2$d of %1$s left, not %3$d.', 'dox-pos' ), $name, max( 0, $limit ), $qty );
+	if ( $held > 0 && ( null === $real_max || $free <= $real_max ) ) {
 		/* translators: %d: units held */
 		$msg .= ' ' . sprintf( _n( '%d is in a payment in progress.', '%d are in payments in progress.', $held, 'dox-pos' ), $held );
 	}
@@ -776,7 +813,7 @@ function dox_pos_stock_problem( $p, $qty ) {
  * @param int   $exclude Pedido cuya reserva no cuenta (el que se está creando).
  * @return WP_Error|null Null si alcanza.
  */
-function dox_pos_shared_stock_problem( $lines, $exclude = 0 ) {
+function dox_pos_shared_stock_problem( $lines, $exclude = 0, $check_near = true ) {
 	$by = array();
 	foreach ( $lines as $l ) {
 		$p = $l['product'];
@@ -815,6 +852,49 @@ function dox_pos_shared_stock_problem( $lines, $exclude = 0 ) {
 		}
 		return new WP_Error( 'dox_pos_sin_stock', $msg );
 	}
+	// Con real_near > 0 en ventas, varias tallas del mismo grupo pueden competir por la misma pieza real cercana: simulamos su reparto.
+	if ( $check_near && function_exists( 'dox_pos_real_near' ) && dox_pos_real_near() > 0 && function_exists( 'dox_pos_real_split' ) ) {
+		$rem = array(); // [ rid => piezas restantes ]
+		foreach ( $lines as $l ) {
+			$p = $l['product'];
+			if ( ! $p instanceof WC_Product || ! $p->is_type( 'variation' ) || ! $p->managing_stock() || $p->backorders_allowed() ) {
+				continue;
+			}
+			$split = dox_pos_real_split( $p );
+			if ( ! $split || 'unsplit' === $split['state'] ) {
+				continue;
+			}
+			$cands = dox_pos_real_candidates( $p, $split );
+			$need  = (int) $l['qty'];
+			$got   = 0;
+			foreach ( $cands as $c ) {
+				$rid = (int) $c['id'];
+				if ( ! array_key_exists( $rid, $rem ) ) {
+					$rem[ $rid ] = (int) $c['qty'];
+				}
+				$take = min( $need - $got, max( 0, $rem[ $rid ] ) );
+				if ( $take > 0 ) {
+					$rem[ $rid ] -= $take;
+					$got         += $take;
+				}
+				if ( $got >= $need ) {
+					break;
+				}
+			}
+			if ( $got < $need ) {
+				return new WP_Error(
+					'dox_pos_sin_stock',
+					sprintf(
+						/* translators: 1: product, 2: how many are left, 3: how many were asked for */
+						__( 'There are %2$d of %1$s left, not %3$d.', 'dox-pos' ),
+						dox_pos_item_name( $p ),
+						$got,
+						$need
+					)
+				);
+			}
+		}
+	}
 	return null;
 }
 
@@ -822,8 +902,8 @@ function dox_pos_shared_stock_problem( $lines, $exclude = 0 ) {
  * Reserva las unidades del pedido con el mecanismo del checkout de WooCommerce
  * (wc_reserve_stock_for_order): un INSERT condicionado que bloquea la fila del
  * inventario mientras compara, así que de dos pedidos simultáneos solo uno la consigue.
- * La reserva vive segundos: el cambio de estado que viene después descuenta el
- * inventario y la suelta.
+ * Para bolsas compartidas entre varias tallas, además se toma un candado MySQL común
+ * por bolsa para evitar carreras entre dos variaciones distintas de la misma bolsa.
  *
  * @param WC_Order $order Pedido recién guardado, todavía pendiente.
  * @param array    $lines [ [product, qty] ], para decir cuál faltó.
@@ -833,7 +913,42 @@ function dox_pos_reserve_stock( $order, $lines ) {
 	if ( ! function_exists( 'wc_reserve_stock_for_order' ) ) {
 		return true; // WooCommerce anterior a 4.3: queda solo la comprobación previa.
 	}
+	$pool_locks = function_exists( 'dox_pos_pool_lock_names' ) ? dox_pos_pool_lock_names( array_column( $lines, 'product' ) ) : array();
+	if ( $pool_locks && ! dox_pos_pool_lock_acquire( $pool_locks, 10 ) ) {
+		return new WP_Error( 'dox_pos_ocupado', __( 'One of the products is being sold on another device. Try again in a moment.', 'dox-pos' ) );
+	}
 	try {
+		if ( $pool_locks ) {
+			// Con el candado común de la bolsa puesto, validamos existencias frescas contra la base antes de reservar.
+			dox_pos_pool_forget();
+			dox_pos_real_forget();
+			$fresh = array();
+			foreach ( $lines as $l ) {
+				$lid = (int) $l['product']->get_id();
+				clean_post_cache( $lid );
+				if ( $l['product']->get_parent_id() ) {
+					$lpid = (int) $l['product']->get_parent_id();
+					clean_post_cache( $lpid );
+					if ( function_exists( 'dox_pos_real_size_ids' ) ) {
+						foreach ( dox_pos_real_size_ids( $lpid ) as $rsid ) {
+							clean_post_cache( (int) $rsid );
+						}
+					}
+				}
+				$fp = wc_get_product( $lid );
+				if ( $fp ) {
+					$err = dox_pos_stock_problem( $fp, (int) $l['qty'] );
+					if ( $err ) {
+						return $err;
+					}
+					$fresh[] = array( 'product' => $fp, 'qty' => (int) $l['qty'] );
+				}
+			}
+			$shared_err = dox_pos_shared_stock_problem( $fresh, $order->get_id() );
+			if ( $shared_err ) {
+				return $shared_err;
+			}
+		}
 		wc_reserve_stock_for_order( $order );
 	} catch ( Exception $e ) {
 		// WooCommerce ya soltó lo que este pedido llegó a reservar. Se busca la línea que faltó,
@@ -853,15 +968,86 @@ function dox_pos_reserve_stock( $order, $lines ) {
 			return $shared;
 		}
 		return new WP_Error( 'dox_pos_sin_stock', __( 'One of the products was just sold somewhere else. Check the stock and try again.', 'dox-pos' ) );
+	} finally {
+		if ( $pool_locks ) {
+			dox_pos_pool_lock_release( $pool_locks );
+		}
 	}
 	return true;
 }
 
+/**
+ * El descuento de la caja aplica solo sobre los productos (nunca sobre el envío ni sobre un abono al saldo).
+ * WooCommerce prorratea los cargos negativos sobre envío y otros cargos; aquí lo restringimos a las líneas de producto
+ * para que un producto con 100% de descuento y envío sin IVA deje $0 de impuesto y no descuadre el total ni el IVA.
+ *
+ * @param WC_Order_Item_Fee $fee               El cargo.
+ * @param array             $calculate_tax_for Ubicación fiscal.
+ */
+add_action( 'woocommerce_order_item_fee_after_calculate_taxes', 'dox_pos_discount_fee_taxes', 10, 2 );
+function dox_pos_discount_fee_taxes( $fee, $calculate_tax_for = array() ) {
+	if ( 'discount' !== (string) $fee->get_meta( '_dox_pos_fee', true, 'edit' ) ) {
+		return;
+	}
+	$total = (float) $fee->get_total();
+	if ( $total >= 0 || ! wc_tax_enabled() ) {
+		return;
+	}
+	$order = $fee->get_order();
+	if ( ! $order instanceof WC_Order ) {
+		return;
+	}
+	$costs = array();
+	foreach ( $order->get_items( 'line_item' ) as $item ) {
+		$line_tot = (float) $item->get_total();
+		if ( $line_tot <= 0 ) {
+			continue;
+		}
+		$cls           = 'taxable' === $item->get_tax_status() ? (string) $item->get_tax_class() : 'non-taxable';
+		$costs[ $cls ] = ( $costs[ $cls ] ?? 0.0 ) + $line_tot;
+	}
+	$total_costs = array_sum( $costs );
+	if ( $total_costs <= 0 ) {
+		$fee->set_taxes( false );
+		return;
+	}
+	$loc            = is_array( $calculate_tax_for ) ? $calculate_tax_for : array();
+	$discount_taxes = array();
+	foreach ( $costs as $tax_class => $class_cost ) {
+		if ( 'non-taxable' === $tax_class ) {
+			continue;
+		}
+		$prop              = $total * ( $class_cost / $total_costs );
+		$loc['tax_class']  = $tax_class;
+		$rates             = WC_Tax::find_rates( $loc );
+		$discount_taxes    = wc_array_merge_recursive_numeric( $discount_taxes, WC_Tax::calc_tax( $prop, $rates ) );
+	}
+	$fee->set_taxes( array( 'total' => $discount_taxes ) );
+}
+
 // La reserva de la caja dura segundos; si la tienda tiene "retener inventario" en 0
-// minutos, WooCommerce no reservaría nada y se perdería la protección.
+// minutos, WooCommerce no reservaría nada y se perdería la protección (también en pedidos web con bolsas o tallas reales).
 add_filter( 'woocommerce_order_hold_stock_minutes', 'dox_pos_hold_stock_minutes', 10, 2 );
 function dox_pos_hold_stock_minutes( $minutes, $order ) {
-	return $order instanceof WC_Order && DOX_POS_VIA === $order->get_created_via() ? 5 : $minutes;
+	if ( ! $order instanceof WC_Order ) {
+		return $minutes;
+	}
+	if ( DOX_POS_VIA === $order->get_created_via() ) {
+		return 5;
+	}
+	if ( (int) $minutes < 1 && function_exists( 'dox_pos_pool_lock_names' ) ) {
+		$prods = array();
+		foreach ( $order->get_items( 'line_item' ) as $it ) {
+			$p = $it->get_product();
+			if ( $p ) {
+				$prods[] = $p;
+			}
+		}
+		if ( $prods && dox_pos_pool_lock_names( $prods ) ) {
+			return 5;
+		}
+	}
+	return $minutes;
 }
 
 /**
@@ -879,22 +1065,45 @@ function dox_pos_schedule_release( $order_id, $hours ) {
  */
 add_action( 'dox_pos_release_hold', 'dox_pos_release_hold' );
 function dox_pos_release_hold( $order_id ) {
-	$order = wc_get_order( (int) $order_id );
-	if ( $order && $order->has_status( 'on-hold' ) && DOX_POS_VIA === $order->get_created_via() ) {
-		// Con abonos no se cancela solo: la clienta ya pagó una parte. Queda vencido, en el Panel, hasta
-		// que la tienda le alargue el plazo o lo cancele (y entonces decide qué pasa con su dinero).
-		// Cuentan los abonos, no el saldo que ya tenía y usó al apartar (ese vuelve a su saldo al cancelarse).
-		if ( dox_pos_order_layaway_deposits( $order ) > 0 ) {
-			if ( ! $order->get_meta( '_dox_pos_hold_expired_noted' ) ) {
-				$order->update_meta_data( '_dox_pos_hold_expired_noted', 1 );
-				$order->save_meta_data();
-				$order->add_order_note( __( 'Layaway expired. It has deposits, so it was not cancelled: extend the deadline or cancel it from the register.', 'dox-pos' ) );
+	global $wpdb;
+	$order_id = (int) $order_id;
+	$olock    = 'dox_pos_order_' . $order_id;
+	if ( ! (bool) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $olock ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return;
+	}
+	try {
+		$order = wc_get_order( $order_id );
+		// Un apartado cuyo enlace de pago falló queda en failed: también debe vencerse al cumplir su plazo.
+		if ( $order && in_array( $order->get_status(), array( 'on-hold', 'failed' ), true ) && DOX_POS_VIA === $order->get_created_via() ) {
+			// Con abonos no se cancela solo: la clienta ya pagó una parte. Queda vencido, en el Panel, hasta
+			// que la tienda le alargue el plazo o lo cancele (y entonces decide qué pasa con su dinero).
+			// Cuentan los abonos, no el saldo que ya tenía y usó al apartar (ese vuelve a su saldo al cancelarse).
+			if ( dox_pos_order_layaway_deposits( $order ) > 0 ) {
+				if ( ! $order->get_meta( '_dox_pos_hold_expired_noted' ) ) {
+					$order->update_meta_data( '_dox_pos_hold_expired_noted', 1 );
+					$order->save_meta_data();
+					$order->add_order_note( __( 'Layaway expired. It has deposits, so it was not cancelled: extend the deadline or cancel it from the register.', 'dox-pos' ) );
+				}
+				return;
 			}
-			return;
+			$ckey   = (string) $order->get_meta( '_dox_pos_credit_key' );
+			$ckey   = '' !== $ckey ? $ckey : ( function_exists( 'dox_pos_credit_key' ) ? dox_pos_credit_key( $order->get_billing_phone() ) : '' );
+			$locked = '' !== $ckey && function_exists( 'dox_pos_credit_lock' ) ? dox_pos_credit_lock( $ckey ) : false;
+			if ( '' !== $ckey && ! $locked ) {
+				return; // Otro proceso está moviendo el saldo de esta clienta: se reintentará.
+			}
+			try {
+				$ctx = dox_pos_stock_context( 'release', $order->get_id(), __( 'The deadline passed', 'dox-pos' ) );
+				$order->update_status( 'cancelled', __( 'Layaway expired: the stock is released.', 'dox-pos' ) );
+				dox_pos_stock_context_end( $ctx );
+			} finally {
+				if ( $locked ) {
+					dox_pos_credit_unlock( $ckey );
+				}
+			}
 		}
-		$ctx = dox_pos_stock_context( 'release', $order->get_id(), __( 'The deadline passed', 'dox-pos' ) );
-		$order->update_status( 'cancelled', __( 'Layaway expired: the stock is released.', 'dox-pos' ) );
-		dox_pos_stock_context_end( $ctx );
+	} finally {
+		$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $olock ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	}
 }
 
@@ -927,33 +1136,48 @@ function dox_pos_get_own_order( $id ) {
  * @return array|WP_Error
  */
 function dox_pos_order_action( $id, $action, $extra = array() ) {
+	global $wpdb;
 	static $locked = false;
+	// Candado por pedido para evitar doble clic o carrera contra el cron de vencimiento (incluso en pedidos sin saldo o al abonar).
+	if ( ! $locked && in_array( $action, array( 'paid', 'release', 'cancel', 'deposit' ), true ) ) {
+		$olock = 'dox_pos_order_' . (int) $id;
+		if ( ! (bool) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $olock ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			return new WP_Error( 'dox_pos_ocupado', __( 'This order is being updated on another device. Try again in a moment.', 'dox-pos' ) );
+		}
+		$locked = true;
+		try {
+			$order = dox_pos_get_own_order( $id );
+			if ( is_wp_error( $order ) ) {
+				return $order;
+			}
+			$needs_credit_lock = dox_pos_is_layaway( $order ) || ( 'cancel' === $action && ( '' !== (string) $order->get_meta( '_dox_pos_credit_key' ) || dox_pos_order_credit_used( $order ) > 0 || dox_pos_order_deposit( $order ) > 0 ) );
+			$key               = '';
+			if ( $needs_credit_lock ) {
+				$key = (string) $order->get_meta( '_dox_pos_credit_key' );
+				$key = '' !== $key ? $key : dox_pos_credit_key( $order->get_billing_phone() );
+				if ( '' !== $key && ! dox_pos_credit_lock( $key ) ) {
+					return new WP_Error( 'dox_pos_ocupado', __( 'That balance is being used on another device. Try again in a moment.', 'dox-pos' ) );
+				}
+			}
+			try {
+				return dox_pos_order_action( $id, $action, $extra ); // Ya con candado de pedido (y saldo): vuelve a leer el pedido fresco.
+			} finally {
+				if ( '' !== $key ) {
+					dox_pos_credit_unlock( $key );
+				}
+			}
+		} finally {
+			$locked = false;
+			$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $olock ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		}
+	}
 	$order = dox_pos_get_own_order( $id );
 	if ( is_wp_error( $order ) ) {
 		return $order;
 	}
-	// Apartados, pedidos pagados con saldo y abonos al saldo se operan con la clienta bloqueada.
-	$needs_credit_lock = in_array( $action, array( 'paid', 'release', 'cancel' ), true )
-		&& ( dox_pos_is_layaway( $order ) || ( 'cancel' === $action && ( '' !== (string) $order->get_meta( '_dox_pos_credit_key' ) || dox_pos_order_credit_used( $order ) > 0 || dox_pos_order_deposit( $order ) > 0 ) ) );
-	if ( ! $locked && $needs_credit_lock ) {
-		$key = (string) $order->get_meta( '_dox_pos_credit_key' );
-		$key = '' !== $key ? $key : dox_pos_credit_key( $order->get_billing_phone() );
-		if ( '' !== $key ) {
-			if ( ! dox_pos_credit_lock( $key ) ) {
-				return new WP_Error( 'dox_pos_ocupado', __( 'That balance is being used on another device. Try again in a moment.', 'dox-pos' ) );
-			}
-			$locked = true;
-			try {
-				return dox_pos_order_action( $id, $action, $extra ); // Otra vez, ya con el candado: lo lee de nuevo.
-			} finally {
-				$locked = false;
-				dox_pos_credit_unlock( $key );
-			}
-		}
-	}
-	$who  = wp_get_current_user()->display_name;
+	$who  = dox_pos_actor()->display_name;
 	$caja = DOX_POS_VIA === $order->get_created_via();
-	$boss = current_user_can( 'manage_woocommerce' ); // Administradores y gerentes de tienda.
+	$boss = dox_pos_actor_can( 'manage_woocommerce' ); // Administradores y gerentes de tienda (respetando PIN).
 	// Los correos al administrador sobran también aquí: el cambio lo acaba de hacer la tienda misma
 	// desde la caja (WooCommerce avisa "Pedido cancelado" hasta cuando lo cancela uno mismo).
 	$muted_mails = array( 'new_order', 'cancelled_order', 'failed_order' );
@@ -964,7 +1188,7 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 		switch ( $action ) {
 			case 'paid':
 				// En la web, "fallido" es un pago que la pasarela rechazó y que puede haber entrado por otro lado.
-				if ( ! $order->has_status( array( 'on-hold', 'pending', 'failed' ) ) ) {
+				if ( ! $order->has_status( array( 'on-hold', 'pending', 'failed' ) ) || ( $caja && dox_pos_is_layaway( $order ) && ! dox_pos_layaway_open( $order ) ) ) {
 					return new WP_Error( 'dox_pos_estado', $caja ? __( 'That order is no longer on layaway.', 'dox-pos' ) : __( 'That order is no longer awaiting payment.', 'dox-pos' ) );
 				}
 				// Dar por pagado un pedido de la web (un pago que la pasarela no confirmó) es decisión de quien administra.
@@ -998,7 +1222,7 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 				break;
 			case 'release':
 				// Liberar es solo para los apartados de la caja; un pedido de la web se anula.
-				if ( ! $caja || ! $order->has_status( array( 'on-hold', 'pending', 'failed' ) ) ) {
+				if ( ! $caja || ! $order->has_status( array( 'on-hold', 'pending', 'failed' ) ) || ( dox_pos_is_layaway( $order ) && ! dox_pos_layaway_open( $order ) ) ) {
 					return new WP_Error( 'dox_pos_estado', __( 'That order is no longer on layaway.', 'dox-pos' ) );
 				}
 				$ok = dox_pos_layaway_refund_check( $extra );
@@ -1093,12 +1317,12 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 				if ( $amount > 0 ) {
 					$order->update_meta_data( '_dox_pos_loss', wc_format_decimal( $amount, 2 ) );
 					$order->update_meta_data( '_dox_pos_loss_note', $note );
-					$order->add_order_note( trim( sprintf( /* translators: 1: amount, 2: who noted it, 3: reason */ __( 'Loss of %1$s noted from the register by %2$s. %3$s', 'dox-pos' ), dox_pos_money( $amount, $order->get_currency() ), $who, $note ) ) );
+					dox_pos_add_private_order_note( $order, trim( sprintf( /* translators: 1: amount, 2: who noted it, 3: reason */ __( 'Loss of %1$s noted from the register by %2$s. %3$s', 'dox-pos' ), dox_pos_money( $amount, $order->get_currency() ), $who, $note ) ), 'loss' );
 				} else {
 					$order->delete_meta_data( '_dox_pos_loss' );
 					$order->delete_meta_data( '_dox_pos_loss_note' );
 					if ( $was > 0 ) {
-						$order->add_order_note( sprintf( /* translators: %s: who removed it */ __( 'Loss removed from the register by %s.', 'dox-pos' ), $who ) );
+						dox_pos_add_private_order_note( $order, sprintf( /* translators: %s: who removed it */ __( 'Loss removed from the register by %s.', 'dox-pos' ), $who ), 'loss' );
 					}
 				}
 				$order->save();
@@ -1428,8 +1652,11 @@ function dox_pos_format_order( $order ) {
 	}
 	// Un abono al saldo (sin nada que entregar) no se "entrega": dice que es un abono. El estado sigue siendo el
 	// mismo para todo lo demás (botones, informes).
+	$credit_returned = function_exists( 'dox_pos_order_credit_returned_total' ) ? dox_pos_order_credit_returned_total( $order ) : 0.0;
 	if ( $deposit > 0 && ! $order->get_items() && 'completed' === $status ) {
 		$st[1] = __( 'Deposit', 'dox-pos' );
+	} elseif ( 'completed' === $status && $credit_returned > 0 && 0 === dox_pos_order_units( $order ) ) {
+		$st[1] = __( 'Returned to credit', 'dox-pos' );
 	}
 	$until = (int) $order->get_meta( '_dox_pos_hold_until' );
 	$hold  = $caja && in_array( $status, array( 'on-hold', 'pending', 'failed' ), true );
@@ -1465,10 +1692,11 @@ function dox_pos_format_order( $order ) {
 		'paid'         => $order->is_paid(),
 		'cod'          => 'cod' === $order->get_payment_method(), // Contraentrega: "procesando" no es pagado.
 		'loss'         => dox_pos_can_see_losses() ? dox_pos_order_loss( $order ) : null, // La pérdida anotada, para marcarla en la lista (solo quien administra).
-		'total'        => (float) $order->get_total(),
-		'credit_used'  => dox_pos_order_credit_used( $order ), // Lo que pagó con saldo a favor (no está en el total).
-		'deposit'      => $deposit,                            // Lo que abonó a su saldo.
-		'refunded'     => (float) $order->get_total_refunded(), // Lo devuelto en dinero.
+		'total'           => (float) $order->get_total(),
+		'credit_used'     => dox_pos_order_credit_used( $order ), // Lo que pagó con saldo a favor (no está en el total).
+		'credit_returned' => $credit_returned,                   // Lo acreditado a saldo por devoluciones de este pedido.
+		'deposit'         => $deposit,                           // Lo que abonó a su saldo.
+		'refunded'        => (float) $order->get_total_refunded(), // Lo devuelto en dinero.
 		'status'       => $st[0],
 		'label'        => $st[1],
 		'hours_left'   => $hold && $until ? max( 0, (int) ceil( ( $until - time() ) / HOUR_IN_SECONDS ) ) : 0,
@@ -1516,12 +1744,13 @@ function dox_pos_order_response( $order, $hold ) {
 	// Si abonó o pagó con saldo: cuánto le queda y el mensaje para avisarle.
 	$key = (string) $order->get_meta( '_dox_pos_credit_key' );
 	if ( '' !== $key ) {
+		$ccur          = dox_pos_credit_currency( $order->get_id() );
 		$out['credit'] = array(
 			'used'     => dox_pos_order_credit_used( $order ),
 			'deposit'  => dox_pos_order_deposit( $order ),
-			'balance'  => dox_pos_credit_balance( $key, dox_pos_credit_currency( $order->get_id() ) ),
+			'balance'  => dox_pos_credit_balance( $key, $ccur ),
 			'name'     => trim( $order->get_formatted_billing_full_name() ),
-			'whatsapp' => dox_pos_credit_message_url( $key ),
+			'whatsapp' => dox_pos_credit_message_url( $key, $ccur ),
 		);
 	}
 	if ( $hold ) {
@@ -1595,11 +1824,7 @@ function dox_pos_hold_message( $order ) {
  * indicativo) lleva delante el del país de la tienda: en Colombia, 3001234567 pasa a 573001234567.
  */
 function dox_pos_message_url( $phone, $text ) {
-	$digits = preg_replace( '/\D/', '', (string) $phone );
-	$code   = dox_pos_calling_code();
-	if ( $code && strlen( $digits ) <= 10 && 0 !== strpos( $digits, $code ) ) {
-		$digits = $code . $digits;
-	}
+	$digits = function_exists( 'dox_pos_phone_international' ) ? dox_pos_phone_international( $phone ) : preg_replace( '/\D/', '', (string) $phone );
 	if ( 'sms' === dox_pos_messaging() ) {
 		return 'sms:+' . $digits . '?&body=' . rawurlencode( $text ); // "?&body=" lo entienden iPhone y Android; "?body=" solo Android.
 	}
@@ -1781,6 +2006,53 @@ function dox_pos_ship_email( $order ) {
  * @param int $id Pedido.
  * @return array|WP_Error
  */
+/**
+ * Añade una nota privada al pedido marcada en meta (_dox_pos_private) para que nunca se filtre al rol Caja.
+ *
+ * @param WC_Order $order Pedido.
+ * @param string   $note  Texto de la nota.
+ * @param string   $kind  Tipo privado (ej. 'loss').
+ * @return int ID del comentario.
+ */
+function dox_pos_add_private_order_note( $order, $note, $kind = 'loss' ) {
+	$note_id = (int) $order->add_order_note( $note );
+	if ( $note_id > 0 ) {
+		add_comment_meta( $note_id, '_dox_pos_private', sanitize_key( (string) $kind ), true );
+	}
+	return $note_id;
+}
+
+/**
+ * ¿Esta nota del pedido es privada de pérdidas (marcada con meta o nota histórica previa)?
+ *
+ * @param object $n    Nota devuelta por wc_get_order_notes().
+ * @param string $text Texto plano de la nota.
+ * @return bool
+ */
+function dox_pos_is_private_loss_note( $n, $text ) {
+	if ( '' !== (string) get_comment_meta( (int) $n->id, '_dox_pos_private', true ) ) {
+		return true;
+	}
+	$prefixes = array_filter(
+		array(
+			'Loss of ',
+			'Loss removed from the register',
+			'Pérdida de ',
+			'Pérdida quitada desde la caja',
+			'Pérdida eliminada desde la caja',
+			strstr( __( 'Loss of %1$s noted from the register by %2$s. %3$s', 'dox-pos' ), '%', true ),
+			strstr( __( 'Loss removed from the register by %s.', 'dox-pos' ), '%', true ),
+		),
+		fn( $p ) => is_string( $p ) && strlen( trim( $p ) ) >= 6
+	);
+	foreach ( $prefixes as $pref ) {
+		if ( 0 === stripos( $text, $pref ) ) {
+			return true;
+		}
+	}
+	return false;
+}
+
 function dox_pos_order_detail( $id ) {
 	$order = dox_pos_get_own_order( $id );
 	if ( is_wp_error( $order ) ) {
@@ -1858,17 +2130,20 @@ function dox_pos_order_detail( $id ) {
 	foreach ( $order->get_shipping_methods() as $sm ) {
 		$ship_method = (string) $sm->get_method_title();
 	}
-	// Las doce últimas notas, sin las que WooCommerce (desde la 10.9) deja por cada correo que manda
-	// ("Correo «Pedido completado» enviado"): siguen en el pedido en WooCommerce, pero en la caja
-	// empujaban fuera de la lista las de la tienda. Llevan el grupo en la meta note_group.
-	$notes = array();
+	// Las doce últimas notas, sin las de correo ni las notas privadas de pérdidas para el rol Caja.
+	$notes      = array();
+	$can_losses = dox_pos_can_see_losses();
 	foreach ( wc_get_order_notes( array( 'order_id' => $order->get_id(), 'limit' => 40 ) ) as $n ) {
 		if ( 'email_notification' === get_comment_meta( (int) $n->id, 'note_group', true ) ) {
 			continue;
 		}
+		$ntext = trim( html_entity_decode( wp_strip_all_tags( (string) $n->content ), ENT_QUOTES, 'UTF-8' ) ); // WooCommerce escribe "4&rarr;3" en sus notas.
+		if ( ! $can_losses && dox_pos_is_private_loss_note( $n, $ntext ) ) {
+			continue;
+		}
 		$notes[] = array(
 			'date'     => $n->date_created ? $n->date_created->date_i18n( 'd/m H:i' ) : '',
-			'text'     => trim( html_entity_decode( wp_strip_all_tags( (string) $n->content ), ENT_QUOTES, 'UTF-8' ) ), // WooCommerce escribe "4&rarr;3" en sus notas.
+			'text'     => $ntext,
 			'customer' => ! empty( $n->customer_note ),
 		);
 		if ( count( $notes ) >= 12 ) {
@@ -1879,6 +2154,7 @@ function dox_pos_order_detail( $id ) {
 	$until = (int) $order->get_meta( '_dox_pos_hold_until' );
 	/* translators: PHP date format: https://wordpress.org/documentation/article/customize-date-and-time-format/ */
 	$fmt   = _x( 'F j, G:i', 'date and time format', 'dox-pos' );
+	$boss  = dox_pos_actor_can( 'manage_woocommerce' );
 	return array_merge(
 		$f,
 		array(
@@ -1888,7 +2164,7 @@ function dox_pos_order_detail( $id ) {
 			'deposits'        => dox_pos_order_deposit_lines( $order ),
 			'returns'         => $returns,
 			// ¿Se puede devolver al saldo? Quien administra, en una venta pagada con algo por devolver.
-			'can_credit'      => current_user_can( 'manage_woocommerce' ) && in_array( $order->get_status(), array( 'processing', 'enviado', 'completed' ), true ) && ! ( 'cod' === $order->get_payment_method() && ! $order->has_status( 'completed' ) ) && array_sum( wp_list_pluck( $items, 'refundable' ) ) > 0,
+			'can_credit'      => $boss && in_array( $order->get_status(), array( 'processing', 'enviado', 'completed' ), true ) && ! ( 'cod' === $order->get_payment_method() && ! $order->has_status( 'completed' ) ) && array_sum( wp_list_pluck( $items, 'refundable' ) ) > 0,
 			'shipping_total'  => (float) $order->get_shipping_total(),
 			'shipping_method' => $ship_method,
 			'address2'        => (string) ( $ship ? $order->get_shipping_address_2() : $order->get_billing_address_2() ),
@@ -1898,7 +2174,7 @@ function dox_pos_order_detail( $id ) {
 			'hold_until'      => $until ? wp_date( $fmt, $until ) : '',
 			'layaway'         => dox_pos_layaway_info( $order ), // Con la lista de abonos.
 			'notes'           => $notes,
-			'edit_url'        => current_user_can( 'manage_woocommerce' ) ? $order->get_edit_order_url() : '',
+			'edit_url'        => $boss ? $order->get_edit_order_url() : '',
 			'demo'            => (bool) $order->get_meta( '_dox_pos_demo' ),
 			// La clienta del saldo a favor y lo que le queda hoy (el detalle de un abono lo enseña arriba).
 			'credit_key'      => (string) $order->get_meta( '_dox_pos_credit_key' ),
@@ -1932,6 +2208,131 @@ add_filter( 'woocommerce_can_reduce_order_stock', 'dox_pos_demo_no_stock', 5, 2 
 add_filter( 'woocommerce_can_restore_order_stock', 'dox_pos_demo_no_stock', 5, 2 );
 function dox_pos_demo_no_stock( $can, $order ) {
 	return $order instanceof WC_Order && $order->get_meta( '_dox_pos_demo' ) ? false : $can;
+}
+
+/**
+ * Cotiza el impuesto de una venta en Vender antes de guardarla (para tiendas con precios sin impuesto,
+ * woocommerce_prices_include_tax = no), sin escribir en la base de datos y usando las mismas tasas,
+ * ubicación fiscal, envío y prorrateo de descuento que WooCommerce aplica en $order->calculate_totals().
+ *
+ * @param array $data lines, free, discount, shipping{cost}, customer{state, city, postcode}.
+ * @return array{subtotal:float,discount:float,shipping:float,tax:float,total:float,included:bool}
+ */
+function dox_pos_sale_quote( $data ) {
+	$dec      = dox_pos_decimals();
+	$on       = wc_tax_enabled();
+	$included = wc_prices_include_tax();
+	$sub      = 0.0;
+	$rows     = array();
+	$classes  = array();
+	$cust     = is_array( $data['customer'] ?? null ) ? $data['customer'] : array();
+	$based    = (string) get_option( 'woocommerce_tax_based_on', 'shipping' );
+	if ( 'base' === $based ) {
+		$c   = WC()->countries;
+		$loc = array(
+			'country'  => $c->get_base_country(),
+			'state'    => $c->get_base_state(),
+			'postcode' => $c->get_base_postcode(),
+			'city'     => $c->get_base_city(),
+		);
+	} else {
+		$state = sanitize_text_field( (string) ( $cust['state'] ?? '' ) );
+		$loc   = array(
+			'country'  => dox_pos_country(),
+			'state'    => $state,
+			'postcode' => wc_format_postcode( sanitize_text_field( (string) ( $cust['postcode'] ?? '' ) ), dox_pos_country() ),
+			'city'     => dox_pos_city_from_list( sanitize_text_field( (string) ( $cust['city'] ?? '' ) ), $state ),
+		);
+	}
+	foreach ( (array) ( $data['lines'] ?? array() ) as $l ) {
+		$p   = is_array( $l ) ? wc_get_product( (int) ( $l['id'] ?? 0 ) ) : null;
+		$qty = is_array( $l ) ? (int) ( $l['qty'] ?? 0 ) : 0;
+		if ( ! $p || $qty < 1 ) {
+			continue;
+		}
+		$line = dox_pos_product_price( $p ) * $qty;
+		$sub += $line;
+		if ( $on && ! $included && $p->is_taxable() ) {
+			$cls       = (string) $p->get_tax_class();
+			$classes[] = $cls;
+			$rows[]    = array( $line, WC_Tax::find_rates( array_merge( $loc, array( 'tax_class' => $cls ) ) ) );
+		}
+	}
+	foreach ( (array) ( $data['free'] ?? array() ) as $f ) {
+		if ( ! is_array( $f ) ) {
+			continue;
+		}
+		$fp  = dox_pos_parse_money( $f['price'] ?? '' );
+		$qty = max( 1, min( 999, (int) ( $f['qty'] ?? 1 ) ) );
+		if ( null === $fp || $fp <= 0 ) {
+			continue;
+		}
+		$line = round( $fp, $dec ) * $qty;
+		$sub += $line;
+		if ( $on && ! $included ) {
+			$classes[] = '';
+			$rows[]    = array( $line, WC_Tax::find_rates( array_merge( $loc, array( 'tax_class' => '' ) ) ) );
+		}
+	}
+	$discount = max( 0.0, min( (float) ( $data['discount'] ?? 0 ), $sub ) );
+	$ship     = is_array( $data['shipping'] ?? null ) ? max( 0.0, (float) ( $data['shipping']['cost'] ?? 0 ) ) : 0.0;
+	if ( ! $on || $included ) {
+		return array(
+			'subtotal' => round( $sub, $dec ),
+			'discount' => round( $discount, $dec ),
+			'shipping' => round( $ship, $dec ),
+			'tax'      => 0.0,
+			'total'    => round( max( 0.0, $sub - $discount + $ship ), $dec ),
+			'included' => $included,
+		);
+	}
+	$ship_data    = is_array( $data['shipping'] ?? null ) ? $data['shipping'] : array();
+	$ship_inst    = (int) ( $ship_data['instance_id'] ?? 0 );
+	$ship_taxable = true;
+	if ( $ship_inst > 0 && class_exists( 'WC_Shipping_Zones' ) ) {
+		$sm = WC_Shipping_Zones::get_shipping_method( $ship_inst );
+		if ( $sm instanceof WC_Shipping_Method && 'none' === $sm->tax_status ) {
+			$ship_taxable = false;
+		}
+	}
+	$ship_rates = array();
+	if ( $ship > 0 && $ship_taxable ) {
+		$scls = (string) get_option( 'woocommerce_shipping_tax_class', '' );
+		if ( 'inherit' === $scls ) {
+			// Misma prioridad que WC_Abstract_Order::calculate_taxes(): si no hay productos gravados, el envío no hereda impuesto.
+			$found = array_values( array_intersect( array_merge( array( '' ), WC_Tax::get_tax_class_slugs() ), $classes ) );
+			$scls  = $found ? (string) $found[0] : false;
+		}
+		if ( false !== $scls ) {
+			$ship_rates = WC_Tax::find_shipping_rates( array_merge( $loc, array( 'tax_class' => $scls ) ) );
+		}
+	}
+	// El descuento aplica solo sobre las líneas de producto (misma regla que dox_pos_discount_fee_taxes).
+	$taxes   = array();
+	$fee_tax = 0.0;
+	foreach ( $rows as $r ) {
+		$taxes[] = array_sum( WC_Tax::calc_tax( $r[0], $r[1], false ) );
+		if ( $discount > 0 && $sub > 0 ) {
+			$fee_tax += array_sum( WC_Tax::calc_tax( -$discount * $r[0] / $sub, $r[1], false ) );
+		}
+	}
+	$ship_tax = 0.0;
+	if ( $ship > 0 && $ship_taxable && $ship_rates ) {
+		$ship_tax = array_sum( WC_Tax::calc_shipping_tax( $ship, $ship_rates ) );
+	}
+	$round = 'yes' === get_option( 'woocommerce_tax_round_at_subtotal' );
+	$tax   = $round ? wc_round_tax_total( array_sum( $taxes ) ) : array_sum( array_map( 'wc_round_tax_total', $taxes ) );
+	$tax  += wc_round_tax_total( $ship_tax ) + wc_round_tax_total( $fee_tax );
+	$tax   = round( max( 0.0, $tax ), $dec );
+	$total = round( max( 0.0, $sub - $discount + $ship + $tax ), $dec );
+	return array(
+		'subtotal' => round( $sub, $dec ),
+		'discount' => round( $discount, $dec ),
+		'shipping' => round( $ship, $dec ),
+		'tax'      => $tax,
+		'total'    => $total,
+		'included' => false,
+	);
 }
 
 /**

@@ -143,7 +143,7 @@ function dox_pos_country_name() {
  * @return bool
  */
 function dox_pos_can_manage_shipping() {
-	return current_user_can( 'manage_woocommerce' );
+	return dox_pos_actor_can( 'manage_woocommerce' );
 }
 
 /**
@@ -272,7 +272,7 @@ function dox_pos_shipping_rate_data( $m ) {
 		'why'      => 'other',
 		'label'    => html_entity_decode( wp_strip_all_tags( (string) $m->get_method_title() ), ENT_QUOTES, 'UTF-8' ),
 	);
-	$amount = fn( $v ) => (float) str_replace( ',', '.', trim( (string) $v ) );
+	$amount = fn( $v ) => (float) ( dox_pos_parse_money( $v ) ?? 0.0 );
 	switch ( $m->id ) {
 		case 'flat_rate':
 		case 'local_pickup':

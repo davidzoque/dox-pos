@@ -124,8 +124,17 @@ function dox_pos_phone_international( $phone ) {
 		return $digits;
 	}
 	$code = dox_pos_calling_code();
-	if ( $code && strlen( $digits ) <= 10 && 0 !== strpos( $digits, $code ) ) {
-		$digits = $code . ltrim( $digits, '0' ); // El 0 de marcar dentro del país (07700 900123 en el Reino Unido) no va con el indicativo.
+	if ( $code && '' !== $digits ) {
+		// Ningún indicativo internacional empieza por 0: un 0 inicial suelto es prefijo nacional (ej. 07700 900123 en UK o 03055550100 en CO).
+		if ( '0' === substr( $digits, 0, 1 ) ) {
+			$base_cc  = function_exists( 'wc_get_base_location' ) ? strtoupper( (string) ( wc_get_base_location()['country'] ?? '' ) ) : '';
+			$national = 'IT' === $base_cc ? $digits : ltrim( $digits, '0' );
+			if ( '' !== $national && strlen( $national ) <= 11 ) {
+				return $code . $national;
+			}
+		} elseif ( strlen( $digits ) <= 10 && 0 !== strpos( $digits, $code ) ) {
+			$digits = $code . $digits;
+		}
 	}
 	return $digits;
 }
@@ -219,6 +228,17 @@ function dox_pos_credit_insert( $key, $name, $amount, $kind, $order_id = 0, $not
 }
 
 /**
+ * Contador de profundidad para hacer dox_pos_credit_lock() reentrante dentro de la misma petición PHP
+ * (en MariaDB/MySQL un RELEASE_LOCK anidado soltaría el candado antes de tiempo).
+ *
+ * @return array<string,int>
+ */
+function &dox_pos_credit_lock_depth() {
+	static $depth = array();
+	return $depth;
+}
+
+/**
  * Un candado por clienta mientras se mira su saldo y se gasta: dos cajas a la vez con la misma
  * clienta verían las dos el saldo entero y lo gastarían dos veces.
  *
@@ -227,12 +247,37 @@ function dox_pos_credit_insert( $key, $name, $amount, $kind, $order_id = 0, $not
  */
 function dox_pos_credit_lock( $key ) {
 	global $wpdb;
-	return (bool) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', 'dox_pos_credit_' . $key ) );
+	$key = (string) $key;
+	if ( '' === $key ) {
+		return true;
+	}
+	$depth = &dox_pos_credit_lock_depth();
+	if ( ! empty( $depth[ $key ] ) ) {
+		$depth[ $key ]++;
+		return true;
+	}
+	$ok = (bool) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', 'dox_pos_credit_' . $key ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	if ( $ok ) {
+		$depth[ $key ] = 1;
+	}
+	return $ok;
 }
 
 function dox_pos_credit_unlock( $key ) {
 	global $wpdb;
-	$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', 'dox_pos_credit_' . $key ) );
+	$key = (string) $key;
+	if ( '' === $key ) {
+		return;
+	}
+	$depth = &dox_pos_credit_lock_depth();
+	if ( empty( $depth[ $key ] ) ) {
+		return;
+	}
+	$depth[ $key ]--;
+	if ( $depth[ $key ] <= 0 ) {
+		unset( $depth[ $key ] );
+		$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', 'dox_pos_credit_' . $key ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	}
 }
 
 /**
@@ -251,43 +296,205 @@ function dox_pos_credit_kind_label( $kind ) {
 }
 
 /**
- * Lo que la caja necesita al escribir un teléfono: si tiene saldo y cómo se llama.
+ * Historial rápido de un cliente por teléfono: cuántos pedidos anteriores tiene y los datos
+ * de envío/identificación más recientes (compatible con almacenamiento clásico y HPOS).
  *
- * @param string $phone Como lo escribieron.
- * @return array{key:string,phone:string,name:string,balance:float}
+ * @param string $phone Teléfono tal como lo escribieron.
+ * @param string $key   Clave normalizada con indicativo (dox_pos_credit_key).
+ * @return array|null { orders_count, last_date, name, state, state_label, city, address, postcode, tax_id }
  */
-function dox_pos_credit_lookup( $phone ) {
-	$key = dox_pos_credit_key( $phone );
-	$out = array(
-		'key'     => $key,
-		'phone'   => dox_pos_credit_phone_label( $key ),
-		'name'    => '' !== $key ? dox_pos_credit_name( $key ) : '',
-		'balance' => dox_pos_credit_balance( $key ),
-		'tax_id'  => '',
-	);
-	if ( '' !== $key && function_exists( 'dox_pos_tax_id_settings' ) && dox_pos_tax_id_settings()['enabled'] ) {
-		// Si la clienta ya compró antes con este teléfono, precargar su documento para no volverlo a pedir (máx. 2 consultas).
-		$raw = trim( (string) $phone );
-		$try = array_values( array_unique( array_filter( array( $raw, $key ) ) ) );
-		foreach ( $try as $ph ) {
-			$prev = wc_get_orders(
-				array(
-					'billing_phone' => $ph,
-					'limit'         => 5,
-					'orderby'       => 'date',
-					'order'         => 'DESC',
-					'type'          => 'shop_order',
-				)
-			);
-			foreach ( $prev as $po ) {
-				$tid = dox_pos_order_tax_id( $po );
-				if ( '' !== $tid ) {
-					$out['tax_id'] = $tid;
-					break 2;
-				}
-			}
+function dox_pos_customer_by_phone( $phone, $key = '' ) {
+	global $wpdb;
+	$raw    = trim( (string) $phone );
+	$digits = preg_replace( '/\D+/', '', $raw );
+	$key    = '' !== $key ? $key : dox_pos_credit_key( $raw );
+	if ( strlen( $digits ) < 7 && '' === $key ) {
+		return null;
+	}
+	$exact = array_values( array_unique( array_filter( array( $raw, $digits, $key, '' !== $key ? '+' . $key : '' ) ) ) );
+	$tail4 = strlen( $digits ) >= 4 ? substr( $digits, -4 ) : ( strlen( $key ) >= 4 ? substr( $key, -4 ) : '' );
+	// REGEXP anclado al final por los últimos 4 dígitos: cubre cualquier separación (3-4-3, 3-3-2-2, espacios, guiones)
+	// y nunca coincide con indicativos de país en medio del número (+57 30..., +1 305...).
+	$regex = '';
+	if ( 4 === strlen( $tail4 ) && ctype_digit( $tail4 ) ) {
+		$d     = str_split( $tail4 );
+		$regex = $d[0] . '[^0-9]*' . $d[1] . '[^0-9]*' . $d[2] . '[^0-9]*' . $d[3] . '[^0-9]*$';
+	}
+	$hpos = class_exists( '\Automattic\WooCommerce\Utilities\OrderUtil' ) && \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
+
+	$conds = array();
+	$args  = array();
+	$col   = $hpos ? 'a.phone' : 'pm.meta_value';
+	if ( $exact ) {
+		$conds[] = "{$col} IN (" . implode( ',', array_fill( 0, count( $exact ), '%s' ) ) . ')';
+		$args    = array_merge( $args, $exact );
+	}
+	if ( '' !== $regex ) {
+		$conds[] = "{$col} REGEXP %s";
+		$args[]  = $regex;
+	}
+	if ( ! $conds ) {
+		return null;
+	}
+	$where_phone = '(' . implode( ' OR ', $conds ) . ')';
+	$exclude     = array( 'trash', 'auto-draft', 'draft', 'checkout-draft', 'wc-checkout-draft', 'cancelled', 'wc-cancelled', 'failed', 'wc-failed', 'refunded', 'wc-refunded' );
+	$ex_marks    = implode( ',', array_fill( 0, count( $exclude ), '%s' ) );
+
+	if ( $hpos ) {
+		$otbl = $wpdb->prefix . 'wc_orders';
+		$atbl = $wpdb->prefix . 'wc_order_addresses';
+		$mtbl = $wpdb->prefix . 'wc_orders_meta';
+		$sql  = "SELECT DISTINCT o.id AS id, a.phone AS phone
+			FROM {$otbl} o
+			INNER JOIN {$atbl} a ON a.order_id = o.id AND a.address_type = 'billing'
+			WHERE o.type = 'shop_order'
+				AND o.status NOT IN ({$ex_marks})
+				AND NOT EXISTS (SELECT 1 FROM {$mtbl} lm WHERE lm.order_id = o.id AND lm.meta_key = '_dox_pos_layaway_of')
+				AND {$where_phone}
+			ORDER BY o.id DESC
+			LIMIT 500";
+	} else {
+		$sql = "SELECT DISTINCT p.ID AS id, pm.meta_value AS phone
+			FROM {$wpdb->posts} p
+			INNER JOIN {$wpdb->postmeta} pm ON pm.post_id = p.ID AND pm.meta_key = '_billing_phone'
+			WHERE p.post_type = 'shop_order'
+				AND p.post_status NOT IN ({$ex_marks})
+				AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} lm WHERE lm.post_id = p.ID AND lm.meta_key = '_dox_pos_layaway_of')
+				AND {$where_phone}
+			ORDER BY p.ID DESC
+			LIMIT 500";
+	}
+	// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery
+	$rows = $wpdb->get_results( $wpdb->prepare( $sql, array_merge( $exclude, $args ) ), ARRAY_A );
+	if ( ! $rows ) {
+		return null;
+	}
+
+	// Coincidencia estricta por clave internacional normalizada (nunca sufijos parciales de 7 dígitos que mezclen clientes).
+	$matched = array();
+	$seen    = array();
+	foreach ( $rows as $r ) {
+		$oid = (int) $r['id'];
+		if ( ! $oid || isset( $seen[ $oid ] ) ) {
+			continue;
+		}
+		$rphone  = (string) ( $r['phone'] ?? '' );
+		$rkey    = dox_pos_credit_key( $rphone );
+		$rdigits = preg_replace( '/\D+/', '', $rphone );
+		$ok      = ( '' !== $key && '' !== $rkey && $rkey === $key )
+			|| ( '' === $key && strlen( $digits ) >= 7 && $rdigits === $digits );
+		if ( $ok ) {
+			$seen[ $oid ] = true;
+			$matched[]    = $oid;
 		}
 	}
+	if ( ! $matched ) {
+		return null;
+	}
+
+	$count       = count( $matched );
+	$store_ctry  = function_exists( 'dox_pos_country' ) ? dox_pos_country() : '';
+	$states_map  = function_exists( 'WC' ) && WC()->countries ? (array) WC()->countries->get_states( $store_ctry ) : array();
+	$tid_on      = function_exists( 'dox_pos_tax_id_settings' ) && dox_pos_tax_id_settings()['enabled'];
+	$name        = '';
+	$state       = '';
+	$city        = '';
+	$address     = '';
+	$postcode    = '';
+	$tax_id      = '';
+	$last_date   = '';
+
+	foreach ( array_slice( $matched, 0, 5 ) as $idx => $oid ) {
+		$o = wc_get_order( $oid );
+		if ( ! $o ) {
+			continue;
+		}
+		if ( 0 === $idx && $o->get_date_created() ) {
+			/* translators: PHP short date format */
+			$last_date = wp_date( _x( 'M j, Y', 'short date format', 'dox-pos' ), $o->get_date_created()->getTimestamp() );
+		}
+		if ( '' === $name ) {
+			$n = trim( $o->get_formatted_billing_full_name() );
+			if ( '' === $n ) {
+				$n = trim( $o->get_formatted_shipping_full_name() );
+			}
+			$name = $n;
+		}
+		if ( $tid_on && '' === $tax_id && function_exists( 'dox_pos_order_tax_id' ) ) {
+			$tax_id = dox_pos_order_tax_id( $o );
+		}
+		if ( '' === $address && '' === $city && '' === $state ) {
+			$has_ship = '' !== trim( (string) $o->get_shipping_address_1() ) || '' !== trim( (string) $o->get_shipping_city() ) || '' !== trim( (string) $o->get_shipping_state() );
+			$octry    = $has_ship ? (string) $o->get_shipping_country() : (string) $o->get_billing_country();
+			// No precargar direcciones de otro país en el formulario local (evita colisiones de códigos de estado como SC/MA).
+			if ( '' !== $store_ctry && '' !== $octry && $octry !== $store_ctry ) {
+				continue;
+			}
+			$ost    = $has_ship ? (string) $o->get_shipping_state() : (string) $o->get_billing_state();
+			$ocity  = $has_ship ? (string) $o->get_shipping_city() : (string) $o->get_billing_city();
+			$oaddr1 = $has_ship ? (string) $o->get_shipping_address_1() : (string) $o->get_billing_address_1();
+			$oaddr2 = $has_ship ? (string) $o->get_shipping_address_2() : (string) $o->get_billing_address_2();
+			$opost  = $has_ship ? (string) $o->get_shipping_postcode() : (string) $o->get_billing_postcode();
+			$oaddr  = trim( trim( $oaddr1 ) . ( '' !== trim( $oaddr2 ) ? ', ' . trim( $oaddr2 ) : '' ) );
+			$ocity  = trim( $ocity );
+			$opost  = trim( $opost );
+			if ( '' !== $oaddr || '' !== $ocity || '' !== $ost ) {
+				$state    = $ost;
+				$city     = $ocity;
+				$address  = $oaddr;
+				$postcode = $opost;
+			}
+		}
+		if ( '' !== $name && ( '' !== $address || '' !== $city ) && ( ! $tid_on || '' !== $tax_id ) ) {
+			break;
+		}
+	}
+
+	return array(
+		'orders_count' => $count,
+		'last_date'    => $last_date,
+		'name'         => $name,
+		'state'        => $state,
+		'state_label'  => '' !== $state && isset( $states_map[ $state ] ) ? html_entity_decode( (string) $states_map[ $state ], ENT_QUOTES, 'UTF-8' ) : $state,
+		'city'         => $city,
+		'address'      => $address,
+		'postcode'     => $postcode,
+		'tax_id'       => $tax_id,
+	);
+}
+
+/**
+ * Lo que la caja necesita al escribir un teléfono: saldo a favor, nombre, documento y datos
+ * de cliente recurrente (conteo de pedidos anteriores y última dirección).
+ * Quien solo tiene rol Mostrador (caja_mostrador) no recibe dirección ni historial de pedidos.
+ *
+ * @param string $phone Como lo escribieron.
+ * @return array{key:string,phone:string,name:string,balance:float,tax_id:string,customer:?array}
+ */
+function dox_pos_credit_lookup( $phone ) {
+	$key          = dox_pos_credit_key( $phone );
+	$counter_only = function_exists( 'dox_pos_is_counter_only' ) && dox_pos_is_counter_only();
+	$cust         = $counter_only ? null : dox_pos_customer_by_phone( $phone, $key );
+	$name         = '' !== $key ? dox_pos_credit_name( $key ) : '';
+	if ( '' === $name && $cust && '' !== $cust['name'] ) {
+		$name = $cust['name'];
+	}
+	$tax_id = $cust ? (string) $cust['tax_id'] : '';
+	if ( $counter_only && '' !== $key && function_exists( 'dox_pos_tax_id_settings' ) && dox_pos_tax_id_settings()['enabled'] ) {
+		// En Mostrador solo precargamos el documento (nunca nombre desde pedidos, ni dirección, ni historial).
+		$min_cust = dox_pos_customer_by_phone( $phone, $key );
+		if ( $min_cust ) {
+			$tax_id = (string) $min_cust['tax_id'];
+		}
+	}
+	$out = array(
+		'key'      => $key,
+		'phone'    => dox_pos_credit_phone_label( $key ),
+		'name'     => $name,
+		'balance'  => dox_pos_credit_balance( $key ),
+		'tax_id'   => $tax_id,
+		'customer' => $cust,
+	);
 	// Un añadido puede sumar 'others': el saldo en otras monedas, [ { currency, balance, label } ], solo para informar.
 	return (array) apply_filters( 'dox_pos_credit_lookup', $out, $key );
 }
@@ -399,7 +606,7 @@ function dox_pos_credit_customers( $q = '', $page = 1 ) {
  * @return array|WP_Error El saldo nuevo y los movimientos.
  */
 function dox_pos_credit_adjust( $phone, $name, $amount, $note ) {
-	if ( ! current_user_can( 'manage_woocommerce' ) ) {
+	if ( ! dox_pos_actor_can( 'manage_woocommerce' ) ) {
 		return new WP_Error( 'dox_pos_permiso', __( 'Only administrators and shop managers can adjust a balance.', 'dox-pos' ) );
 	}
 	$key = dox_pos_credit_key( $phone );
@@ -481,7 +688,7 @@ function dox_pos_order_discount( $order ) {
 }
 
 /**
- * Lo que se pagó con saldo a favor en el pedido.
+ * Lo que se pagó con saldo a favor o abonos de apartado en el pedido (todos los cargos negativos _dox_pos_fee = credit).
  */
 function dox_pos_order_credit_used( $order ) {
 	$d = 0.0;
@@ -491,6 +698,97 @@ function dox_pos_order_credit_used( $order ) {
 		}
 	}
 	return $d;
+}
+
+/**
+ * Lo que se pagó con saldo a favor propio de la clienta, sin contar los abonos de un apartado (_dox_pos_dep_order).
+ * Sirve para distinguir cuánto vino de saldo previo frente a abonos en dinero ligados a un apartado.
+ *
+ * @param WC_Order $order El pedido.
+ * @return float
+ */
+function dox_pos_order_store_credit_used( $order ) {
+	$d = 0.0;
+	foreach ( $order->get_fees() as $fee ) {
+		if ( 'credit' === dox_pos_fee_type( $fee ) && ! $fee->get_meta( '_dox_pos_dep_order' ) ) {
+			$d += - (float) $fee->get_total();
+		}
+	}
+	return $d;
+}
+
+/**
+ * Total acreditado al saldo a favor por devoluciones de prendas de este pedido (sin consultar la tabla de saldo).
+ *
+ * @param WC_Order $order El pedido.
+ * @return float
+ */
+function dox_pos_order_credit_returned_total( $order ) {
+	$sum = 0.0;
+	foreach ( $order->get_refunds() as $r ) {
+		// Cuenta tanto devoluciones directas al saldo ('saldo') como la parte de saldo devuelta en un reembolso del Mostrador.
+		$sum += max( 0.0, (float) $r->get_meta( '_dox_pos_credit' ) );
+	}
+	return $sum;
+}
+
+/**
+ * Total de abonos hijos de un apartado que ya fueron anulados o reembolsados en WooCommerce:
+ * ese dinero ya salió por el pedido hijo y no debe acreditarse de nuevo al saldo al cancelar el apartado padre.
+ *
+ * @param WC_Order $order El pedido padre (apartado).
+ * @return float
+ */
+function dox_pos_order_layaway_deps_already_out( $order ) {
+	$out = 0.0;
+	foreach ( $order->get_fees() as $fee ) {
+		$dep_id = (int) $fee->get_meta( '_dox_pos_dep_order', true, 'edit' );
+		if ( $dep_id <= 0 ) {
+			continue;
+		}
+		$fee_amt = abs( (float) $fee->get_total() );
+		if ( $fee_amt <= 0 ) {
+			continue;
+		}
+		$child = wc_get_order( $dep_id );
+		if ( ! $child instanceof WC_Order ) {
+			continue;
+		}
+		if ( $child->has_status( array( 'cancelled', 'failed', 'refunded' ) ) ) {
+			$out += $fee_amt;
+		} else {
+			$out += min( $fee_amt, (float) $child->get_total_refunded() );
+		}
+	}
+	return $out;
+}
+
+/**
+ * Acreditaciones de devolución a saldo (kind = 'return') vivas en la tabla de saldo para un pedido, agrupadas por clienta y moneda.
+ *
+ * @param int $order_id El pedido.
+ * @return array<int,array{phone:string,currency:string,amount:float}>
+ */
+function dox_pos_order_returned_credit_rows( $order_id ) {
+	global $wpdb;
+	$order_id = (int) $order_id;
+	if ( $order_id <= 0 ) {
+		return array();
+	}
+	$has_cur = version_compare( (string) get_option( 'dox_pos_credit_db', '0' ), '2', '>=' );
+	if ( $has_cur ) {
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT phone, currency, SUM(amount) AS total FROM %i WHERE order_id = %d AND kind = 'return' GROUP BY phone, currency HAVING SUM(amount) > 0.00001", dox_pos_credit_table(), $order_id ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	} else {
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT phone, '' AS currency, SUM(amount) AS total FROM %i WHERE order_id = %d AND kind = 'return' GROUP BY phone HAVING SUM(amount) > 0.00001", dox_pos_credit_table(), $order_id ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	}
+	$out = array();
+	foreach ( (array) $rows as $r ) {
+		$amt = round( (float) $r['total'], dox_pos_credit_decimals( (string) $r['currency'] ) );
+		if ( $amt > 0 ) {
+			$out[] = array( 'phone' => (string) $r['phone'], 'currency' => (string) $r['currency'], 'amount' => $amt );
+		}
+	}
+	return $out;
 }
 
 /**
@@ -614,14 +912,31 @@ function dox_pos_credit_post_order( $order ) {
 function dox_pos_credit_give_back( $order, $amount, $note ) {
 	// El pedido tal como está guardado: otro paso de la misma petición (WooCommerce al darlo por
 	// reembolsado entero) pudo devolver ya una parte, y una copia vieja la devolvería otra vez.
-	$fresh = wc_get_order( $order->get_id() );
-	$order = $fresh instanceof WC_Order ? $fresh : $order;
-	$key  = (string) $order->get_meta( '_dox_pos_credit_key' );
-	$dec  = dox_pos_decimals( $order->get_currency() );
-	$left = round( dox_pos_order_credit_used( $order ) - (float) $order->get_meta( '_dox_pos_credit_restored' ), $dec );
-	$amount = round( min( (float) $amount, $left ), $dec );
+	$fresh   = wc_get_order( $order->get_id() );
+	$order   = $fresh instanceof WC_Order ? $fresh : $order;
+	$key     = (string) $order->get_meta( '_dox_pos_credit_key' );
+	$dec     = dox_pos_decimals( $order->get_currency() );
+	$used    = max( 0.0, dox_pos_order_credit_used( $order ) - dox_pos_order_layaway_deps_already_out( $order ) );
+	$covered = (float) $order->get_meta( '_dox_pos_credit_restored' ) + (float) $order->get_meta( '_dox_pos_credit_return_covered' );
+	$left    = round( max( 0.0, $used - $covered ), $dec );
+	$amount  = round( min( (float) $amount, $left ), $dec );
 	if ( '' === $key || $amount <= 0 || ! $order->get_meta( '_dox_pos_credit_posted' ) ) {
 		return 0.0;
+	}
+	// Si algún abono hijo tenía un reembolso parcial manual en WooCommerce, lo marcamos en el hijo para no descontarlo dos veces al anularlo luego.
+	foreach ( $order->get_fees() as $fee ) {
+		$dep_id = (int) $fee->get_meta( '_dox_pos_dep_order', true, 'edit' );
+		if ( $dep_id <= 0 ) {
+			continue;
+		}
+		$child = wc_get_order( $dep_id );
+		if ( $child instanceof WC_Order && ! $child->has_status( array( 'cancelled', 'failed', 'refunded' ) ) ) {
+			$part = min( abs( (float) $fee->get_total() ), (float) $child->get_total_refunded() );
+			if ( $part > (float) $child->get_meta( '_dox_pos_dep_excluded' ) ) {
+				$child->update_meta_data( '_dox_pos_dep_excluded', wc_format_decimal( $part, $dec ) );
+				$child->save_meta_data();
+			}
+		}
 	}
 	dox_pos_credit_insert( $key, trim( $order->get_formatted_billing_full_name() ), $amount, 'restore', $order->get_id(), $note );
 	$order->update_meta_data( '_dox_pos_credit_restored', wc_format_decimal( (float) $order->get_meta( '_dox_pos_credit_restored' ) + $amount, $dec ) );
@@ -637,30 +952,157 @@ add_action( 'woocommerce_order_status_cancelled', 'dox_pos_credit_on_cancel', 20
 add_action( 'woocommerce_order_status_refunded', 'dox_pos_credit_on_cancel', 20 );
 function dox_pos_credit_on_cancel( $order_id ) {
 	$order = wc_get_order( $order_id );
-	if ( ! $order instanceof WC_Order || ! $order->get_meta( '_dox_pos_credit_posted' ) ) {
+	if ( ! $order instanceof WC_Order ) {
 		return;
 	}
-	$num  = $order->get_order_number();
-	/* translators: %s: order number */
-	$note = $order->has_status( 'refunded' ) ? sprintf( __( 'Order #%s was returned in full', 'dox-pos' ), $num ) : sprintf( __( 'Order #%s was cancelled', 'dox-pos' ), $num );
-	dox_pos_credit_give_back( $order, PHP_FLOAT_MAX, $note );
-	$dep = dox_pos_order_deposit( $order );
-	if ( $dep > 0 && ! $order->get_meta( '_dox_pos_deposit_reversed' ) ) {
-		$key = (string) $order->get_meta( '_dox_pos_credit_key' );
-		dox_pos_credit_insert( $key, trim( $order->get_formatted_billing_full_name() ), -$dep, 'reversal', $order->get_id(), $note );
-		$order->update_meta_data( '_dox_pos_deposit_reversed', 1 );
-		$order->save_meta_data();
+	$key = (string) $order->get_meta( '_dox_pos_credit_key' );
+	if ( '' === $key ) {
+		$rets_check = dox_pos_order_returned_credit_rows( $order->get_id() );
+		if ( $rets_check ) {
+			$key = (string) $rets_check[0]['phone'];
+		}
+	}
+	$locked = '' !== $key && dox_pos_credit_lock( $key );
+	try {
+		$fresh = wc_get_order( $order_id );
+		$order = $fresh instanceof WC_Order ? $fresh : $order;
+		$num   = $order->get_order_number();
+		$dec   = dox_pos_decimals( $order->get_currency() );
+		$is_r  = $order->has_status( 'refunded' );
+		/* translators: %s: order number */
+		$note = $is_r ? sprintf( __( 'Order #%s was returned in full', 'dox-pos' ), $num ) : sprintf( __( 'Order #%s was cancelled', 'dox-pos' ), $num );
+
+		// Caso especial: pedido hijo de abono a un apartado (_dox_pos_layaway_of) anulado o reembolsado desde WooCommerce Admin.
+		$parent_id = (int) $order->get_meta( '_dox_pos_layaway_of' );
+		if ( $parent_id > 0 ) {
+			$dep = dox_pos_order_deposit( $order );
+			if ( $dep > 0 && $order->get_meta( '_dox_pos_credit_posted' ) && ! $order->get_meta( '_dox_pos_deposit_reversed' ) ) {
+				$parent = wc_get_order( $parent_id );
+				$ckey   = (string) $order->get_meta( '_dox_pos_credit_key' );
+				$cname  = trim( $order->get_formatted_billing_full_name() );
+				if ( $parent instanceof WC_Order && $parent->has_status( DOX_POS_OPEN ) ) {
+					// El apartado sigue abierto: quitamos su línea de abono, devolvemos el saldo pendiente al padre y dejamos neto 0 en saldo.
+					$removed = 0.0;
+					foreach ( $parent->get_fees() as $fid => $fee ) {
+						if ( (int) $fee->get_meta( '_dox_pos_dep_order', true, 'edit' ) === $order->get_id() ) {
+							$removed += abs( (float) $fee->get_total() );
+							$parent->remove_item( $fid );
+						}
+					}
+					if ( $removed > 0 ) {
+						$pdec = dox_pos_decimals( $parent->get_currency() );
+						$parent->set_total( round( (float) $parent->get_total() + $removed, $pdec ) );
+						$parent->save();
+						/* translators: 1: deposit order number, 2: amount */
+						$parent->add_order_note( sprintf( __( 'Deposit #%1$s (%2$s) was cancelled or refunded; amount added back to the balance due.', 'dox-pos' ), $num, dox_pos_money( $removed, $parent->get_currency() ) ) );
+					}
+					dox_pos_credit_insert( $ckey, $cname, -$dep, 'reversal', $order->get_id(), $note );
+					dox_pos_credit_insert( $ckey, $cname, $dep, 'restore', $parent->get_id(), $note );
+				} elseif ( $parent instanceof WC_Order && $parent->has_status( DOX_POS_SOLD ) ) {
+					// El apartado ya se pagó y consumió ese abono: no descontamos el saldo a favor de la clienta (ya no está ahí).
+					/* translators: 1: deposit order number, 2: amount */
+					$parent->add_order_note( sprintf( __( 'Layaway deposit #%1$s (%2$s) was cancelled or refunded in WooCommerce.', 'dox-pos' ), $num, dox_pos_money( $dep, $parent->get_currency() ) ) );
+				} else {
+					// El apartado padre ya fue cancelado/reembolsado: revertimos solo la parte del abono que NO salió ya por Mostrador ni fue excluida al restaurar el padre.
+					$already_cash = max( (float) $order->get_meta( '_dox_pos_counter_dep_refunded' ), (float) $order->get_meta( '_dox_pos_dep_excluded' ) );
+					$rev_amt      = round( max( 0.0, $dep - $already_cash ), $dec );
+					if ( $rev_amt > 0 ) {
+						dox_pos_credit_insert( $ckey, $cname, -$rev_amt, 'reversal', $order->get_id(), $note );
+					}
+				}
+				$order->update_meta_data( '_dox_pos_deposit_reversed', 1 );
+				$order->save_meta_data();
+			}
+			return;
+		}
+
+		// En cancelación total: primero revertimos devoluciones vivas al saldo y limpiamos su cobertura para restaurar el uso real completo (neto 0).
+		if ( $order->has_status( 'cancelled' ) ) {
+			if ( ! $order->get_meta( '_dox_pos_return_reversed' ) ) {
+				$rets = dox_pos_order_returned_credit_rows( $order->get_id() );
+				if ( $rets ) {
+					$name = trim( $order->get_formatted_billing_full_name() );
+					foreach ( $rets as $ret ) {
+						dox_pos_credit_insert( $ret['phone'], $name ? $name : dox_pos_credit_name( $ret['phone'] ), -$ret['amount'], 'reversal', $order->get_id(), $note );
+					}
+					$order->update_meta_data( '_dox_pos_return_reversed', 1 );
+					$order->delete_meta_data( '_dox_pos_credit_return_covered' );
+					$order->save_meta_data();
+				}
+			}
+			if ( $order->get_meta( '_dox_pos_credit_posted' ) ) {
+				dox_pos_credit_give_back( $order, PHP_FLOAT_MAX, $note );
+				$dep = dox_pos_order_deposit( $order );
+				if ( $dep > 0 && ! $order->get_meta( '_dox_pos_deposit_reversed' ) ) {
+					$ckey = (string) $order->get_meta( '_dox_pos_credit_key' );
+					dox_pos_credit_insert( $ckey, trim( $order->get_formatted_billing_full_name() ), -$dep, 'reversal', $order->get_id(), $note );
+					$order->update_meta_data( '_dox_pos_deposit_reversed', 1 );
+					$order->save_meta_data();
+				}
+			}
+			return;
+		}
+
+		// En reembolso total (desde WooCommerce Admin): evitamos doble devolución (dinero + saldo a favor) conciliando lo ya acreditado.
+		$rets     = ! $order->get_meta( '_dox_pos_return_reversed' ) ? dox_pos_order_returned_credit_rows( $order->get_id() ) : array();
+		$ret_sum  = round( array_sum( array_column( $rets, 'amount' ) ), $dec );
+		$restored = (float) $order->get_meta( '_dox_pos_credit_restored' );
+		$cap      = $order->get_meta( '_dox_pos_credit_posted' )
+			? round( max( 0.0, dox_pos_order_credit_used( $order ) - dox_pos_order_layaway_deps_already_out( $order ) ), $dec )
+			: 0.0;
+		$already  = round( $ret_sum + $restored, $dec );
+
+		if ( $ret_sum > 0 && $already > $cap + 0.00001 ) {
+			// Lo devuelto a saldo supera el saldo usado (p. ej., venta pagada en efectivo devuelta a saldo y luego reembolsada en WC Admin).
+			$excess = round( $already - $cap, $dec );
+			$name   = trim( $order->get_formatted_billing_full_name() );
+			foreach ( $rets as $ret ) {
+				if ( $excess <= 0.00001 ) {
+					break;
+				}
+				$take    = round( min( $excess, $ret['amount'] ), $dec );
+				$excess  = round( $excess - $take, $dec );
+				dox_pos_credit_insert( $ret['phone'], $name ? $name : dox_pos_credit_name( $ret['phone'] ), -$take, 'reversal', $order->get_id(), $note );
+			}
+			$order->update_meta_data( '_dox_pos_return_reversed', 1 );
+			$order->save_meta_data();
+		} elseif ( $order->get_meta( '_dox_pos_credit_posted' ) && $cap > $already + 0.00001 ) {
+			dox_pos_credit_give_back( $order, round( $cap - $already, $dec ), $note );
+		}
+
+		if ( $order->get_meta( '_dox_pos_credit_posted' ) ) {
+			$dep = dox_pos_order_deposit( $order );
+			if ( $dep > 0 && ! $order->get_meta( '_dox_pos_deposit_reversed' ) ) {
+				$ckey = (string) $order->get_meta( '_dox_pos_credit_key' );
+				dox_pos_credit_insert( $ckey, trim( $order->get_formatted_billing_full_name() ), -$dep, 'reversal', $order->get_id(), $note );
+				$order->update_meta_data( '_dox_pos_deposit_reversed', 1 );
+				$order->save_meta_data();
+			}
+		}
+	} finally {
+		if ( $locked ) {
+			dox_pos_credit_unlock( $key );
+		}
 	}
 }
 
 /**
- * Antes de anular desde la caja un pedido con abono: si ese saldo ya se gastó, anularlo dejaría a la
- * clienta debiendo. Se avisa en vez de anular.
+ * Antes de anular desde la caja un pedido con abono o devolución al saldo: si un abono ya se gastó,
+ * anularlo dejaría a la clienta debiendo; y si el pedido ya acreditó una devolución al saldo a favor,
+ * cancelarlo ocultaría el cobro dejando el saldo vivo. En ambos casos se bloquea y se avisa.
  *
  * @param WC_Order $order El pedido.
  * @return true|WP_Error
  */
 function dox_pos_credit_can_cancel( $order ) {
+	if ( ! $order->get_meta( '_dox_pos_return_reversed' ) ) {
+		$rets = dox_pos_order_returned_credit_rows( $order->get_id() );
+		$tot  = array_sum( array_column( $rets, 'amount' ) );
+		if ( $tot > 0 ) {
+			/* translators: %s: amount returned to store credit */
+			return new WP_Error( 'dox_pos_devuelto_saldo', sprintf( __( 'This order already returned %s to store credit, so it cannot be cancelled.', 'dox-pos' ), dox_pos_money( $tot, $order->get_currency() ) ) );
+		}
+	}
 	$dep = dox_pos_order_deposit( $order );
 	if ( $dep <= 0 || ! $order->get_meta( '_dox_pos_credit_posted' ) || $order->get_meta( '_dox_pos_deposit_reversed' ) ) {
 		return true;
@@ -740,14 +1182,19 @@ function dox_pos_credit_return_locked( $order_id, $lines, $args ) {
 	if ( ! in_array( $order->get_status(), array( 'processing', 'enviado', 'completed' ), true ) || ( 'cod' === $order->get_payment_method() && ! $order->has_status( 'completed' ) ) ) {
 		return new WP_Error( 'dox_pos_no_devolver', __( 'This order was not paid: there is nothing to return.', 'dox-pos' ) );
 	}
-	$boss        = current_user_can( 'manage_woocommerce' );
-	$order_phone = dox_pos_credit_key( $order->get_billing_phone() );
-	$arg_phone   = dox_pos_credit_key( (string) ( $args['phone'] ?? '' ) );
-	// Si el pedido ya trae teléfono de la clienta, solo quien administra puede redirigir el saldo a otro número.
-	if ( '' !== $order_phone && ! $boss ) {
-		$key = $order_phone;
+	$boss        = function_exists( 'dox_pos_counter_actor_can' ) && apply_filters( 'dox_pos_counter_pin_active', false )
+		? dox_pos_counter_actor_can( 'manage_woocommerce' )
+		: current_user_can( 'manage_woocommerce' );
+	$order_key = (string) $order->get_meta( '_dox_pos_credit_key' );
+	if ( '' === $order_key ) {
+		$order_key = dox_pos_credit_key( $order->get_billing_phone() );
+	}
+	$arg_phone = dox_pos_credit_key( (string) ( $args['phone'] ?? '' ) );
+	// Si el pedido ya trae clave de saldo o teléfono de la clienta, solo quien administra puede redirigir el saldo a otro número.
+	if ( '' !== $order_key && ! $boss ) {
+		$key = $order_key;
 	} else {
-		$key = '' !== $arg_phone ? $arg_phone : $order_phone;
+		$key = '' !== $arg_phone ? $arg_phone : $order_key;
 	}
 	if ( '' === $key ) {
 		return new WP_Error( 'dox_pos_telefono', __( 'The balance is kept by phone number, and this order has none. Write it.', 'dox-pos' ) );
@@ -840,15 +1287,30 @@ function dox_pos_credit_return_locked( $order_id, $lines, $args ) {
 		// Si el pedido se había pagado parcialmente o por completo con saldo, marcamos su parte proporcional para evitar doble abono sin perjudicar devoluciones posteriores.
 		$fresh_o     = wc_get_order( $order->get_id() );
 		$order       = $fresh_o instanceof WC_Order ? $fresh_o : $order;
+		if ( '' === (string) $order->get_meta( '_dox_pos_credit_key' ) ) {
+			$order->update_meta_data( '_dox_pos_credit_key', $key );
+			$order->save_meta_data();
+		}
 		$used_credit = dox_pos_order_credit_used( $order );
-		if ( $used_credit > 0 ) {
-			$already = (float) $order->get_meta( '_dox_pos_credit_restored' );
-			$paid    = (float) $order->get_total() + $used_credit - dox_pos_order_deposit( $order );
-			$prop    = $paid > 0 ? round( min( $value, $value * $used_credit / $paid ), $dec ) : 0.0;
-			$covered = round( min( $prop, max( 0.0, $used_credit - $already ) ), $dec );
+		if ( $used_credit > 0 && $credit > 0 ) {
+			$restored = (float) $order->get_meta( '_dox_pos_credit_restored' );
+			$cov_prev = (float) $order->get_meta( '_dox_pos_credit_return_covered' );
+			$paid     = (float) $order->get_total() + $used_credit - dox_pos_order_deposit( $order );
+			$prop     = $paid > 0 ? round( min( $credit, $credit * $used_credit / $paid ), $dec ) : 0.0;
+			$covered  = round( min( $prop, max( 0.0, $used_credit - $restored - $cov_prev ) ), $dec );
 			if ( $covered > 0 ) {
-				$order->update_meta_data( '_dox_pos_credit_restored', wc_format_decimal( $already + $covered, $dec ) );
+				$order->update_meta_data( '_dox_pos_credit_return_covered', wc_format_decimal( $cov_prev + $covered, $dec ) );
 				$order->save_meta_data();
+			}
+		}
+		// Si se devolvieron todas las unidades de un pedido que estaba pendiente por enviar, se cierra (completed)
+		// sin enviar correo de entregado: no queda nada por despachar ni botón Cancelar activo en Por enviar.
+		if ( $order->has_status( 'processing' ) && 0 === dox_pos_order_units( $order ) ) {
+			add_filter( 'woocommerce_email_enabled_customer_completed_order', $quiet );
+			try {
+				$order->update_status( 'completed', __( 'All items were returned to store credit.', 'dox-pos' ) );
+			} finally {
+				remove_filter( 'woocommerce_email_enabled_customer_completed_order', $quiet );
 			}
 		}
 		$order_cur = dox_pos_credit_currency( $order->get_id() );
@@ -931,7 +1393,7 @@ function dox_pos_rest_credit_adjust( WP_REST_Request $request ) {
  * dinero de la tienda). En el Mostrador va por su propia devolución, con sus permisos.
  */
 function dox_pos_rest_credit_return( WP_REST_Request $request ) {
-	if ( ! current_user_can( 'manage_woocommerce' ) ) {
+	if ( ! dox_pos_actor_can( 'manage_woocommerce' ) ) {
 		return dox_pos_rest_out( new WP_Error( 'dox_pos_permiso', __( 'Only administrators and shop managers can return an order to store credit.', 'dox-pos' ) ) );
 	}
 	$order = dox_pos_get_own_order( (int) $request['id'] );

@@ -575,17 +575,19 @@ function dox_pos_inventory_xlsx( $d ) {
 		array(
 			array( 'name' => __( 'Inventory', 'dox-pos' ), 'xml' => $sheet1, 'links' => $links ),
 			array( 'name' => __( 'By category', 'dox-pos' ), 'xml' => $sheet2 ),
-		)
+		),
+		get_woocommerce_currency() // El inventario lee _price y _cogs_total_value en la moneda base de la tienda.
 	);
 }
 
 /**
  * Arma el .xlsx con sus hojas: las partes fijas del paquete, el libro, las relaciones y los estilos.
  *
- * @param array $sheets [ [ name, xml ], ... ] en orden. El nombre de hoja admite hasta 31 caracteres.
+ * @param array  $sheets   [ [ name, xml ], ... ] en orden. El nombre de hoja admite hasta 31 caracteres.
+ * @param string $currency Moneda opcional para el formato de celdas (vacío: la del informe o la caja).
  * @return string El archivo.
  */
-function dox_pos_xlsx_workbook( $sheets ) {
+function dox_pos_xlsx_workbook( $sheets, $currency = '' ) {
 	$xml   = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' . "\n";
 	$types = '';
 	$rels  = '';
@@ -615,7 +617,7 @@ function dox_pos_xlsx_workbook( $sheets ) {
 		'_rels/.rels'                => $xml . '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>',
 		'xl/workbook.xml'            => $xml . '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView xWindow="0" yWindow="0" windowWidth="24000" windowHeight="14000"/></bookViews><sheets>' . $list . '</sheets><calcPr fullCalcOnLoad="1"/></workbook>',
 		'xl/_rels/workbook.xml.rels' => $xml . '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' . $rels . '<Relationship Id="rId' . $rs . '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>',
-		'xl/styles.xml'              => $xml . dox_pos_xlsx_styles(),
+		'xl/styles.xml'              => $xml . dox_pos_xlsx_styles( $currency ),
 	);
 	return dox_pos_zip( array_merge( $files, $parts ) );
 }
@@ -625,14 +627,16 @@ function dox_pos_xlsx_workbook( $sheets ) {
  * negrita, 6 texto negrita, 7 a 10 la fila de producto (negrita y fondo: texto, texto normal,
  * moneda, entero), 11 texto gris, 12 enlace en la fila de producto (negrita, subrayado y fondo)
  * y 13 enlace suelto (subrayado). El color del enlace es el de la marca.
+ *
+ * @param string $currency Moneda explícita (vacío: la del informe o la caja).
  */
-function dox_pos_xlsx_styles() {
+function dox_pos_xlsx_styles( $currency = '' ) {
 	$link = strtoupper( ltrim( (string) dox_pos_colors()['primary'], '#' ) );
 	if ( ! preg_match( '/^[0-9A-F]{6}$/', $link ) ) {
 		$link = '0563C1'; // El azul de siempre, si la marca no tiene color válido.
 	}
 	// El formato de los importes del Excel según la moneda y decimales reales de la tienda; un añadido puede ajustarlo.
-	$cur       = '' !== dox_pos_report_currency() ? dox_pos_report_currency() : dox_pos_currency();
+	$cur       = '' !== (string) $currency ? strtoupper( (string) $currency ) : ( '' !== dox_pos_report_currency() ? dox_pos_report_currency() : dox_pos_currency() );
 	$sym       = html_entity_decode( get_woocommerce_currency_symbol( $cur ), ENT_QUOTES, 'UTF-8' );
 	$dec       = dox_pos_decimals( $cur );
 	$def_fmt   = '"' . str_replace( '"', '""', $sym ) . '"\ #,##0' . ( $dec > 0 ? '.' . str_repeat( '0', $dec ) : '' );

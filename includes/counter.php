@@ -217,7 +217,7 @@ function dox_pos_counter_cfg( $cfg ) {
 	$cfg['counter'] = array(
 		'payments' => $pays,
 		'quick'    => dox_pos_counter_quick(),
-		'edit'     => current_user_can( 'manage_woocommerce' ), // ¿Elige los botones rápidos?
+		'edit'     => dox_pos_actor_can( 'manage_woocommerce' ), // ¿Elige los botones rápidos?
 		'taxes'    => wc_tax_enabled() && ! wc_prices_include_tax(), // ¿El impuesto se suma al precio? Entonces el total lo calcula la tienda.
 		'bills'    => dox_pos_counter_bills(),
 		'zxing'    => DOX_POS_URL . 'assets/vendor/zxing/zxing.min.js?ver=0.21.3', // El lector para la cámara donde el navegador no trae uno (Safari); se pide solo al usarla.
@@ -290,7 +290,7 @@ function dox_pos_counter_routes() {
 			'methods'             => WP_REST_Server::CREATABLE,
 			'callback'            => 'dox_pos_rest_counter_quick',
 			'permission_callback' => function () {
-				return current_user_can( 'manage_woocommerce' );
+				return dox_pos_counter_actor_can( 'manage_woocommerce' );
 			},
 		)
 	);
@@ -378,6 +378,18 @@ function dox_pos_counter_register() {
 function dox_pos_counter_actor() {
 	$u = apply_filters( 'dox_pos_counter_actor', wp_get_current_user() );
 	return $u instanceof WP_User && $u->exists() ? $u : wp_get_current_user();
+}
+
+/**
+ * Comprueba una capacidad sobre el actor efectivo del mostrador (quien se identificó por PIN en Mostrador Pro,
+ * o el usuario de la sesión si no hay modo PIN). Si el modo PIN está activo pero nadie se ha identificado todavía,
+ * las capacidades de administración fallan cerrado (false) para no exponer cierre esperado, costos ni permisos de gerente.
+ *
+ * @param string $cap Capacidad de WordPress (ej. manage_woocommerce).
+ * @return bool
+ */
+function dox_pos_counter_actor_can( $cap, ...$args ) {
+	return dox_pos_actor_can( $cap, ...$args );
 }
 
 /**
@@ -490,6 +502,7 @@ function dox_pos_counter_summary( $shift ) {
 	$cash = isset( $by['efectivo'] ) ? $by['efectivo']['amount'] : 0.0;
 	$dec  = dox_pos_decimals();
 	$sum = array(
+		'currency'     => strtoupper( (string) $cur ),
 		'orders'       => $count,
 		'total'        => round( $total, $dec ),
 		'payments'     => array_values( array_map( function ( $p ) use ( $dec ) { $p['amount'] = round( $p['amount'], $dec ); return $p; }, $by ) ),
@@ -563,7 +576,7 @@ function dox_pos_counter_format_shift( $shift ) {
 	$sum  = $open ? dox_pos_counter_summary( $shift ) : json_decode( (string) $shift->summary, true );
 	// Cierre a ciegas: quien no administra cuenta el cajón sin saber cuánto debería haber (si lo viera,
 	// podría quedarse lo que sobra). Ve las ventas; el efectivo esperado, solo al cerrar.
-	if ( $open && is_array( $sum ) && ! current_user_can( 'manage_woocommerce' ) ) {
+	if ( $open && is_array( $sum ) && ! dox_pos_counter_actor_can( 'manage_woocommerce' ) ) {
 		$sum = array( 'orders' => (int) ( $sum['orders'] ?? 0 ), 'total' => (float) ( $sum['total'] ?? 0 ), 'float' => (float) ( $sum['float'] ?? 0 ), 'blind' => true );
 	}
 	$fmt  = function ( $gmt ) {
@@ -602,6 +615,9 @@ function dox_pos_counter_order_payments( $order ) {
 		return $parts;
 	}
 	$key = (string) $order->get_meta( '_dox_pos_pay_key' );
+	if ( '' === $key && 'dox_pos_cash' === $order->get_payment_method() ) {
+		$key = 'efectivo';
+	}
 	return array( array( 'key' => $key ? $key : 'otro', 'title' => $order->get_payment_method_title(), 'amount' => (float) $order->get_total() ) );
 }
 
@@ -702,32 +718,50 @@ function dox_pos_counter_receipt( $order ) {
 	foreach ( $order->get_tax_totals() as $t ) {
 		$taxes[] = array( 'label' => $t->label, 'amount' => (float) $t->amount );
 	}
-	$s = dox_pos_counter_receipt_settings();
+	$s               = dox_pos_counter_receipt_settings();
+	$pure_credit     = function_exists( 'dox_pos_order_store_credit_used' ) ? dox_pos_order_store_credit_used( $order ) : dox_pos_order_credit_used( $order );
+	$layaway_deps    = function_exists( 'dox_pos_order_layaway_deposits' ) ? dox_pos_order_layaway_deposits( $order ) : 0.0;
+	$layaway_methods = array();
+	if ( $layaway_deps > 0 && function_exists( 'dox_pos_layaway_deposits' ) ) {
+		foreach ( dox_pos_layaway_deposits( $order ) as $ld ) {
+			if ( ! empty( $ld['order'] ) && ! empty( $ld['method'] ) ) {
+				$layaway_methods[] = (string) $ld['method'];
+			}
+		}
+		$layaway_methods = array_values( array_unique( $layaway_methods ) );
+	}
+	$pay_key = (string) $order->get_meta( '_dox_pos_pay_key' );
+	if ( '' === $pay_key && 'dox_pos_cash' === $order->get_payment_method() ) {
+		$pay_key = 'efectivo';
+	}
 	return array(
-		'id'       => $order->get_id(),
-		'number'   => $order->get_order_number(),
-		'date'     => $order->get_date_created() ? $order->get_date_created()->date_i18n( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ) ) : '',
-		'seller'   => (string) $order->get_meta( '_dox_pos_seller_name' ),
-		'customer' => trim( $order->get_formatted_billing_full_name() ),
-		'lines'    => $lines,
-		'subtotal' => (float) $order->get_subtotal(),
-		'discount' => $discount,
-		'deposits' => dox_pos_order_deposit_lines( $order ), // Los abonos al saldo a favor.
-		'credit'   => dox_pos_order_credit_used( $order ),   // Lo que se pagó con saldo a favor.
-		'balance'  => (string) $order->get_meta( '_dox_pos_credit_key' ) ? dox_pos_credit_balance( (string) $order->get_meta( '_dox_pos_credit_key' ), dox_pos_credit_currency( $order->get_id() ) ) : null, // El saldo que le queda, hoy.
-		'phone'    => (string) $order->get_billing_phone(),
-		'tax_id'   => dox_pos_order_tax_id( $order ),
-		'taxes'    => $taxes,
-		'included' => wc_prices_include_tax(),
-		'total'    => (float) $order->get_total(),
-		'refunded' => (float) $order->get_total_refunded(),
+		'id'               => $order->get_id(),
+		'number'           => $order->get_order_number(),
+		'currency'         => strtoupper( (string) $order->get_currency() ),
+		'date'             => $order->get_date_created() ? $order->get_date_created()->date_i18n( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ) ) : '',
+		'seller'           => (string) $order->get_meta( '_dox_pos_seller_name' ),
+		'customer'         => trim( $order->get_formatted_billing_full_name() ),
+		'lines'            => $lines,
+		'subtotal'         => (float) $order->get_subtotal(),
+		'discount'         => $discount,
+		'deposits'         => dox_pos_order_deposit_lines( $order ), // Los abonos al saldo a favor.
+		'credit'           => $pure_credit,                          // Lo que se pagó con saldo a favor (sin abonos de apartado).
+		'layaway_deposits' => $layaway_deps,                         // Abonos en dinero hechos sobre este apartado.
+		'deposit_methods'  => $layaway_methods,                      // Formas de pago de esos abonos (por si el pago final fue 0).
+		'balance'          => (string) $order->get_meta( '_dox_pos_credit_key' ) ? dox_pos_credit_balance( (string) $order->get_meta( '_dox_pos_credit_key' ), dox_pos_credit_currency( $order->get_id() ) ) : null, // El saldo que le queda, hoy.
+		'phone'            => (string) $order->get_billing_phone(),
+		'tax_id'           => dox_pos_order_tax_id( $order ),
+		'taxes'            => $taxes,
+		'included'         => wc_prices_include_tax(),
+		'total'            => (float) $order->get_total(),
+		'refunded'         => (float) $order->get_total_refunded() + ( $layaway_deps > 0 && function_exists( 'dox_pos_order_layaway_deposits_refunded' ) ? dox_pos_order_layaway_deposits_refunded( $order ) : 0.0 ),
 		// Las formas de pago con dinero (una venta pagada entera con saldo a favor no tiene ninguna).
-		'payments' => array_values( array_filter( array_map( function ( $p ) { return array( 'title' => $p['title'], 'amount' => (float) $p['amount'] ); }, dox_pos_counter_order_payments( $order ) ), fn( $p ) => $p['amount'] > 0 || 'saldo' !== $order->get_meta( '_dox_pos_pay_key' ) ) ),
-		'tendered' => '' !== (string) $order->get_meta( '_dox_pos_tendered' ) ? (float) $order->get_meta( '_dox_pos_tendered' ) : null,
-		'change'   => '' !== (string) $order->get_meta( '_dox_pos_change' ) ? (float) $order->get_meta( '_dox_pos_change' ) : null,
-		'pay_key'  => (string) $order->get_meta( '_dox_pos_pay_key' ),
-		'code'     => 'DOXPOS-' . $order->get_id(), // El código de barras del ticket: escanearlo abre la devolución.
-		'store'    => $s,
+		'payments'         => array_values( array_filter( array_map( function ( $p ) { return array( 'title' => $p['title'], 'amount' => (float) $p['amount'] ); }, dox_pos_counter_order_payments( $order ) ), fn( $p ) => $p['amount'] > 0 || ( 'saldo' !== $pay_key && 'dox_pos_credit' !== $order->get_payment_method() ) ) ),
+		'tendered'         => '' !== (string) $order->get_meta( '_dox_pos_tendered' ) ? (float) $order->get_meta( '_dox_pos_tendered' ) : null,
+		'change'           => '' !== (string) $order->get_meta( '_dox_pos_change' ) ? (float) $order->get_meta( '_dox_pos_change' ) : null,
+		'pay_key'          => $pay_key,
+		'code'             => 'DOXPOS-' . $order->get_id(), // El código de barras del ticket: escanearlo abre la devolución.
+		'store'            => $s,
 	);
 }
 
@@ -822,7 +856,7 @@ function dox_pos_counter_refund( $order_id, $lines, $method, $reason = '', $extr
 			return $order;
 		}
 		$shift = dox_pos_counter_open_shift();
-		if ( ! $shift && ! current_user_can( 'manage_woocommerce' ) ) {
+		if ( ! $shift && ! dox_pos_counter_actor_can( 'manage_woocommerce' ) ) {
 			return new WP_Error( 'dox_pos_caja_cerrada', __( 'Open the till before charging.', 'dox-pos' ) );
 		}
 		$r = dox_pos_credit_return( $order->get_id(), $lines, array_merge( (array) $extra, array( 'note' => $reason ) ) );
@@ -864,7 +898,7 @@ function dox_pos_counter_order_access( $order ) {
 	if ( ! $order instanceof WC_Order ) {
 		return new WP_Error( 'dox_pos_no_pedido', __( 'That order does not exist.', 'dox-pos' ) );
 	}
-	if ( ! current_user_can( 'manage_woocommerce' ) && ! $order->get_meta( '_dox_pos_counter' ) ) {
+	if ( ! dox_pos_counter_actor_can( 'manage_woocommerce' ) && ! $order->get_meta( '_dox_pos_counter' ) ) {
 		return new WP_Error( 'dox_pos_no_pedido', __( 'That order does not exist.', 'dox-pos' ) ); // Lo mismo que si no existiera: no se adivinan pedidos.
 	}
 	return $order;
@@ -881,9 +915,24 @@ function dox_pos_counter_refund_locked( $order_id, $lines, $method, $reason = ''
 	if ( ! in_array( $order->get_status(), array( 'completed', 'processing' ), true ) || ( 'cod' === $order->get_payment_method() && ! $order->has_status( 'completed' ) ) ) {
 		return new WP_Error( 'dox_pos_no_devolver', __( 'This order was not paid: there is nothing to return.', 'dox-pos' ) );
 	}
+	// Toda devolución en dinero (efectivo o tarjeta/método original) exige turno abierto para quedar asociada al cierre Z.
 	$shift = dox_pos_counter_open_shift();
-	if ( 'efectivo' === $method && ! $shift ) {
-		return new WP_Error( 'dox_pos_caja_cerrada', __( 'Open the till to give cash back.', 'dox-pos' ) );
+	if ( ! $shift ) {
+		return new WP_Error( 'dox_pos_caja_cerrada', 'efectivo' === $method ? __( 'Open the till to give cash back.', 'dox-pos' ) : __( 'Open the till before processing a return.', 'dox-pos' ) );
+	}
+	// No se puede sacar efectivo del cajón para devolver un pedido cobrado en otra moneda: descuadraría la gaveta.
+	$order_cur = strtoupper( (string) $order->get_currency() );
+	$till_cur  = strtoupper( (string) dox_pos_currency() );
+	if ( 'efectivo' === $method && '' !== $order_cur && $order_cur !== $till_cur ) {
+		return new WP_Error(
+			'dox_pos_moneda_caja',
+			sprintf(
+				/* translators: 1: order currency, 2: till currency */
+				__( 'This order was paid in %1$s and the till is in %2$s: refund by the original payment method or to store credit.', 'dox-pos' ),
+				$order_cur,
+				$till_cur
+			)
+		);
 	}
 	// La misma línea dos veces cuenta como una con la suma (si no, cada una pasaría sola la comprobación).
 	$want = array();
@@ -924,29 +973,52 @@ function dox_pos_counter_refund_locked( $order_id, $lines, $method, $reason = ''
 	if ( ! $items ) {
 		return new WP_Error( 'dox_pos_sin_lineas', __( 'Choose what is being returned.', 'dox-pos' ) );
 	}
-	// Si parte de la venta se pagó con saldo a favor, esa parte vuelve al saldo y no sale del cajón: el
-	// dinero que se devuelve es lo que se pagó en dinero, en proporción.
-	$amount   = round( $amount, $dec );
-	$credit   = dox_pos_order_credit_used( $order );
-	$to_saldo = 0.0;
-	if ( $credit > 0 ) {
-		$paid     = (float) $order->get_total() + $credit - dox_pos_order_deposit( $order );
-		$to_saldo = $paid > 0 ? round( min( $amount, $amount * $credit / $paid ), $dec ) : 0.0;
-		if ( $to_saldo > 0 && $amount > 0 ) {
-			// Las líneas del reembolso, en la misma proporción: suman lo que sale en dinero.
-			$ratio = ( $amount - $to_saldo ) / $amount;
-			foreach ( $items as &$it ) {
-				$it['refund_total'] = round( $it['refund_total'] * $ratio, $dec );
-				$it['refund_tax']   = array_map( fn( $t ) => round( $t * $ratio, $dec ), $it['refund_tax'] );
-			}
-			unset( $it );
-		}
-		$amount = round( $amount - $to_saldo, $dec );
+	// Si parte de la venta se pagó con saldo a favor propio (no abonos en dinero de un apartado), esa parte vuelve
+	// al saldo y no sale del cajón. Los abonos de un apartado sí se devuelven en dinero reembolsando sus pedidos hijos.
+	$orig_amount  = round( $amount, $dec );
+	$pure_credit  = function_exists( 'dox_pos_order_store_credit_used' ) ? dox_pos_order_store_credit_used( $order ) : dox_pos_order_credit_used( $order );
+	$layaway_deps = function_exists( 'dox_pos_order_layaway_deposits' ) ? dox_pos_order_layaway_deposits( $order ) : 0.0;
+	$to_saldo     = 0.0;
+	if ( $pure_credit > 0 ) {
+		$paid     = (float) $order->get_total() + $pure_credit + $layaway_deps - dox_pos_order_deposit( $order );
+		$to_saldo = $paid > 0 ? round( min( $orig_amount, $orig_amount * $pure_credit / $paid ), $dec ) : 0.0;
 	}
-	$amount = min( $amount, (float) $order->get_remaining_refund_amount() );
-	// Quien no administra devuelve en efectivo como mucho lo que se pagó en efectivo (y aún no se
-	// devolvió): una venta con tarjeta no puede salir del cajón.
-	if ( 'efectivo' === $method && ! current_user_can( 'manage_woocommerce' ) ) {
+	$money_want = round( max( 0.0, $orig_amount - $to_saldo ), $dec );
+	$parent_rem = max( 0.0, round( (float) $order->get_remaining_refund_amount(), $dec ) );
+	$dep_orders = array();
+	$deps_rem   = 0.0;
+	if ( $layaway_deps > 0 && function_exists( 'dox_pos_layaway_deposits' ) ) {
+		foreach ( dox_pos_layaway_deposits( $order ) as $ld ) {
+			if ( empty( $ld['order'] ) ) {
+				continue;
+			}
+			$dep = wc_get_order( (int) $ld['order'] );
+			if ( ! $dep instanceof WC_Order || $dep->has_status( array( 'cancelled', 'refunded', 'failed' ) ) || $dep->get_meta( '_dox_pos_deposit_reversed' ) ) {
+				continue;
+			}
+			$rem = round( (float) $dep->get_total() - (float) $dep->get_total_refunded(), $dec );
+			if ( $rem > 0 ) {
+				$dep_orders[] = array( 'order' => $dep, 'rem' => $rem );
+				$deps_rem     = round( $deps_rem + $rem, $dec );
+			}
+		}
+	}
+	$money_cap = round( min( $money_want, $parent_rem + $deps_rem ), $dec );
+	$on_parent = round( min( $money_cap, $parent_rem ), $dec );
+	$from_deps = round( max( 0.0, $money_cap - $on_parent ), $dec );
+	// Escalamos los importes de las líneas del reembolso del padre para que sumen exactamente $on_parent
+	// (si parte o todo sale de los abonos hijos o vuelve al saldo, las cantidades siguen reponiendo stock).
+	if ( $orig_amount > 0 && abs( $on_parent - $orig_amount ) > 0.00001 ) {
+		$ratio = $on_parent / $orig_amount;
+		foreach ( $items as &$it ) {
+			$it['refund_total'] = round( $it['refund_total'] * $ratio, $dec );
+			$it['refund_tax']   = array_map( fn( $t ) => round( $t * $ratio, $dec ), $it['refund_tax'] );
+		}
+		unset( $it );
+	}
+	// Quien no administra devuelve en efectivo como mucho lo que se pagó en efectivo (en el pedido y en sus
+	// abonos de apartado) menos lo ya devuelto en efectivo: una venta con tarjeta no puede salir del cajón.
+	if ( 'efectivo' === $method && ! dox_pos_counter_actor_can( 'manage_woocommerce' ) ) {
 		$cash = 0.0;
 		foreach ( dox_pos_counter_order_payments( $order ) as $p ) {
 			$cash += 'efectivo' === ( $p['key'] ?? '' ) ? (float) $p['amount'] : 0;
@@ -954,27 +1026,33 @@ function dox_pos_counter_refund_locked( $order_id, $lines, $method, $reason = ''
 		foreach ( $order->get_refunds() as $r ) {
 			$cash -= 'efectivo' === $r->get_meta( '_dox_pos_refund_method' ) ? (float) $r->get_amount() : 0;
 		}
-		if ( $amount > round( $cash, $dec ) + 0.00001 ) {
+		foreach ( $dep_orders as $do ) {
+			foreach ( dox_pos_counter_order_payments( $do['order'] ) as $p ) {
+				$cash += 'efectivo' === ( $p['key'] ?? '' ) ? (float) $p['amount'] : 0;
+			}
+			foreach ( $do['order']->get_refunds() as $r ) {
+				$cash -= 'efectivo' === $r->get_meta( '_dox_pos_refund_method' ) ? (float) $r->get_amount() : 0;
+			}
+		}
+		if ( $money_cap > round( $cash, $dec ) + 0.00001 ) {
 			return new WP_Error( 'dox_pos_no_efectivo', __( 'This sale was not paid in cash (or that part was already returned): give the money back by the same payment method.', 'dox-pos' ) );
 		}
 	}
 	$user       = dox_pos_counter_actor();
-	// Si parte de la devolución vuelve al saldo, tomamos su candado ANTES de devolver dinero a la tarjeta: así un candado ocupado nunca deja una devolución en Stripe sin registrar.
-	$credit_key = $to_saldo > 0 ? (string) $order->get_meta( '_dox_pos_credit_key' ) : '';
+	// Si parte de la devolución toca el saldo (o abonos de apartado con _dox_pos_credit_key), tomamos su candado ANTES de reembolsar.
+	$credit_key = ( $to_saldo > 0 || $from_deps > 0 ) ? (string) $order->get_meta( '_dox_pos_credit_key' ) : '';
 	if ( '' !== $credit_key && ! dox_pos_credit_lock( $credit_key ) ) {
 		return new WP_Error( 'dox_pos_ocupado', __( 'That balance is being used on another device. Try again in a moment.', 'dox-pos' ) );
 	}
+	$deps_refunded = 0.0;
 	try {
 		// Si se cobró en un lector conectado (el del Pro), el dinero vuelve a la tarjeta aquí, antes de
 		// registrar la devolución: si el banco no la acepta, no queda nada a medias.
-		$paid_back = apply_filters( 'dox_pos_counter_refund_payment', true, $order, $amount, $method );
+		$paid_back = apply_filters( 'dox_pos_counter_refund_payment', true, $order, $on_parent, $method );
 		if ( is_wp_error( $paid_back ) ) {
 			return $paid_back;
 		}
-		// Leemos lo ya restaurado DESPUÉS de tomar el candado para evitar carreras estrechas.
-		$fresh_pre    = wc_get_order( $order->get_id() );
-		$restored_pre = $fresh_pre instanceof WC_Order ? (float) $fresh_pre->get_meta( '_dox_pos_credit_restored' ) : (float) $order->get_meta( '_dox_pos_credit_restored' );
-		// Una venta pagada entera con saldo tiene total 0, y WooCommerce la daría por reembolsada entera con
+		// Una venta pagada entera con saldo o abonos tiene total 0, y WooCommerce la daría por reembolsada entera con
 		// la primera prenda devuelta. Mientras queden prendas por devolver, sigue como estaba.
 		$left_units = 0;
 		foreach ( $order->get_items() as $iid => $it ) {
@@ -984,13 +1062,16 @@ function dox_pos_counter_refund_locked( $order_id, $lines, $method, $reason = ''
 		$keep        = function ( $status ) use ( $left_units ) {
 			return $left_units > 0 ? false : $status;
 		};
+		// Suspendemos el hook automático de woocommerce_order_status_refunded para controlar con precisión cuánto
+		// vuelve al saldo (solo saldo previo) y cuánto sale en dinero por los pedidos hijos de abono.
+		$had_cancel_hook = remove_action( 'woocommerce_order_status_refunded', 'dox_pos_credit_on_cancel', 20 );
 		add_filter( 'woocommerce_order_fully_refunded_status', $keep );
 		$ctx = dox_pos_stock_context( 'refund', $order->get_id() ); // El kardex: "Reembolso #123".
 		try {
 			$refund = wc_create_refund(
 				array(
 					'order_id'       => $order->get_id(),
-					'amount'         => $amount,
+					'amount'         => $on_parent,
 					'reason'         => $reason ? sanitize_text_field( $reason ) : __( 'Returned at the counter', 'dox-pos' ),
 					'line_items'     => $items,
 					'restock_items'  => true,   // Las piezas vuelven al inventario.
@@ -1000,29 +1081,98 @@ function dox_pos_counter_refund_locked( $order_id, $lines, $method, $reason = ''
 		} finally {
 			dox_pos_stock_context_end( $ctx );
 			remove_filter( 'woocommerce_order_fully_refunded_status', $keep );
+			if ( $had_cancel_hook ) {
+				add_action( 'woocommerce_order_status_refunded', 'dox_pos_credit_on_cancel', 20 );
+			}
 		}
 		if ( is_wp_error( $refund ) ) {
 			return $refund;
 		}
+		// Si el pedido era un apartado y la devolución supera el pago final del padre, reembolsamos el resto sobre los
+		// pedidos hijos de abono (sin cambiar su estado para que Caja diaria no los reste dos veces).
+		if ( $from_deps > 0 && $dep_orders ) {
+			$need_dep = $from_deps;
+			add_filter( 'woocommerce_email_enabled_customer_refunded_order', '__return_false' );
+			add_filter( 'woocommerce_order_fully_refunded_status', '__return_false' );
+			try {
+				foreach ( $dep_orders as $do ) {
+					if ( $need_dep <= 0.00001 ) {
+						break;
+					}
+					$take = round( min( $need_dep, $do['rem'] ), $dec );
+					if ( $take <= 0 ) {
+						continue;
+					}
+					$dref = wc_create_refund(
+						array(
+							'order_id'       => $do['order']->get_id(),
+							'amount'         => $take,
+							/* translators: %s: layaway order number */
+							'reason'         => sprintf( __( 'Return of layaway #%s at the counter', 'dox-pos' ), $order->get_order_number() ),
+							'refund_payment' => false,
+						)
+					);
+					if ( is_wp_error( $dref ) ) {
+						continue;
+					}
+					$dref->update_meta_data( '_dox_pos_refund_method', 'efectivo' === $method ? 'efectivo' : 'original' );
+					$dref->update_meta_data( '_dox_pos_seller_name', $user->display_name );
+					$dref->update_meta_data( '_dox_pos_refund_for_order', $order->get_id() );
+					if ( $shift ) {
+						$dref->update_meta_data( '_dox_pos_shift', (int) $shift->id );
+					}
+					$dref->save();
+					// Registramos cuánto de este abono hijo se devolvió ya en dinero desde Mostrador para que,
+					// si luego se cancela o reembolsa en WooCommerce, nunca se descuente del saldo a favor de la clienta.
+					$child_o = wc_get_order( $do['order']->get_id() );
+					if ( $child_o instanceof WC_Order ) {
+						$c_prev = (float) $child_o->get_meta( '_dox_pos_counter_dep_refunded' );
+						$c_new  = round( $c_prev + $take, $dec );
+						$child_o->update_meta_data( '_dox_pos_counter_dep_refunded', wc_format_decimal( $c_new, $dec ) );
+						if ( $c_new + 0.00001 >= (float) $child_o->get_total() ) {
+							$child_o->update_meta_data( '_dox_pos_deposit_reversed', 1 );
+						}
+						$child_o->save_meta_data();
+					}
+					$deps_refunded = round( $deps_refunded + $take, $dec );
+					$need_dep      = round( $need_dep - $take, $dec );
+				}
+			} finally {
+				remove_filter( 'woocommerce_email_enabled_customer_refunded_order', '__return_false' );
+				remove_filter( 'woocommerce_order_fully_refunded_status', '__return_false' );
+			}
+			// No sumamos $deps_refunded a _dox_pos_credit_restored porque dox_pos_order_layaway_deps_already_out()
+			// ya descuenta dinámicamente lo reembolsado en los pedidos hijos de abono (evita restarlo dos veces).
+			// Si por algún error un abono hijo no pudo reembolsarse, ese resto vuelve al saldo para no perder el dinero del cliente.
+			$unrefunded = round( max( 0.0, $from_deps - $deps_refunded ), $dec );
+			if ( $unrefunded > 0 ) {
+				$to_saldo = round( $to_saldo + $unrefunded, $dec );
+			}
+		}
 		if ( $to_saldo > 0 ) {
-			$after_refund  = wc_get_order( $order->get_id() );
-			$auto_restored = $after_refund ? round( (float) $after_refund->get_meta( '_dox_pos_credit_restored' ) - $restored_pre, $dec ) : 0.0;
 			/* translators: %s: order number */
-			$manual   = dox_pos_credit_give_back( $order, max( 0.0, round( $to_saldo - $auto_restored, $dec ) ), sprintf( __( 'Return at the counter, order #%s: the part paid with store credit', 'dox-pos' ), $order->get_order_number() ) );
-			$to_saldo = round( max( 0.0, $auto_restored ) + $manual, $dec );
+			$to_saldo = dox_pos_credit_give_back( $order, $to_saldo, sprintf( __( 'Return at the counter, order #%s: the part paid with store credit', 'dox-pos' ), $order->get_order_number() ) );
 		}
 	} finally {
 		if ( '' !== $credit_key ) {
 			dox_pos_credit_unlock( $credit_key );
 		}
 	}
+	$amount = round( $on_parent + $deps_refunded, $dec );
 	$refund->update_meta_data( '_dox_pos_refund_method', 'efectivo' === $method ? 'efectivo' : 'original' );
 	$refund->update_meta_data( '_dox_pos_seller_name', $user->display_name );
+	if ( $to_saldo > 0 ) {
+		// Guardamos la parte que volvió al saldo a favor para que ganancias e informes la descuenten del ingreso retenido.
+		$refund->update_meta_data( '_dox_pos_credit', wc_format_decimal( $to_saldo, $dec ) );
+	}
+	if ( $deps_refunded > 0 ) {
+		$refund->update_meta_data( '_dox_pos_deps_refunded', wc_format_decimal( $deps_refunded, $dec ) );
+	}
 	if ( $shift ) {
 		$refund->update_meta_data( '_dox_pos_shift', (int) $shift->id );
 	}
 	$refund->save();
-	$order->add_order_note( sprintf( /* translators: 1: amount, 2: user, 3: how */ __( 'Returned at the counter: %1$s by %2$s (%3$s).', 'dox-pos' ), html_entity_decode( wp_strip_all_tags( wc_price( $amount ) ) ), $user->display_name, 'efectivo' === $method ? __( 'cash from the drawer', 'dox-pos' ) : __( 'same payment method', 'dox-pos' ) ) );
+	$order->add_order_note( sprintf( /* translators: 1: amount, 2: user, 3: how */ __( 'Returned at the counter: %1$s by %2$s (%3$s).', 'dox-pos' ), dox_pos_money( $amount, $order->get_currency() ), $user->display_name, 'efectivo' === $method ? __( 'cash from the drawer', 'dox-pos' ) : __( 'same payment method', 'dox-pos' ) ) );
 	return array(
 		'amount'  => $amount,
 		'credit'  => $to_saldo, // Lo que volvió al saldo a favor (la parte que se pagó con él).
@@ -1108,8 +1258,8 @@ function dox_pos_counter_receipt_sample() {
 	$dec      = dox_pos_decimals();
 	$f        = 0 === $dec ? 1000 : 1; // Sin decimales (pesos), los precios de ejemplo van en miles: un vestido de 150.000, no de 150.
 	$lines    = array(
-		array( 'name' => __( 'Ella dress · M · Pink', 'dox-pos' ), 'sku' => 'ED83M', 'qty' => 1, 'unit' => 150 * $f, 'total' => 150 * $f ),
-		array( 'name' => __( 'Wool scarf · Camel', 'dox-pos' ), 'sku' => 'WS21C', 'qty' => 2, 'unit' => 22 * $f, 'total' => 44 * $f ),
+		array( 'name' => __( 'Classic Jacket · M · Black', 'dox-pos' ), 'sku' => 'PR83M', 'qty' => 1, 'unit' => 150 * $f, 'total' => 150 * $f ),
+		array( 'name' => __( 'Ceramic Mug · Sand', 'dox-pos' ), 'sku' => 'CM21S', 'qty' => 2, 'unit' => 22 * $f, 'total' => 44 * $f ),
 	);
 	$sub   = 194 * $f;
 	$on    = wc_tax_enabled(); // El impuesto de ejemplo, solo si la tienda cobra impuestos.

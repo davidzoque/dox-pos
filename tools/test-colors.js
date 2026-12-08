@@ -15,6 +15,7 @@ const paletas = {
 	cakto: { bg: "#FFF9F4", bar: "#BCCB03", primary: "#BCCC01", soft: "#004E20", ink: "#26221F" },
 	anacleta: { bg: "#FFF9F4", bar: "#FAF6EB", primary: "#D6B699", soft: "#FFE8CC", ink: "#26221F" },
 	shopnegro: { bg: "#FFF9F4", bar: "#26221F", primary: "#C1A30B", soft: "#281906", ink: "#26221F" },
+	fondo_oscuro: { bg: "#141619", bar: "#141619", primary: "#FF8D27", soft: "#23262B", ink: "#F8FAFC" },
 };
 const azar = () => "#" + Math.floor(Math.random() * 0xFFFFFF).toString(16).padStart(6, "0").toUpperCase();
 for (let i = 0; i < 40; i++) paletas["azar" + i] = { bg: azar(), bar: azar(), primary: azar(), soft: azar(), ink: azar() };

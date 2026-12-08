@@ -69,7 +69,15 @@
 		const b = bolsa(v);
 		return m.lineas.reduce((a, l) => { const d = m.vars[l.vid]; return a + (d && d.v.shared && d.v.parent === v.parent && bolsa(d.v) === b ? l.n : 0); }, 0);
 	}
-	const libres = (v) => (v.stock === null ? (v.status === "outofstock" ? 0 : Infinity) : v.stock - enVenta(v));
+	function libres(v) {
+		if (v.status === "outofstock" || (v.split && v.split.avail === false)) return 0;
+		if (v.stock === null) return Infinity;
+		let n = v.stock - enVenta(v);
+		if (v.split && typeof v.split.max === "number") {
+			n = Math.min(n, v.split.max - enVenta(v));
+		}
+		return Math.max(0, n);
+	}
 
 	// ---------- la venta ----------
 	function añadir(vid) {
@@ -163,21 +171,34 @@
 		}
 		return false;
 	}
+	let saldoSeq = 0;
 	function programarSaldo() {
 		clearTimeout(saldoTimer);
+		const tel = $("#m-tel") ? $("#m-tel").value.trim() : "";
+		// Soltamos al instante el saldo del cliente anterior si el teléfono cambió (evita carrera de 450 ms).
+		if (tel !== saldoPedido) {
+			saldoSeq++;
+			saldoPedido = "";
+			m.saldo = null;
+			m.usar = 0;
+			m.credito = 0;
+			soltarDocAuto();
+			pintarSum();
+		}
 		saldoTimer = setTimeout(buscarSaldo, 450);
 	}
 	async function buscarSaldo() {
 		const tel = $("#m-tel").value.trim();
-		if (tel.replace(/\D/g, "").length < 7) { saldoPedido = ""; soltarDocAuto(); m.saldo = null; m.usar = 0; pintarSum(); return; }
+		if (tel.replace(/\D/g, "").length < 7) { saldoSeq++; saldoPedido = ""; soltarDocAuto(); m.saldo = null; m.usar = 0; m.credito = 0; pintarSum(); return; }
 		if (tel === saldoPedido) return;
-		if (saldoPedido) { m.usar = 0; soltarDocAuto(); } // Al cambiar de teléfono, nunca se arrastra saldo ni documento de otra clienta.
+		if (saldoPedido) { m.usar = 0; m.credito = 0; soltarDocAuto(); } // Al cambiar de teléfono, nunca se arrastra saldo ni documento de otra clienta.
+		const seq = ++saldoSeq;
 		saldoPedido = tel;
 		try {
 			const d = await api("credit?phone=" + encodeURIComponent(tel));
-			if ($("#m-tel").value.trim() !== tel) return;
+			if (seq !== saldoSeq || $("#m-tel").value.trim() !== tel) return;
 			m.saldo = d.balance > 0 ? d : null;
-			if (!m.saldo) m.usar = 0;
+			if (!m.saldo) { m.usar = 0; m.credito = 0; }
 			if (d.name && !$("#m-nom").value.trim()) $("#m-nom").value = d.name;
 			if ($("#m-doc")) {
 				const cur = $("#m-doc").value.trim();
@@ -185,7 +206,7 @@
 				else if (!d.tax_id && cur && cur === docAuto) { $("#m-doc").value = ""; docAuto = ""; }
 			}
 			pintarSum();
-		} catch (e) { saldoPedido = ""; }
+		} catch (e) { if (seq === saldoSeq) saldoPedido = ""; }
 	}
 	function pintarSaldo(total) {
 		const box = $("#m-saldo");
@@ -721,7 +742,8 @@
 		if (!(await asegurarCaja())) return null;
 		try {
 			const t = await cotizar();
-			const cr = credito(t.total);
+			const telActual = $("#m-tel") ? $("#m-tel").value.trim() : "";
+			const cr = m.saldo && telActual === saldoPedido ? credito(t.total) : 0;
 			// Sin mirar navigator.onLine (miente en algunos Chrome de Windows): cotizar acaba de responder, así que hay red.
 			m.credito = cr; // Lo que se manda con la venta.
 			return Object.assign({}, t, { credit: cr, total: redondear(t.total - cr) });
@@ -909,12 +931,14 @@
 		}
 		const sel = {};
 		// Se propone devolver como pagó: en efectivo, del cajón; con tarjeta u otro medio, por el mismo.
-		// Pagada entera con saldo a favor: no entró dinero, así que solo vuelve al saldo.
-		const soloSaldo = r.credit > 0 && !(r.payments || []).length;
+		// Pagada entera con saldo a favor (sin abonos en dinero de apartado): no entró dinero, así que solo vuelve al saldo.
+		const abonosDep = +(r.layaway_deposits || 0);
+		const soloSaldo = r.credit > 0 && !(r.payments || []).length && !(abonosDep > 0);
 		let metodo = soloSaldo ? "saldo" : r.pay_key === "efectivo" ? "efectivo" : "original";
 		const fee0 = cfg.credit && cfg.credit.fee ? cfg.credit.fee : 0;
-		const original = (r.payments || []).map((p) => p.title).join(" + ");
-		modal("<h3>" + esc(sprintf(__("Return from order #%s", "dox-pos"), r.number)) + '</h3><p class="mp">' + esc(r.date + " · " + dinero(r.total)) + '</p><ul class="res devol">' + lineas.map((l) => '<li class="lin"><span class="n">' + esc(l.name) + "<i>" + esc(sprintf(__("%1$d of %2$d can be returned", "dox-pos"), l.refundable, l.qty)) + '</i></span><span class="qty"><button type="button" data-id="' + l.id + '" data-d="-1">−</button><span id="mv-n' + l.id + '">0</span><button type="button" data-id="' + l.id + '" data-d="1">+</button></span><span class="v" id="mv-v' + l.id + '">' + dinero(0) + "</span></li>").join("") + '</ul><div class="chips" id="mv-met" style="margin:12px 0">' + (soloSaldo ? "" : '<button type="button" class="chip" data-m="efectivo" aria-pressed="' + (metodo === "efectivo") + '">' + esc(__("Cash from the drawer", "dox-pos")) + '</button><button type="button" class="chip" data-m="original" aria-pressed="' + (metodo === "original") + '">' + esc(sprintf(__("Same method (%s)", "dox-pos"), original)) + "</button>") + '<button type="button" class="chip" data-m="saldo" aria-pressed="' + (metodo === "saldo") + '">' + esc(__("To store credit", "dox-pos")) + '</button></div><div class="g2" id="mv-saldo" hidden><div class="field"><label for="mv-fee">' + esc(__("Exchange fee (%)", "dox-pos")) + '</label><input id="mv-fee" inputmode="decimal" value="' + esc(String(fee0)) + '"></div><div class="field"><label for="mv-tel">' + esc(__("Customer phone", "dox-pos")) + '</label><input id="mv-tel" type="tel" autocomplete="off" value="' + esc(r.phone || "") + '"></div></div><div class="cambio falta" id="mv-tot"></div><div class="fila"><button type="button" class="go alt" id="m-no">' + esc(__("Back", "dox-pos")) + '</button><button type="button" class="go" id="mv-ok" disabled>' + esc(__("Make the return", "dox-pos")) + "</button></div>", "cobro");
+		const original = ((r.payments || []).map((p) => p.title).concat(r.deposit_methods || [])).filter((v, i, a) => v && a.indexOf(v) === i).join(" + ") || __("original method", "dox-pos");
+		const totalPagado = redondear((+r.total || 0) + abonosDep);
+		modal("<h3>" + esc(sprintf(__("Return from order #%s", "dox-pos"), r.number)) + '</h3><p class="mp">' + esc(r.date + " · " + dinero(totalPagado)) + '</p><ul class="res devol">' + lineas.map((l) => '<li class="lin"><span class="n">' + esc(l.name) + "<i>" + esc(sprintf(__("%1$d of %2$d can be returned", "dox-pos"), l.refundable, l.qty)) + '</i></span><span class="qty"><button type="button" data-id="' + l.id + '" data-d="-1">−</button><span id="mv-n' + l.id + '">0</span><button type="button" data-id="' + l.id + '" data-d="1">+</button></span><span class="v" id="mv-v' + l.id + '">' + dinero(0) + "</span></li>").join("") + '</ul><div class="chips" id="mv-met" style="margin:12px 0">' + (soloSaldo ? "" : '<button type="button" class="chip" data-m="efectivo" aria-pressed="' + (metodo === "efectivo") + '">' + esc(__("Cash from the drawer", "dox-pos")) + '</button><button type="button" class="chip" data-m="original" aria-pressed="' + (metodo === "original") + '">' + esc(sprintf(__("Same method (%s)", "dox-pos"), original)) + "</button>") + '<button type="button" class="chip" data-m="saldo" aria-pressed="' + (metodo === "saldo") + '">' + esc(__("To store credit", "dox-pos")) + '</button></div><div class="g2" id="mv-saldo" hidden><div class="field"><label for="mv-fee">' + esc(__("Exchange fee (%)", "dox-pos")) + '</label><input id="mv-fee" inputmode="decimal" value="' + esc(String(fee0)) + '"></div><div class="field"><label for="mv-tel">' + esc(__("Customer phone", "dox-pos")) + '</label><input id="mv-tel" type="tel" autocomplete="off" value="' + esc(r.phone || "") + '"></div></div><div class="cambio falta" id="mv-tot"></div><div class="fila"><button type="button" class="go alt" id="m-no">' + esc(__("Back", "dox-pos")) + '</button><button type="button" class="go" id="mv-ok" disabled>' + esc(__("Make the return", "dox-pos")) + "</button></div>", "cobro");
 		const monto = () => redondear(lineas.reduce((a, l) => a + (sel[l.id] || 0) * l.gross, 0));
 		const pct = () => Math.max(0, Math.min(100, parseFloat(String($("#mv-fee").value).replace(",", ".")) || 0));
 		let guardando = false; // Mientras se guarda, tocar + o − o cambiar el medio no vuelve a encender el botón (sería otra devolución).

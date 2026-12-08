@@ -53,7 +53,10 @@ function dox_pos_costs_on() {
  * ¿Este usuario ve costos y ganancia? Solo quien administra la tienda.
  */
 function dox_pos_can_see_costs() {
-	return dox_pos_costs_on() && current_user_can( 'manage_woocommerce' );
+	$can = function_exists( 'dox_pos_counter_actor_can' ) && apply_filters( 'dox_pos_counter_pin_active', false )
+		? dox_pos_counter_actor_can( 'manage_woocommerce' )
+		: current_user_can( 'manage_woocommerce' );
+	return dox_pos_costs_on() && $can;
 }
 
 /**
@@ -264,6 +267,98 @@ function dox_pos_costs_after_entry( $lines ) {
 	return $changed;
 }
 
+/**
+ * Calcula qué costo por unidad corresponde restaurar en cada producto al anular una entrada de mercancía.
+ * Debe llamarse ANTES de descontar el inventario de la entrada para conocer las existencias actuales exactas.
+ *
+ * @param array $items Líneas guardadas en la entrada (cada una con id, qty, cost y cost_before).
+ * @return array<int,array{holder:WC_Product,cost:float|null}>
+ */
+function dox_pos_costs_undo_entry_plan( $items ) {
+	if ( ! dox_pos_costs_on() ) {
+		return array();
+	}
+	$groups = array();
+	foreach ( (array) $items as $l ) {
+		if ( ! is_array( $l ) ) {
+			continue;
+		}
+		$cost = isset( $l['cost'] ) && null !== $l['cost'] && '' !== $l['cost'] ? (float) $l['cost'] : null;
+		$qty  = (int) ( $l['qty'] ?? 0 );
+		if ( null === $cost || $cost <= 0 || $qty < 1 ) {
+			continue;
+		}
+		$p = wc_get_product( (int) ( $l['id'] ?? 0 ) );
+		if ( ! $p ) {
+			continue;
+		}
+		$own    = $p->is_type( 'variation' ) && null !== $p->get_cogs_value();
+		$holder = $own || ! $p->is_type( 'variation' ) ? $p : wc_get_product( $p->get_parent_id() );
+		if ( ! $holder ) {
+			continue;
+		}
+		$k = $holder->get_id();
+		if ( ! isset( $groups[ $k ] ) ) {
+			$has_before   = array_key_exists( 'cost_before', $l ) && null !== $l['cost_before'] && '' !== $l['cost_before'];
+			$groups[ $k ] = array(
+				'holder'      => $holder,
+				'qty'         => 0,
+				'amount'      => 0.0,
+				'cost_before' => $has_before ? (float) $l['cost_before'] : null,
+			);
+		}
+		$groups[ $k ]['qty']    += $qty;
+		$groups[ $k ]['amount'] += $qty * $cost;
+	}
+	$plan = array();
+	foreach ( $groups as $k => $g ) {
+		$holder = wc_get_product( $g['holder']->get_id() );
+		if ( ! $holder ) {
+			continue;
+		}
+		$cur   = dox_pos_product_cost( $holder );
+		$s_cur = dox_pos_cost_stock( $holder );
+		$s_rem = $s_cur - $g['qty'];
+		if ( $s_rem <= 0 ) {
+			// Al quedarse sin unidades tras anular la entrada, vuelve al costo que tenía antes (o sin costo).
+			$plan[ $k ] = array( 'holder' => $holder, 'cost' => $g['cost_before'] );
+			continue;
+		}
+		if ( null === $cur ) {
+			continue;
+		}
+		$rem_val = $s_cur * $cur - $g['amount'];
+		if ( $rem_val > 0.004 ) {
+			$new = round( $rem_val / $s_rem, 2 );
+		} elseif ( null !== $g['cost_before'] ) {
+			// Si ya se vendió parte del lote promediado y la resta algebraica no alcanza, vuelve al costo previo.
+			$new = round( $g['cost_before'], 2 );
+		} else {
+			continue;
+		}
+		if ( abs( $new - $cur ) >= 0.005 ) {
+			$plan[ $k ] = array( 'holder' => $holder, 'cost' => $new );
+		}
+	}
+	return $plan;
+}
+
+/**
+ * Aplica el plan de costos revertidos calculado por dox_pos_costs_undo_entry_plan().
+ *
+ * @param array $plan Resultado de dox_pos_costs_undo_entry_plan().
+ */
+function dox_pos_costs_undo_entry_apply( $plan ) {
+	foreach ( (array) $plan as $item ) {
+		if ( isset( $item['holder'] ) && $item['holder'] instanceof WC_Product ) {
+			$fresh = wc_get_product( $item['holder']->get_id() );
+			if ( $fresh ) {
+				dox_pos_set_product_cost( $fresh, $item['cost'] );
+			}
+		}
+	}
+}
+
 /* =====================================================================
  * El costo congelado en cada venta
  * ===================================================================== */
@@ -354,15 +449,17 @@ function dox_pos_order_loss( $order ) {
  * ¿Este usuario anota y ve las pérdidas de los pedidos? Quien administra la tienda, lleve costos o no.
  */
 function dox_pos_can_see_losses() {
-	return current_user_can( 'manage_woocommerce' );
+	return function_exists( 'dox_pos_counter_actor_can' ) && apply_filters( 'dox_pos_counter_pin_active', false )
+		? dox_pos_counter_actor_can( 'manage_woocommerce' )
+		: current_user_can( 'manage_woocommerce' );
 }
 
 /**
  * El costo y la ganancia de un pedido. La ganancia es lo que pagó la clienta por los productos
- * (con el descuento ya aplicado, sin el envío, que se le paga a la transportadora, sin impuestos,
- * sin lo que pagó con saldo a favor y sin lo que se le devolvió en dinero) menos el costo de lo
- * que se llevó y menos la pérdida anotada, si la hay. Si a alguna
- * línea le falta el costo, la ganancia no se sabe (null) y se dice cuántas faltan.
+ * (con el descuento ya aplicado, incluyendo lo pagado con saldo a favor o abonos de apartado, sin
+ * envío, sin impuestos, sin abonos al saldo y sin lo devuelto en dinero o acreditado al saldo a favor)
+ * menos el costo de lo que se llevó y menos la pérdida anotada, si la hay. Si a alguna línea le falta
+ * el costo, la ganancia no se sabe (null) y se dice cuántas faltan.
  *
  * @param WC_Order $order El pedido.
  * @return array{cost: float|null, profit: float|null, revenue: float, loss: float, complete: bool, missing: int}
@@ -391,13 +488,37 @@ function dox_pos_order_profit( $order ) {
 		// Lo que volvió al inventario (devuelto por dinero o al saldo a favor) no se vendió: su costo no cuenta.
 		$cost += $u * max( 0, (int) $it->get_quantity() - abs( (int) $order->get_qty_refunded_for_item( $id ) ) );
 	}
-	// Lo que entró: el total (ya sin lo pagado con saldo a favor, que contó cuando entró), sin envío ni
-	// impuestos, y sin lo devuelto en dinero. Si total_refunded es 0, evitamos 2 consultas N+1 por venta.
-	$tot_ref  = (float) $order->get_total_refunded();
-	$refunded = $tot_ref > 0 ? ( $tot_ref - (float) $order->get_total_tax_refunded() - (float) $order->get_total_shipping_refunded() ) : 0.0;
-	// Nunca negativo: una venta pagada entera con saldo a favor (impuesto incluido) no trajo dinero nuevo.
-	$revenue  = max( 0.0, round( (float) $order->get_total() + dox_pos_order_layaway_deposits( $order ) - (float) $order->get_shipping_total() - (float) $order->get_total_tax() - $refunded, 2 ) );
+	$deposit = dox_pos_order_deposit( $order );
 	$loss    = dox_pos_order_loss( $order );
+	// Un abono puro al saldo a favor es un anticipo (entra a caja, pero la venta y su ganancia ocurren cuando compra).
+	if ( ! $n && $deposit > 0 ) {
+		return array(
+			'cost'     => 0.0,
+			'profit'   => $loss > 0 ? round( -$loss, 2 ) : 0.0,
+			'revenue'  => 0.0,
+			'loss'     => $loss,
+			'complete' => true,
+			'missing'  => 0,
+		);
+	}
+	// Lo vendido de productos: el total + lo pagado con saldo a favor + los abonos del apartado,
+	// sin abonos al saldo que vayan en el mismo pedido, sin envío ni impuestos, y descontando
+	// lo devuelto en dinero (en este pedido o en sus abonos hijos) y lo acreditado a saldo a favor.
+	$store_credit   = function_exists( 'dox_pos_order_store_credit_used' ) ? dox_pos_order_store_credit_used( $order ) : 0.0;
+	$layaway_deps   = dox_pos_order_layaway_deposits( $order );
+	$ship_total     = (float) $order->get_shipping_total();
+	$ship_tax       = (float) $order->get_shipping_tax();
+	$total_tax      = (float) $order->get_total_tax();
+	$gross_products = max( 0.0, (float) $order->get_total() + $layaway_deps + $store_credit - $deposit - $ship_total - $ship_tax );
+	$product_tax    = max( 0.0, $total_tax - $ship_tax );
+	$net_products   = max( 0.0, $gross_products - $product_tax );
+	$tax_ratio      = $gross_products > 0 ? min( 1.0, $net_products / $gross_products ) : 1.0;
+	// Si total_refunded es 0, evitamos 2 consultas N+1 por venta.
+	$tot_ref        = (float) $order->get_total_refunded();
+	$refunded       = $tot_ref > 0 ? ( $tot_ref - (float) $order->get_total_tax_refunded() - (float) $order->get_total_shipping_refunded() ) : 0.0;
+	$deps_refunded  = $layaway_deps > 0 && function_exists( 'dox_pos_order_layaway_deposits_refunded' ) ? dox_pos_order_layaway_deposits_refunded( $order ) * $tax_ratio : 0.0;
+	$credit_ret     = function_exists( 'dox_pos_order_credit_returned_total' ) ? dox_pos_order_credit_returned_total( $order ) * $tax_ratio : 0.0;
+	$revenue        = max( 0.0, round( $net_products - $refunded - $deps_refunded - $credit_ret, 2 ) );
 	if ( ! $n || $missing === $n ) {
 		return array( 'cost' => null, 'profit' => null, 'revenue' => $revenue, 'loss' => $loss, 'complete' => false, 'missing' => $missing );
 	}

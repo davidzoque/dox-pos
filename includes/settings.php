@@ -319,8 +319,16 @@ function dox_pos_sales() {
  * Si la pestaña Pedidos enseña también los de la página web (y los hechos a mano en
  * WooCommerce). De fábrica sí; se apaga en Ajustes > Ventas.
  */
-function dox_pos_discount_max() {
-	if ( current_user_can( 'manage_woocommerce' ) ) {
+function dox_pos_discount_max( $user = null ) {
+	if ( $user instanceof WP_User ) {
+		if ( user_can( $user, 'manage_woocommerce' ) ) {
+			return null;
+		}
+	} elseif ( function_exists( 'dox_pos_counter_actor_can' ) && apply_filters( 'dox_pos_counter_pin_active', false ) ) {
+		if ( dox_pos_counter_actor_can( 'manage_woocommerce' ) ) {
+			return null;
+		}
+	} elseif ( current_user_can( 'manage_woocommerce' ) ) {
 		return null; // Quien administra la tienda no tiene tope.
 	}
 	$s = dox_pos_sales();
@@ -1215,45 +1223,48 @@ function dox_pos_toward( $color, $bg, $min ) {
  * @return array<string,string> variable => valor.
  */
 function dox_pos_theme_vars( $c ) {
-	$white     = '#FFFFFF';
-	$dark_bar  = dox_pos_is_dark( $c['bar'] );
-	$dark_prim = dox_pos_is_dark( $c['primary'] );
-	$dark_soft = dox_pos_is_dark( $c['soft'] );
+	$white      = '#FFFFFF';
+	$dark_bg    = dox_pos_is_dark( $c['bg'] );
+	$dark_bar   = dox_pos_is_dark( $c['bar'] );
+	$dark_prim  = dox_pos_is_dark( $c['primary'] );
+	$dark_soft  = dox_pos_is_dark( $c['soft'] );
+	$surf       = $dark_bg ? dox_pos_mix( $c['bg'], $white, 0.06 ) : $white;
 	// El principal hace de letra sobre la barra clara y sobre el suave: solo si se lee. Si no (Cakto:
 	// barra y principal del mismo verde), el suave o el texto.
-	$brand   = array( $c['primary'], $c['soft'], $c['ink'] );
-	$bar_ink = $dark_bar ? $white : dox_pos_readable( $c['bar'], $brand, 4.5 );
-	$tab_on  = $dark_bar ? $white : dox_pos_readable( $c['bar'], $brand, 1.6 ); // Una píldora: basta con que se distinga.
+	$brand      = array( $c['primary'], $c['soft'], $c['ink'] );
+	$bar_ink    = $dark_bar ? $white : dox_pos_readable( $c['bar'], $brand, 4.5 );
+	$tab_on     = $dark_bar ? $white : dox_pos_readable( $c['bar'], $brand, 1.6 ); // Una píldora: basta con que se distinga.
 	// Lo oscuro que va sobre el principal: el texto de la tienda si se lee, si no un casi negro.
-	$on_dark = dox_pos_contrast( $c['ink'], $c['primary'] ) >= 4.5 ? $c['ink'] : '#141313';
-	$white_on = dox_pos_contrast( $white, $c['primary'] );
+	$on_dark    = dox_pos_contrast( $c['ink'], $c['primary'] ) >= 4.5 ? $c['ink'] : '#141313';
+	$white_on   = dox_pos_contrast( $white, $c['primary'] );
 	$badge_prim = dox_pos_contrast( $c['primary'], $c['bar'] ) >= 1.8;
-	return array(
+	$vars       = array(
 		'--paper'          => $c['bg'],
+		'--surface'        => $surf,
 		'--bar'            => $c['bar'],
 		'--primary'        => $c['primary'],
 		'--soft'           => $c['soft'],
 		'--ink'            => $c['ink'],
 		'--primary-ink'    => $dark_prim ? $white : $c['ink'],
 		'--bar-ink'        => $bar_ink,
-		// Texto de la marca sobre el fondo y sobre el suave: el principal, llevado hasta que se lea.
-		'--primary-text'   => dox_pos_toward( $c['primary'], $c['bg'], 4.5 ),
+		// Texto de la marca sobre el fondo (o sobre la tarjeta oscura si el fondo es oscuro) y sobre el suave.
+		'--primary-text'   => dox_pos_toward( $c['primary'], $dark_bg ? $surf : $c['bg'], 4.5 ),
 		'--soft-ink'       => $dark_soft ? $white : $c['ink'],
 		'--soft-accent'    => $dark_soft ? $white : dox_pos_toward( $c['primary'], $c['soft'], 3 ),
 		// Con la barra oscura, la pestaña activa se pinta al revés para que siempre se vea.
 		'--tab-on'         => $tab_on,
 		'--tab-on-ink'     => $dark_bar ? $c['bar'] : ( dox_pos_is_dark( $tab_on ) ? $white : $c['ink'] ),
-		'--sunk'           => dox_pos_mix( $c['bg'], $c['ink'], 0.03 ),
-		'--line'           => dox_pos_mix( $c['bg'], $c['ink'], 0.12 ),
-		'--faint'          => dox_pos_mix( $c['bg'], $c['ink'], 0.5 ),
-		'--muted'          => dox_pos_mix( $c['ink'], $c['bg'], 0.12 ),
-		'--warn-soft'      => dox_pos_mix( $c['bg'], $c['ink'], 0.08 ),
-		'--scrim'          => 'rgba(' . implode( ',', sscanf( ltrim( $c['ink'], '#' ), '%02x%02x%02x' ) ) . ',.45)',
+		'--sunk'           => $dark_bg ? dox_pos_mix( $c['bg'], $white, 0.03 ) : dox_pos_mix( $c['bg'], $c['ink'], 0.03 ),
+		'--line'           => $dark_bg ? dox_pos_mix( $c['bg'], $white, 0.14 ) : dox_pos_mix( $c['bg'], $c['ink'], 0.12 ),
+		'--faint'          => dox_pos_mix( $c['bg'], $c['ink'], $dark_bg ? 0.48 : 0.5 ),
+		'--muted'          => dox_pos_mix( $c['ink'], $c['bg'], $dark_bg ? 0.28 : 0.12 ),
+		'--warn-soft'      => dox_pos_mix( $dark_bg ? $surf : $c['bg'], $c['ink'], 0.08 ),
+		'--scrim'          => $dark_bg ? 'rgba(0,0,0,.6)' : 'rgba(' . implode( ',', sscanf( ltrim( $c['ink'], '#' ), '%02x%02x%02x' ) ) . ',.45)',
 		// Los tonos del rediseño (dox-design): todo lo elegido sale del principal, nunca del suave,
 		// que en algunas tiendas es oscuro.
 		'--primary-deep'   => dox_pos_mix( $c['primary'], '#000000', 0.12 ),
-		'--primary-tint'   => dox_pos_mix( $white, $c['primary'], 0.12 ),
-		'--primary-strong' => dox_pos_toward( $c['primary'], $white, 4.5 ),
+		'--primary-tint'   => dox_pos_mix( $surf, $c['primary'], $dark_bg ? 0.16 : 0.12 ),
+		'--primary-strong' => dox_pos_toward( $c['primary'], $surf, 4.5 ),
 		// Letra sobre el principal: en botones y titulares grandes vale el blanco desde 2,25:1 (la regla
 		// de la marca Dox: blanco sobre su naranja); en lo pequeño (contadores, insignias) pide 4,5:1.
 		'--on-primary'     => $white_on >= 2.25 ? $white : $on_dark,
@@ -1263,6 +1274,37 @@ function dox_pos_theme_vars( $c ) {
 		'--bar-badge'      => $badge_prim ? $c['primary'] : $bar_ink,
 		'--bar-badge-ink'  => $badge_prim ? ( $white_on >= 4.5 ? $white : $on_dark ) : $c['bar'],
 	);
+	if ( $dark_bg ) {
+		// Paleta personalizada con fondo oscuro en apariencia Clara: adaptamos estados, canales y peligro para mantener contraste.
+		$st = array( 'ok' => '#34D399', 'warn' => '#FBBF24', 'bad' => '#F87171', 'info' => '#60A5FA', 'vio' => '#A78BFA' );
+		foreach ( $st as $k => $hex ) {
+			$vars[ '--st-' . $k ]           = $hex;
+			$vars[ '--st-' . $k . '-soft' ] = dox_pos_mix( $surf, $hex, 0.16 );
+		}
+		$vars = array_merge(
+			$vars,
+			array(
+				'--warn'        => $c['ink'],
+				'--ok'          => '#4ADE80',
+				'--ok-soft'     => dox_pos_mix( $surf, '#4ADE80', 0.15 ),
+				'--real'        => '#F0A3B0',
+				'--real-soft'   => dox_pos_mix( $surf, '#F0A3B0', 0.15 ),
+				'--danger'      => '#EF4444',
+				'--danger-ink'  => '#FCA5A5',
+				'--danger-soft' => dox_pos_mix( $surf, '#EF4444', 0.16 ),
+				'--danger-ring' => 'rgba(239,68,68,.25)',
+				'--ch-wa'       => '#4ADE80',
+				'--ch-ig'       => '#F472B6',
+				'--ch-web'      => '#60A5FA',
+				'--ch-per'      => '#FBBF24',
+				'--on-solid'    => '#141313',
+				'--ini-mix'     => '#FFFFFF',
+				'--whisper'     => '0 1px 2px rgba(0,0,0,.3),0 4px 12px rgba(0,0,0,.25)',
+				'color-scheme'  => 'dark',
+			)
+		);
+	}
+	return $vars;
 }
 
 /**
@@ -1901,7 +1943,7 @@ function dox_pos_register_settings_routes() {
 }
 
 function dox_pos_rest_settings_permission() {
-	return current_user_can( 'manage_woocommerce' );
+	return function_exists( 'dox_pos_actor_can' ) ? dox_pos_actor_can( 'manage_woocommerce' ) : current_user_can( 'manage_woocommerce' );
 }
 
 function dox_pos_rest_slug_check( WP_REST_Request $request ) {
@@ -2037,6 +2079,7 @@ function dox_pos_icon( $name, $css = '' ) {
 		'camera'   => '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/>',
 		'sparkle'  => '<path d="M12 3l1.9 5.6 5.6 1.9-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9z"/><path d="M19 2v4"/><path d="M17 4h4"/><path d="M5 18v3"/><path d="M3.5 19.5h3"/>',
 		'mail'     => '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
+		'globe'    => '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
 	);
 	if ( ! isset( $paths[ $name ] ) ) {
 		return '';
@@ -2067,9 +2110,10 @@ function dox_pos_admin_assets( $hook ) {
 		'dox-pos-ajustes',
 		'DOX_POS_AJUSTES',
 		array(
-			'rest'     => esc_url_raw( rest_url( 'dox-pos/v1/' ) ),
-			'nonce'    => wp_create_nonce( 'wp_rest' ),
-			'home'     => $home,
+			'rest'       => esc_url_raw( rest_url( 'dox-pos/v1/' ) ),
+			'nonce'      => wp_create_nonce( 'wp_rest' ),
+			'adminNonce' => wp_create_nonce( 'dox_pos_admin_rest' ),
+			'home'       => $home,
 			'homeHost' => preg_replace( '#^https?://#', '', untrailingslashit( $home ) ),
 			'slug'     => dox_pos_slug(),
 			'carrierPresets' => dox_pos_carrier_presets(),
@@ -2088,7 +2132,7 @@ function dox_pos_admin_assets( $hook ) {
 			'siteName' => dox_pos_brand_name(),
 			'sample'   => array(
 				'name'     => __( 'Ana', 'dox-pos' ),
-				'products' => __( 'Ella dress (M · Pink)', 'dox-pos' ),
+				'products' => __( 'Classic Jacket (M · Black)', 'dox-pos' ),
 				'total'    => dox_pos_sample_total(),
 				// Un abono de ejemplo, de algo menos de la mitad, y lo que falta.
 				'deposit'   => dox_pos_money( round( dox_pos_sample_total( true ) * 0.4, wc_get_price_decimals() ) ),
@@ -2167,8 +2211,8 @@ function dox_pos_settings_page() {
 	}
 	$tabs     = apply_filters( 'dox_pos_settings_tabs', $base );
 	$skufmt   = array(
-		'codes' => array( __( 'Like the store: parent + size + color', 'dox-pos' ), __( 'Two digits for the size and two for the color, learned from the products that already exist (VE83 + 01 + 13 = VE830113). With no color, a 0.', 'dox-pos' ) ),
-		'slugs' => array( __( 'Parent, size and color with hyphens', 'dox-pos' ), __( 'VE83-6-12-months-pink. Easy to read at a glance; longer.', 'dox-pos' ) ),
+		'codes' => array( __( 'Like the store: parent + size + color', 'dox-pos' ), __( 'Two digits for the first option and two for the second, learned from the products that already exist (PR83 + 01 + 13 = PR830113). With no second option, a 0.', 'dox-pos' ) ),
+		'slugs' => array( __( 'Parent, size and color with hyphens', 'dox-pos' ), __( 'PR83-m-black. Easy to read at a glance; longer.', 'dox-pos' ) ),
 		'none'  => array( __( 'No SKU on the variations', 'dox-pos' ), __( 'Only the product carries a SKU; the variations carry none.', 'dox-pos' ) ),
 	);
 	$labels   = array(
@@ -2624,7 +2668,7 @@ function dox_pos_settings_page() {
 							</div>
 						</div>
 						<?php if ( ! function_exists( 'dox_pos_pro_receipt_editor' ) ) : // El editor completo es del Pro: aquí solo se cuenta que existe. ?>
-						<p class="dp-ticket-pro"><?php echo wp_kses( dox_pos_icon( 'sparkle' ), dox_pos_svg_tags() ); ?><span><?php esc_html_e( 'Want more? Dox POS Pro adds a QR code for reviews or Instagram, a coupon for the next purchase printed on the receipt, and your own receipt templates.', 'dox-pos' ); ?> <a href="<?php echo esc_url( dox_pos_site_url( 'plans' ) ); ?>" target="_blank" rel="noopener"><?php esc_html_e( 'See Dox POS Pro', 'dox-pos' ); ?></a></span></p>
+						<p class="dp-ticket-pro"><?php echo wp_kses( dox_pos_icon( 'sparkle' ), dox_pos_svg_tags() ); ?><span><?php esc_html_e( 'Dox POS Pro adds custom receipt templates, a printed QR code for reviews or social links, and a coupon for the next purchase.', 'dox-pos' ); ?> <a href="<?php echo esc_url( dox_pos_site_url() ); ?>" target="_blank" rel="noopener"><?php esc_html_e( 'Learn more about Dox POS Pro', 'dox-pos' ); ?></a></span></p>
 						<?php endif; ?>
 					</div>
 				</section>
@@ -2728,7 +2772,7 @@ function dox_pos_settings_page() {
 						</div>
 						<dl class="dp-facts">
 							<div><dt><?php echo wp_kses( dox_pos_icon( 'pin' ), dox_pos_svg_tags() ); ?><?php esc_html_e( 'Country', 'dox-pos' ); ?></dt><dd><?php echo esc_html( $cname ); ?> <i><?php echo esc_html( sprintf( /* translators: 1: label (State), 2: how many */ __( '%1$s: %2$d', 'dox-pos' ), dox_pos_state_label(), count( $states ) ) ); ?></i></dd></div>
-							<div><dt><?php echo wp_kses( dox_pos_icon( 'coins' ), dox_pos_svg_tags() ); ?><?php esc_html_e( 'Currency', 'dox-pos' ); ?></dt><dd><?php echo esc_html( dox_pos_currency() ); ?> <i><?php echo esc_html( sprintf( /* translators: %s: sample amount */ __( 'written as %s', 'dox-pos' ), dox_pos_money( 12000 ) ) ); ?></i></dd></div>
+							<div><dt><?php echo wp_kses( dox_pos_icon( 'coins' ), dox_pos_svg_tags() ); ?><?php esc_html_e( 'Currency', 'dox-pos' ); ?></dt><dd><?php echo esc_html( dox_pos_currency() ); ?> <i><?php echo esc_html( sprintf( /* translators: %s: sample amount */ __( 'written as %s', 'dox-pos' ), dox_pos_money( dox_pos_decimals() > 0 ? 49.90 : 12000 ) ) ); ?></i></dd></div>
 							<div><dt><?php echo wp_kses( dox_pos_icon( 'truck' ), dox_pos_svg_tags() ); ?><?php esc_html_e( 'Zones', 'dox-pos' ); ?></dt><dd><?php echo esc_html( sprintf( /* translators: %d: number of shipping zones */ _n( '%d shipping zone', '%d shipping zones', $zones, 'dox-pos' ), $zones ) ); ?></dd></div>
 							<div><dt><?php echo wp_kses( dox_pos_icon( 'chat' ), dox_pos_svg_tags() ); ?><?php esc_html_e( 'Cities', 'dox-pos' ); ?></dt><dd><?php echo function_exists( 'colciu_get_ciudades' ) ? esc_html__( 'With a list to choose from (Colciudades)', 'dox-pos' ) : esc_html__( 'Typed by hand', 'dox-pos' ); ?></dd></div>
 						</dl>
@@ -2885,7 +2929,7 @@ function dox_pos_settings_page() {
 					<div class="dp-card">
 						<div class="dp-card-head">
 							<h2><?php esc_html_e( 'The SKU', 'dox-pos' ); ?></h2>
-							<p><?php esc_html_e( 'The register suggests the next free SKU for the prefix the category uses (if the last dress is VE82, it suggests VE83) and builds each variation\'s SKU like this:', 'dox-pos' ); ?></p>
+							<p><?php esc_html_e( 'The register suggests the next free SKU for the prefix the category uses (if the last product is PR82, it suggests PR83) and builds each variation\'s SKU like this:', 'dox-pos' ); ?></p>
 						</div>
 						<div class="dp-pays" id="dp-skufmt">
 							<?php foreach ( $skufmt as $key => $t ) : ?>
@@ -2959,24 +3003,69 @@ function dox_pos_settings_page() {
 				<section class="dp-panel" id="dp-panel-pro" data-panel="pro" role="tabpanel" aria-labelledby="dp-tab-pro" hidden>
 					<div class="dp-card">
 						<div class="dp-card-head">
-							<h2><?php esc_html_e( 'Dox POS Pro: an AI assistant for your shop', 'dox-pos' ); ?></h2>
-							<p><?php esc_html_e( 'Nobody tells you that a layaway expires this afternoon, that an order never went out, or that the size that sells is down to its last unit: you carry all of it in your head. The Pro reads your own sales, stock and orders, tells you each morning what to do, and does what you ask for in plain words. It proposes first, you approve, and anything can be undone.', 'dox-pos' ); ?></p>
+							<h2><?php esc_html_e( 'Dox POS Pro', 'dox-pos' ); ?></h2>
+							<p><?php esc_html_e( 'Dox POS Pro is an optional add-on that extends the register with four modules: an AI business assistant, advanced Counter tools for physical stores, multilingual and multicurrency support, and checkout recovery.', 'dox-pos' ); ?></p>
 						</div>
-						<ul class="dp-pro-list">
-							<li><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?><span><b><?php esc_html_e( 'Uploading a product stops eating your afternoon', 'dox-pos' ); ?></b><?php esc_html_e( 'Tell it: the Ella dress in S, M and L at 89, with these photos. It creates it with its sizes, colors, description and SKU. It also changes prices and costs and updates orders. It shows you what it is about to do, you approve, and you can undo it for 24 hours.', 'dox-pos' ); ?></span></li>
-							<li><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?><span><b><?php esc_html_e( 'Nothing slips through the day', 'dox-pos' ); ?></b><?php esc_html_e( 'Late shipments, payments to confirm, layaways expiring today and cash on delivery to collect: in order, and each one with its message already written.', 'dox-pos' ); ?></span></li>
-							<li><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?><span><b><?php esc_html_e( 'You find out before you run out', 'dox-pos' ); ?></b><?php esc_html_e( 'What is about to run out and when, how much to restock to cover the month, and what has not moved in ninety days.', 'dox-pos' ); ?></span></li>
-							<li><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?><span><b><?php esc_html_e( 'You know what really leaves money', 'dox-pos' ); ?></b><?php esc_html_e( 'What each product, category and day leaves once its cost is taken out, which price fell short, and where the margin is going.', 'dox-pos' ); ?></span></li>
-							<li><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?><span><b><?php esc_html_e( 'The ones who almost bought come back', 'dox-pos' ); ?></b><?php esc_html_e( 'Unpaid orders and abandoned carts get an email that reopens the cart and takes the payment, with the message ready to send.', 'dox-pos' ); ?></span></li>
-							<li><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?><span><b><?php esc_html_e( 'The day starts already sorted', 'dox-pos' ); ?></b><?php esc_html_e( 'An email every morning with how yesterday went and what to do today, plus fourteen checks on the catalogue (no photo, no price, stock that does not add up) that fix with one tap.', 'dox-pos' ); ?></span></li>
-						</ul>
-						<a class="dp-btn dp-btn-primary dp-pro-cta" href="<?php echo esc_url( dox_pos_site_url( 'plans' ) ); ?>" target="_blank" rel="noopener"><?php esc_html_e( 'See the plans', 'dox-pos' ); ?><?php echo wp_kses( dox_pos_icon( 'external' ), dox_pos_svg_tags() ); ?></a>
+						<div class="dp-pro-grid">
+							<div class="dp-pro-pillar">
+								<div class="dp-pro-phead">
+									<span class="dp-pro-ico"><?php echo wp_kses( dox_pos_icon( 'sparkle' ), dox_pos_svg_tags() ); ?></span>
+									<h3><?php esc_html_e( 'AI business assistant', 'dox-pos' ); ?></h3>
+								</div>
+								<p><?php esc_html_e( 'Reads your store sales, stock and margins to highlight what needs attention and apply changes you confirm.', 'dox-pos' ); ?></p>
+								<ul class="dp-pro-bullets">
+									<li><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?><span><?php esc_html_e( 'AI chat and product description drafting, ready to use or connectable to your own OpenAI key.', 'dox-pos' ); ?></span></li>
+									<li><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?><span><?php esc_html_e( 'Morning email summary, stock forecast and margin performance reports.', 'dox-pos' ); ?></span></li>
+									<li><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?><span><?php esc_html_e( 'Catalog checks with guided fixes and undoable chat actions.', 'dox-pos' ); ?></span></li>
+								</ul>
+							</div>
+
+							<div class="dp-pro-pillar">
+								<div class="dp-pro-phead">
+									<span class="dp-pro-ico"><?php echo wp_kses( dox_pos_icon( 'screen' ), dox_pos_svg_tags() ); ?></span>
+									<h3><?php esc_html_e( 'Counter Pro for physical stores', 'dox-pos' ); ?></h3>
+								</div>
+								<p><?php esc_html_e( 'Adds team controls, shift reporting and point-of-sale hardware support to the Counter tab.', 'dox-pos' ); ?></p>
+								<ul class="dp-pro-bullets">
+									<li><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?><span><?php esc_html_e( 'Cashier PINs, multiple tills, cash in/out and Z-closings in Reports with Excel.', 'dox-pos' ); ?></span></li>
+									<li><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?><span><?php esc_html_e( 'Stripe Terminal card readers and a second-monitor customer display.', 'dox-pos' ); ?></span></li>
+									<li><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?><span><?php esc_html_e( 'Direct printing to Star and Epson printers with cash drawer, plus QR and coupon receipts.', 'dox-pos' ); ?></span></li>
+								</ul>
+							</div>
+
+							<div class="dp-pro-pillar">
+								<div class="dp-pro-phead">
+									<span class="dp-pro-ico"><?php echo wp_kses( dox_pos_icon( 'globe' ), dox_pos_svg_tags() ); ?></span>
+									<h3><?php esc_html_e( 'International stores', 'dox-pos' ); ?></h3>
+								</div>
+								<p><?php esc_html_e( 'Sell and manage products across languages and currencies without leaving the register.', 'dox-pos' ); ?></p>
+								<ul class="dp-pro-bullets">
+									<li><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?><span><?php esc_html_e( 'Polylang: a tab per language in Products, create in all languages at once and AI translate.', 'dox-pos' ); ?></span></li>
+									<li><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?><span><?php esc_html_e( 'Price Based on Country: sell in any zone currency with automatic or manual zone prices.', 'dox-pos' ); ?></span></li>
+									<li><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?><span><?php esc_html_e( 'Reports per currency, and layaways and store credit kept in their original currency.', 'dox-pos' ); ?></span></li>
+								</ul>
+							</div>
+
+							<div class="dp-pro-pillar">
+								<div class="dp-pro-phead">
+									<span class="dp-pro-ico"><?php echo wp_kses( dox_pos_icon( 'undo' ), dox_pos_svg_tags() ); ?></span>
+									<h3><?php esc_html_e( 'Recover lost sales', 'dox-pos' ); ?></h3>
+								</div>
+								<p><?php esc_html_e( 'Tracks unpaid orders and abandoned website checkouts so your team can follow up.', 'dox-pos' ); ?></p>
+								<ul class="dp-pro-bullets">
+									<li><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?><span><?php esc_html_e( 'Detects unpaid orders and abandoned carts in both classic and block checkout.', 'dox-pos' ); ?></span></li>
+									<li><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?><span><?php esc_html_e( 'Automatic reminder emails with one-click payment or cart restore links and optional coupon.', 'dox-pos' ); ?></span></li>
+									<li><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?><span><?php esc_html_e( 'Pending list under Today with ready-to-send customer messages and recovery tracking.', 'dox-pos' ); ?></span></li>
+								</ul>
+							</div>
+						</div>
+						<a class="dp-btn dp-btn-primary dp-pro-cta" href="<?php echo esc_url( dox_pos_site_url() ); ?>" target="_blank" rel="noopener"><?php esc_html_e( 'Learn more about Dox POS Pro', 'dox-pos' ); ?><?php echo wp_kses( dox_pos_icon( 'external' ), dox_pos_svg_tags() ); ?></a>
 					</div>
 
 					<div class="dp-card">
 						<div class="dp-card-head">
 							<h2><?php esc_html_e( 'How it works', 'dox-pos' ); ?></h2>
-							<p><?php esc_html_e( 'The AI is included: a thousand assistant questions a month through the Dox Studio server, with nothing to set up and no OpenAI account. If you would rather use your own OpenAI key, paste it and there is no monthly cap. The Pro is a separate plugin that hangs off this one: one licence per shop, and you can move it to another domain whenever you want. If the licence expires, the register you are using now keeps working exactly the same; what stops is the Pro updates and the included assistant, unless you use your own OpenAI key.', 'dox-pos' ); ?></p>
+							<p><?php esc_html_e( 'Dox POS Pro installs as a separate add-on plugin and adds its options to the same register and settings screen.', 'dox-pos' ); ?></p>
 						</div>
 					</div>
 				</section>
@@ -3004,7 +3093,7 @@ function dox_pos_settings_page() {
 							<div class="dp-card-prev">
 								<p class="dp-lbl"><?php esc_html_e( 'How the sale came in', 'dox-pos' ); ?></p>
 								<p class="dp-chips-prev" id="dp-preview-channels"></p>
-								<p class="dp-line"><span class="dp-thumb">VE</span><span><?php esc_html_e( 'Ella dress', 'dox-pos' ); ?><i><?php esc_html_e( 'M · Pink', 'dox-pos' ); ?></i></span><span class="dp-tag-prev"><?php esc_html_e( 'Layaway', 'dox-pos' ); ?></span></p>
+								<p class="dp-line"><span class="dp-thumb">CJ</span><span><?php esc_html_e( 'Classic Jacket', 'dox-pos' ); ?><i><?php esc_html_e( 'M · Black', 'dox-pos' ); ?></i></span><span class="dp-tag-prev"><?php esc_html_e( 'Layaway', 'dox-pos' ); ?></span></p>
 								<p class="dp-lbl"><?php esc_html_e( 'How they pay', 'dox-pos' ); ?></p>
 								<p class="dp-chips-prev" id="dp-preview-payments"></p>
 								<p class="dp-total"><span><?php esc_html_e( 'Total', 'dox-pos' ); ?></span><b><?php echo esc_html( dox_pos_sample_total() ); ?></b></p>
@@ -3044,9 +3133,9 @@ function dox_pos_settings_page() {
 									<span class="dp-photo add"><?php echo wp_kses( dox_pos_icon( 'camera' ), dox_pos_svg_tags() ); ?></span>
 								</div>
 								<p class="dp-lbl"><?php esc_html_e( 'Sizes', 'dox-pos' ); ?></p>
-								<p class="dp-chips-prev"><span class="on">0-6 M</span><span class="on">6-12 M</span><span class="on">12-18 M</span><span>18-24 M</span></p>
+								<p class="dp-chips-prev"><span class="on">S</span><span class="on">M</span><span class="on">L</span><span>XL</span></p>
 								<p class="dp-lbl"><?php esc_html_e( 'SKU', 'dox-pos' ); ?></p>
-								<span class="dp-fake-input dp-mono" id="dp-preview-sku">VE83</span>
+								<span class="dp-fake-input dp-mono" id="dp-preview-sku">PR83</span>
 								<span class="dp-go"><?php esc_html_e( 'Create product', 'dox-pos' ); ?></span>
 							</div>
 						</div>

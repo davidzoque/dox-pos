@@ -58,6 +58,28 @@ function dox_pos_order_layaway_deposits( $order ) {
 }
 
 /**
+ * Lo ya reembolsado en dinero sobre los pedidos hijos de abono de un apartado (por devoluciones desde el Mostrador).
+ * Se descuenta en los cálculos de ganancia para que las devoluciones parciales de apartados cuadren al centavo.
+ *
+ * @param WC_Order $order El pedido apartado.
+ * @return float
+ */
+function dox_pos_order_layaway_deposits_refunded( $order ) {
+	$sum = 0.0;
+	foreach ( $order->get_fees() as $fee ) {
+		$dep_id = (int) $fee->get_meta( '_dox_pos_dep_order' );
+		if ( $dep_id <= 0 ) {
+			continue;
+		}
+		$dep = wc_get_order( $dep_id );
+		if ( $dep instanceof WC_Order ) {
+			$sum += (float) $dep->get_total_refunded();
+		}
+	}
+	return $sum;
+}
+
+/**
  * ¿Sigue apartado (sin pagar ni cancelar)?
  */
 function dox_pos_layaway_open( $order ) {
@@ -224,7 +246,7 @@ function dox_pos_layaway_change_deadline( $order, $hours ) {
 	$hours = dox_pos_hold_hours_from( $hours );
 	dox_pos_layaway_set_deadline( $order, $hours );
 	/* translators: 1: who changed it, 2: "It expires on ..." or "It has no deadline." */
-	$order->add_order_note( sprintf( __( 'Layaway deadline changed by %1$s. %2$s', 'dox-pos' ), wp_get_current_user()->display_name, dox_pos_deadline_phrase( $hours ) ) );
+	$order->add_order_note( sprintf( __( 'Layaway deadline changed by %1$s. %2$s', 'dox-pos' ), dox_pos_actor()->display_name, dox_pos_deadline_phrase( $hours ) ) );
 	return true;
 }
 
@@ -342,7 +364,7 @@ function dox_pos_layaway_add_deposit_locked( $order_id, $amount, $payment, $ref,
 
 	// El apartado lo usa en el acto: una línea negativa, como pagar con saldo, que rebaja su total.
 	$order = wc_get_order( $order->get_id() );
-	$who   = wp_get_current_user()->display_name;
+	$who   = dox_pos_actor()->display_name;
 	$fee   = new WC_Order_Item_Fee();
 	/* translators: %s: payment method */
 	$fee->set_name( sprintf( __( 'Deposit (%s)', 'dox-pos' ), $methods[ $pay_key ]['title'] ) );
@@ -386,6 +408,13 @@ function dox_pos_layaway_add_deposit_locked( $order_id, $amount, $payment, $ref,
  * @return true|WP_Error
  */
 function dox_pos_layaway_complete( $order, $payment ) {
+	if ( ! dox_pos_layaway_open( $order ) ) {
+		return new WP_Error( 'dox_pos_estado', __( 'That order is no longer on layaway.', 'dox-pos' ) );
+	}
+	// Si algún pedido hijo de abono fue cancelado o reembolsado desde WooCommerce, el total del apartado ya no cuadra.
+	if ( function_exists( 'dox_pos_order_layaway_deps_already_out' ) && dox_pos_order_layaway_deps_already_out( $order ) > 0.00001 ) {
+		return new WP_Error( 'dox_pos_abono_anulado', __( 'One of this layaway’s deposits was cancelled or refunded in WooCommerce. Review the order in WooCommerce before marking it paid.', 'dox-pos' ) );
+	}
 	$left = round( (float) $order->get_total(), dox_pos_decimals( $order->get_currency() ) );
 	if ( $left <= 0 ) {
 		$order->set_payment_method( 'dox_pos_credit' );
@@ -406,7 +435,7 @@ function dox_pos_layaway_complete( $order, $payment ) {
 	$order->update_meta_data( '_dox_pos_layaway', 1 );
 	$order->delete_meta_data( '_dox_pos_hold_until' );
 	$order->save();
-	$who = wp_get_current_user()->display_name;
+	$who = dox_pos_actor()->display_name;
 	if ( $left <= 0 ) {
 		/* translators: %s: who */
 		$order->add_order_note( sprintf( __( 'Layaway paid in full with its deposits. Marked by %s.', 'dox-pos' ), $who ) );
@@ -500,7 +529,7 @@ function dox_pos_layaway_refund_check( $extra ) {
 	if ( empty( $extra['refund'] ) ) {
 		return true;
 	}
-	if ( ! current_user_can( 'manage_woocommerce' ) ) {
+	if ( ! dox_pos_actor_can( 'manage_woocommerce' ) ) {
 		return new WP_Error( 'dox_pos_permiso', __( 'Only administrators and shop managers can give the money back. Leave it as store credit.', 'dox-pos' ) );
 	}
 	$methods = dox_pos_payment_methods();
@@ -572,6 +601,7 @@ function dox_pos_layaways_due( $days = 3 ) {
 			'number'     => $o->get_order_number(),
 			'customer'   => trim( $o->get_formatted_billing_full_name() ),
 			'phone'      => $o->get_billing_phone(),
+			'currency'   => strtoupper( (string) $o->get_currency() ),
 			'value'      => $i['value'],
 			'deposited'  => $i['deposited'],
 			'remaining'  => $i['remaining'],

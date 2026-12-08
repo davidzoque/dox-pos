@@ -23,7 +23,9 @@ const DOX_POS_OPEN = array( 'on-hold', 'pending', 'failed' );       // Sin pagar
  * ¿Ve todo el historial? Administradores y gerentes de tienda.
  */
 function dox_pos_history_full() {
-	return current_user_can( 'manage_woocommerce' );
+	return function_exists( 'dox_pos_counter_actor_can' ) && apply_filters( 'dox_pos_counter_pin_active', false )
+		? dox_pos_counter_actor_can( 'manage_woocommerce' )
+		: current_user_can( 'manage_woocommerce' );
 }
 
 /**
@@ -100,10 +102,11 @@ function dox_pos_history_order_ids( $range, $seller = 0, $statuses = null ) {
 	}
 
 	// Caché por petición: el Panel consulta ventas y caja del mismo día seguidos.
-	static $req_cache = array();
-	$ck = md5( $range['start'] . '|' . $range['end'] . '|' . $seller . '|' . ( $only_pos ? '1' : '0' ) . '|' . $currency . '|' . implode( ',', $statuses ) . '|' . ( dox_pos_hpos_enabled() ? 'h' : 'c' ) );
-	if ( isset( $req_cache[ $ck ] ) ) {
-		return $req_cache[ $ck ];
+	// Se invalida sola si en esta misma petición se crea o cambia un pedido.
+	$cache = &dox_pos_history_order_ids_cache();
+	$ck    = md5( $range['start'] . '|' . $range['end'] . '|' . $seller . '|' . ( $only_pos ? '1' : '0' ) . '|' . $currency . '|' . implode( ',', $statuses ) . '|' . ( dox_pos_hpos_enabled() ? 'h' : 'c' ) );
+	if ( isset( $cache[ $ck ] ) ) {
+		return $cache[ $ck ];
 	}
 
 	$start_ts  = (int) $range['start'];
@@ -229,9 +232,35 @@ function dox_pos_history_order_ids( $range, $seller = 0, $statuses = null ) {
 		$list[] = array( $id, $ts );
 	}
 	usort( $list, fn( $a, $b ) => ( $b[1] <=> $a[1] ) ?: ( $b[0] <=> $a[0] ) );
-	$req_cache[ $ck ] = array_column( $list, 0 );
-	return $req_cache[ $ck ];
+	$cache[ $ck ] = array_column( $list, 0 );
+	return $cache[ $ck ];
 }
+
+/**
+ * Caché por petición de dox_pos_history_order_ids(), compartida para poder limpiarla al crear o cambiar pedidos.
+ *
+ * @return array
+ */
+function &dox_pos_history_order_ids_cache() {
+	static $cache = array();
+	return $cache;
+}
+
+/**
+ * Limpia la caché por petición de IDs del historial cuando un pedido se crea, cambia de estado o se borra.
+ */
+function dox_pos_history_forget_cache() {
+	$cache = &dox_pos_history_order_ids_cache();
+	$cache = array();
+}
+add_action( 'woocommerce_new_order', 'dox_pos_history_forget_cache' );
+add_action( 'woocommerce_order_status_changed', 'dox_pos_history_forget_cache' );
+add_action( 'woocommerce_order_refunded', 'dox_pos_history_forget_cache' );
+add_action( 'woocommerce_delete_order', 'dox_pos_history_forget_cache' );
+add_action( 'woocommerce_trash_order', 'dox_pos_history_forget_cache' );
+add_action( 'woocommerce_untrash_order', 'dox_pos_history_forget_cache' );
+add_action( 'trashed_post', 'dox_pos_history_forget_cache' );
+add_action( 'untrashed_post', 'dox_pos_history_forget_cache' );
 
 /**
  * Carga un lote de pedidos por ID usando priming de caché (clásico) o lectura directa (HPOS),
@@ -361,7 +390,7 @@ function dox_pos_history_refunds( $range ) {
 	$currency     = (string) dox_pos_report_currency();
 	$start_gmt    = gmdate( 'Y-m-d H:i:s', (int) $range['start'] );
 	$end_gmt      = gmdate( 'Y-m-d H:i:s', (int) $range['end'] );
-	$parent_valid = "'wc-pending','wc-on-hold','wc-processing','wc-enviado','wc-completed','wc-cancelled','wc-failed','wc-refunded'";
+	$parent_valid = "'wc-pending','wc-on-hold','wc-processing','wc-enviado','wc-completed','wc-failed','wc-refunded'";
 
 	if ( dox_pos_hpos_enabled() ) {
 		$orders_t   = $wpdb->prefix . 'wc_orders';
@@ -459,7 +488,74 @@ function dox_pos_refund_method_title( $refund, $parent, $titles ) {
 	if ( '' !== $m && isset( $methods[ $m ] ) ) {
 		return $methods[ $m ]['title'];
 	}
+	// Si el pedido se pagó dividido (ej. Efectivo + Tarjeta) y se devuelve por el medio original, intentamos atribuirlo al tramo no efectivo cuando es único.
+	if ( 'dox_pos_split' === $parent->get_payment_method() ) {
+		$parts = $parent->get_meta( '_dox_pos_payments' );
+		if ( is_array( $parts ) && $parts ) {
+			$non_cash = array_values( array_filter( $parts, fn( $p ) => is_array( $p ) && (float) ( $p['amount'] ?? 0 ) > 0 && 'efectivo' !== (string) ( $p['key'] ?? '' ) ) );
+			if ( 1 === count( $non_cash ) ) {
+				$k = (string) ( $non_cash[0]['key'] ?? '' );
+				return $titles[ $k ] ?? ( (string) ( $non_cash[0]['title'] ?? '' ) ?: $parent->get_payment_method_title() );
+			}
+		}
+	}
 	return $parent->get_payment_method_title();
+}
+
+/**
+ * Acredita en Caja diaria el dinero realmente cobrado en un pedido, desglosando pagos divididos del Mostrador.
+ *
+ * @param WC_Order $o       El pedido.
+ * @param float    $total   Monto total cobrado del pedido.
+ * @param array    $titles  Mapa clave => título de medios del Mostrador.
+ * @param array    $day_row Fila del día por referencia.
+ * @param array    $methods Totales por forma de pago por referencia.
+ * @param array    $t       Totales del periodo por referencia.
+ */
+function dox_pos_history_credit_inflow( $o, $total, $titles, &$day_row, &$methods, &$t ) {
+	if ( abs( $total ) <= 0.00001 ) {
+		return;
+	}
+	$day_row['cashed'] += $total;
+	$t['cashed']       += $total;
+	$parts              = $o->get_meta( '_dox_pos_payments' );
+	if ( is_array( $parts ) && $parts ) {
+		$sum   = 0.0;
+		$valid = array();
+		foreach ( $parts as $p ) {
+			if ( ! is_array( $p ) ) {
+				continue;
+			}
+			$amt = (float) ( $p['amount'] ?? 0 );
+			if ( $amt <= 0.00001 ) {
+				continue;
+			}
+			$k       = (string) ( $p['key'] ?? '' );
+			$label   = $titles[ $k ] ?? ( (string) ( $p['title'] ?? '' ) ?: __( 'No payment method', 'dox-pos' ) );
+			$valid[] = array( 'name' => $label, 'amount' => $amt );
+			$sum    += $amt;
+		}
+		if ( $valid && abs( $sum - $total ) <= 0.02 ) {
+			foreach ( $valid as $vp ) {
+				$m                        = $vp['name'];
+				$day_row['methods'][ $m ] = ( $day_row['methods'][ $m ] ?? 0 ) + $vp['amount'];
+				if ( ! isset( $methods[ $m ] ) ) {
+					$methods[ $m ] = array( 'name' => $m, 'n' => 0, 'total' => 0.0 );
+				}
+				$methods[ $m ]['n']++;
+				$methods[ $m ]['total'] += $vp['amount'];
+			}
+			return;
+		}
+	}
+	$pm                       = $o->get_payment_method_title();
+	$m                        = $pm ? $pm : __( 'No payment method', 'dox-pos' );
+	$day_row['methods'][ $m ] = ( $day_row['methods'][ $m ] ?? 0 ) + $total;
+	if ( ! isset( $methods[ $m ] ) ) {
+		$methods[ $m ] = array( 'name' => $m, 'n' => 0, 'total' => 0.0 );
+	}
+	$methods[ $m ]['n']++;
+	$methods[ $m ]['total'] += $total;
 }
 
 /**
@@ -558,7 +654,7 @@ function dox_pos_history_sales( $from, $to, $seller = 0, $limit = 300, $include_
 				}
 			}
 			$loss = 0.0;
-			if ( $losses && ( $is_sold || $need_item ) ) {
+			if ( $losses && ( $is_sold || 'refunded' === $status || $need_item ) ) {
 				$loss = dox_pos_order_loss( $o );
 				if ( $need_item ) {
 					$f['loss']      = $loss;
@@ -599,6 +695,20 @@ function dox_pos_history_sales( $from, $to, $seller = 0, $limit = 300, $include_
 			} elseif ( $is_open ) {
 				$t['pending_n']++;
 				$t['pending'] += $total;
+			} elseif ( 'refunded' === $status ) {
+				$t['cancelled_n']++;
+				// Si un pedido devuelto 100 % tenía pérdida anotada, resta de la ganancia igual que en Caja del día y Rendimiento.
+				if ( $losses && $loss > 0 ) {
+					$t['loss'] += $loss;
+					$t['loss_n']++;
+					if ( $see ) {
+						$t['profit'] -= $loss;
+						if ( ! isset( $by['day'][ $day ] ) ) {
+							$by['day'][ $day ] = array( 'name' => $day, 'n' => 0, 'units' => 0, 'total' => 0.0, 'profit' => 0.0 );
+						}
+						$by['day'][ $day ]['profit'] -= $loss;
+					}
+				}
 			} else {
 				$t['cancelled_n']++;
 			}
@@ -655,9 +765,10 @@ function dox_pos_history_cash( $from, $to, $include_pending = true ) {
 		$t += array( 'loss' => 0.0, 'writeoff' => 0.0, 'writeoff_units' => 0, 'writeoff_unknown' => 0 ); // Las pérdidas anotadas en las ventas del periodo, y lo dado de baja del inventario.
 	}
 	$pending = array();
+	$titles  = function_exists( 'dox_pos_counter_payments' ) ? wp_list_pluck( dox_pos_counter_payments(), 'title' ) : array();
 	dox_pos_history_each_order(
 		$order_ids,
-		function ( $o ) use ( $range, $see, $losses, $include_pending, &$days, &$methods, &$t, &$pending ) {
+		function ( $o ) use ( $range, $see, $losses, $include_pending, $titles, &$days, &$methods, &$t, &$pending ) {
 			$sale_dt = dox_pos_order_sale_date( $o );
 			$day     = $sale_dt ? $sale_dt->date_i18n( 'Y-m-d' ) : $range['from'];
 			$status  = $o->get_status();
@@ -697,16 +808,25 @@ function dox_pos_history_cash( $from, $to, $include_pending = true ) {
 						$pending[] = $f;
 					}
 				} elseif ( abs( $total ) > 0.00001 ) { // Pagada entera con saldo a favor: no entró dinero por ninguna forma de pago.
-					$pm                             = $o->get_payment_method_title();
-					$m                              = $pm ? $pm : __( 'No payment method', 'dox-pos' );
-					$days[ $day ]['cashed']        += $total;
-					$days[ $day ]['methods'][ $m ]  = ( $days[ $day ]['methods'][ $m ] ?? 0 ) + $total;
-					$t['cashed']                   += $total;
-					if ( ! isset( $methods[ $m ] ) ) {
-						$methods[ $m ] = array( 'name' => $m, 'n' => 0, 'total' => 0.0 );
+					dox_pos_history_credit_inflow( $o, $total, $titles, $days[ $day ], $methods, $t );
+				}
+			} elseif ( 'refunded' === $status ) {
+				// Una venta devuelta entera en dinero pasó a wc-refunded: el dinero que entró en su día sigue contando
+				// (topado a lo realmente reembolsado por si en WC Admin se cambió a refunded con devolución parcial) para que el neto sea 0.
+				$ref_amt = (float) $o->get_total_refunded();
+				if ( $ref_amt > 0 && abs( $total ) > 0.00001 ) {
+					dox_pos_history_credit_inflow( $o, min( $total, $ref_amt ), $titles, $days[ $day ], $methods, $t );
+				}
+				$loss = dox_pos_order_loss( $o );
+				if ( $loss > 0 ) {
+					if ( $losses ) {
+						$days[ $day ]['loss'] += $loss;
+						$t['loss']            += $loss;
 					}
-					$methods[ $m ]['n']++;
-					$methods[ $m ]['total'] += $total;
+					if ( $see ) {
+						$days[ $day ]['profit'] -= $loss;
+						$t['profit']            -= $loss;
+					}
 				}
 			} elseif ( in_array( $status, DOX_POS_OPEN, true ) ) {
 				$days[ $day ]['holds'] += $total;
@@ -750,7 +870,7 @@ function dox_pos_history_cash( $from, $to, $include_pending = true ) {
 			$t['writeoff_unknown']     += $w['unknown'];
 		}
 	}
-	$days = array_filter( $days, fn( $d ) => $d['n'] || $d['holds'] > 0 || $d['refunded'] > 0 || $d['writeoff'] > 0 );
+	$days = array_filter( $days, fn( $d ) => $d['n'] || abs( $d['cashed'] ) > 0.00001 || $d['holds'] > 0 || $d['refunded'] > 0 || $d['loss'] > 0 || $d['writeoff'] > 0 );
 	ksort( $days );
 	usort( $methods, fn( $a, $b ) => $b['total'] <=> $a['total'] );
 	return array(
@@ -813,16 +933,17 @@ function dox_pos_history_stock( $a ) {
 		$by[] = array( 'reason' => $s['reason'], 'label' => dox_pos_stock_reason_label( $s['reason'] ), 'n' => (int) $s['n'], 'in' => (int) $s['entradas'], 'out' => (int) $s['salidas'] );
 	}
 	return array(
-		'from'      => $range['from'],
-		'to'        => $range['to'],
-		'items'     => array_map( 'dox_pos_format_stock_row', (array) $rows ),
-		'total'     => $total,
-		'page'      => $page,
-		'pages'     => max( 1, (int) ceil( $total / $per ) ),
-		'in'        => $in,
-		'out'       => $out,
-		'by_reason' => $by,
-		'costs'     => dox_pos_can_see_costs(),
+		'from'          => $range['from'],
+		'to'            => $range['to'],
+		'items'         => array_map( 'dox_pos_format_stock_row', (array) $rows ),
+		'total'         => $total,
+		'page'          => $page,
+		'pages'         => max( 1, (int) ceil( $total / $per ) ),
+		'in'            => $in,
+		'out'           => $out,
+		'by_reason'     => $by,
+		'costs'         => dox_pos_can_see_costs(),
+		'cost_currency' => strtoupper( (string) get_woocommerce_currency() ), // Los costos del kardex se guardan siempre en la moneda base.
 	);
 }
 
@@ -872,7 +993,7 @@ function dox_pos_send_history( $what, $from, $to, $q = '', $product = 0, $kind =
 		wp_die( esc_html__( 'That report is for administrators and shop managers.', 'dox-pos' ), '', array( 'response' => 403 ) );
 	}
 	if ( 'ventas' === $what ) {
-		$d    = $full ? dox_pos_history_sales( $from, $to, 0, 0 ) : dox_pos_history_sales( '', '', get_current_user_id(), 0 );
+		$d    = $full ? dox_pos_history_sales( $from, $to, 0, 0 ) : dox_pos_history_sales( '', '', dox_pos_actor_id(), 0 );
 		$file = dox_pos_sales_xlsx( $d );
 	} elseif ( 'caja' === $what ) {
 		$d    = dox_pos_history_cash( $from, $to );
@@ -916,6 +1037,10 @@ function dox_pos_sales_xlsx( $d ) {
 		$sold        = in_array( $p['status'], array( 'por_enviar', 'enviado', 'entregado' ), true );
 		$p['seller'] = $p['seller'] ? $p['seller'] : ( 'caja' === $p['origin'] ? '' : $p['origin_label'] );
 		$p['label']  = $p['label'] . ( $p['cod'] && 'entregado' !== $p['status'] && $sold ? ' · ' . __( 'cash on delivery', 'dox-pos' ) : '' );
+		// Para los pedidos vendidos usamos el total neto (descontando devoluciones en dinero), igual que la Hoja 2 (Resumen), Unidades, Costo y Ganancia.
+		if ( $sold && isset( $p['net'] ) ) {
+			$p['total'] = $p['net'];
+		}
 		if ( $see && ! $sold ) {
 			$p['cost']   = null; // Una venta anulada o sin pagar no cuenta.
 			$p['profit'] = null;
@@ -1096,7 +1221,8 @@ function dox_pos_stock_xlsx( $d ) {
 		array(
 			array( 'name' => __( 'Movements', 'dox-pos' ), 'xml' => $sheet1, 'links' => $links ),
 			array( 'name' => __( 'Summary', 'dox-pos' ), 'xml' => $sheet2 ),
-		)
+		),
+		get_woocommerce_currency() // El costo unitario y el valor del kardex están en la moneda base de la tienda.
 	);
 }
 
@@ -1129,7 +1255,7 @@ function dox_pos_rest_history_sales( WP_REST_Request $request ) {
 		$out = dox_pos_history_sales( (string) $request->get_param( 'from' ), (string) $request->get_param( 'to' ) );
 		return rest_ensure_response( apply_filters( 'dox_pos_history_response', $out, 'sales', $request ) );
 	}
-	return rest_ensure_response( dox_pos_history_sales( '', '', get_current_user_id() ) );
+	return rest_ensure_response( dox_pos_history_sales( '', '', dox_pos_actor_id() ) );
 }
 
 function dox_pos_rest_history_cash( WP_REST_Request $request ) {

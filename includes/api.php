@@ -13,6 +13,24 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
+ * La API responde en el mismo idioma de la pantalla de la caja (/pos/), sin volver al idioma base ni
+ * mezclarse con la cookie frontal de Polylang.
+ */
+add_filter( 'rest_pre_dispatch', 'dox_pos_rest_locale', 1, 3 );
+function dox_pos_rest_locale( $result, $server, $request ) {
+	if ( 0 !== strpos( (string) $request->get_route(), '/dox-pos/v1' ) ) {
+		return $result;
+	}
+	if ( ! function_exists( 'dox_pos_force_locale' ) ) {
+		return $result;
+	}
+	$wanted = sanitize_text_field( (string) $request->get_header( 'X-Dox-Locale' ) );
+	$target = '' !== $wanted && dox_pos_is_allowed_locale( $wanted ) ? $wanted : dox_pos_register_locale();
+	dox_pos_force_locale( $target );
+	return $result;
+}
+
+/**
  * Las respuestas de la API no van a caché. LiteSpeed guarda las peticiones REST de un
  * usuario con sesión en su caché privada (hasta 30 minutos) cuando "Cache REST API" está
  * activo, y la caja se quedaría viendo existencias y pedidos viejos hasta que ese mismo
@@ -93,6 +111,8 @@ function dox_pos_register_routes() {
 	// La foto de una línea sin producto (un diseño por encargo): la sube quien vende, aunque no pueda crear productos.
 	register_rest_route( $ns, '/sale/image', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_upload_line_image', 'permission_callback' => $perm ) );
 	register_rest_route( $ns, '/sale/image/(?P<id>\d+)', array( 'methods' => WP_REST_Server::DELETABLE, 'callback' => 'dox_pos_rest_delete_line_image', 'permission_callback' => $perm ) );
+	// Cotización de impuestos en Vender para tiendas con precios sin impuesto (prices_include_tax = no).
+	register_rest_route( $ns, '/sale/quote', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_sale_quote', 'permission_callback' => $perm ) );
 	register_rest_route( $ns, '/orders/(?P<id>\d+)/(?P<action>paid|release|shipped|delivered|cancel|loss|deposit|deadline|photo)', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_order_action', 'permission_callback' => $perm ) );
 	register_rest_route(
 		$ns,
@@ -104,6 +124,7 @@ function dox_pos_register_routes() {
 	);
 	register_rest_route( $ns, '/writeoffs', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_write_off', 'permission_callback' => $perm ) ); // Dar de baja lo dañado o perdido (solo quien ve pérdidas).
 	register_rest_route( $ns, '/entries/(?P<id>\d+)/cancel', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_cancel_entry', 'permission_callback' => $perm ) );
+	register_rest_route( $ns, '/entries/(?P<id>\d+)/labels', array( 'methods' => WP_REST_Server::READABLE, 'callback' => 'dox_pos_rest_entry_labels', 'permission_callback' => $perm ) );
 
 	// Crear productos: solo administradores y gerentes de tienda.
 	$pperm = 'dox_pos_rest_products_permission';
@@ -202,7 +223,7 @@ function dox_pos_rest_products_permission() {
 	if ( true !== $ok ) {
 		return $ok;
 	}
-	if ( ! current_user_can( dox_pos_products_cap() ) ) {
+	if ( ! dox_pos_actor_can( dox_pos_products_cap() ) ) {
 		return new WP_Error( 'dox_pos_sin_permiso', __( 'Only administrators and shop managers can create products.', 'dox-pos' ), array( 'status' => 403 ) );
 	}
 	return true;
@@ -219,7 +240,7 @@ function dox_pos_rest_terms_permission() {
 	if ( true !== $ok ) {
 		return $ok;
 	}
-	if ( ! current_user_can( 'manage_product_terms' ) ) {
+	if ( ! dox_pos_actor_can( 'manage_product_terms' ) ) {
 		return new WP_Error( 'dox_pos_sin_permiso', __( 'Only administrators and shop managers can create products.', 'dox-pos' ), array( 'status' => 403 ) );
 	}
 	return true;
@@ -301,10 +322,15 @@ function dox_pos_rest_shipping( WP_REST_Request $request ) {
 				sanitize_text_field( $b['city'] ?? '' ),
 				sanitize_text_field( $b['address'] ?? '' ),
 				(array) ( $b['lines'] ?? array() ),
-				sanitize_text_field( $b['postcode'] ?? '' )
+				sanitize_text_field( $b['postcode'] ?? '' ),
+				(array) ( $b['free'] ?? array() )
 			),
 		)
 	);
+}
+
+function dox_pos_rest_sale_quote( WP_REST_Request $request ) {
+	return rest_ensure_response( dox_pos_sale_quote( (array) $request->get_json_params() ) );
 }
 
 /**
@@ -383,6 +409,10 @@ function dox_pos_rest_create_entry( WP_REST_Request $request ) {
 function dox_pos_rest_cancel_entry( WP_REST_Request $request ) {
 	$r = dox_pos_cancel_entry( (int) $request['id'] );
 	return dox_pos_rest_out( is_wp_error( $r ) ? $r : array( 'entry' => $r ) );
+}
+
+function dox_pos_rest_entry_labels( WP_REST_Request $request ) {
+	return dox_pos_rest_out( dox_pos_entry_labels( (int) $request['id'] ) );
 }
 
 function dox_pos_rest_product_form() {
@@ -496,7 +526,7 @@ function dox_pos_rest_trash_permission( WP_REST_Request $request ) {
 		return $ok;
 	}
 	$id = (int) $request['id'];
-	if ( ! ( $id ? current_user_can( 'delete_post', $id ) : current_user_can( 'delete_products' ) ) ) { // phpcs:ignore WordPress.WP.Capabilities.Unknown -- La de WooCommerce para sus productos.
+	if ( ! ( $id ? dox_pos_actor_can( 'delete_post', $id ) : dox_pos_actor_can( 'delete_products' ) ) ) { // phpcs:ignore WordPress.WP.Capabilities.Unknown -- La de WooCommerce para sus productos.
 		return new WP_Error( 'dox_pos_sin_permiso', __( 'You do not have permission to remove products.', 'dox-pos' ), array( 'status' => 403 ) );
 	}
 	return true;

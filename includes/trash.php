@@ -30,10 +30,10 @@ define( 'DOX_POS_TRASH_LOG_META', '_dox_pos_trash_log' );
  * @return bool
  */
 function dox_pos_trash_allowed( $id = 0 ) {
-	if ( ! EMPTY_TRASH_DAYS || ! current_user_can( dox_pos_products_cap() ) ) {
+	if ( ! EMPTY_TRASH_DAYS || ! dox_pos_actor_can( dox_pos_products_cap() ) ) {
 		return false;
 	}
-	return $id ? current_user_can( 'delete_post', (int) $id ) : current_user_can( 'delete_products' ); // phpcs:ignore WordPress.WP.Capabilities.Unknown -- La de WooCommerce para sus productos.
+	return $id ? dox_pos_actor_can( 'delete_post', (int) $id ) : dox_pos_actor_can( 'delete_products' ); // phpcs:ignore WordPress.WP.Capabilities.Unknown -- La de WooCommerce para sus productos.
 }
 
 /**
@@ -203,7 +203,7 @@ function dox_pos_product_trash( $id, $data ) {
 	if ( '' === $confirm || ! hash_equals( $preview['fingerprint'], $confirm ) ) {
 		return new WP_Error( 'dox_pos_papelera_cambio', __( 'The product changed while you were looking (units, orders or layaways). Open it again and review.', 'dox-pos' ) );
 	}
-	$user = wp_get_current_user();
+	$user = dox_pos_actor();
 	$done = array();
 	$now  = time();
 	foreach ( $group as $gid ) {
@@ -328,7 +328,7 @@ function dox_pos_trash_sku_taken( $id ) {
  * @param int    $units Unidades que llevaba.
  */
 function dox_pos_trash_log_add( $id, $event, $units ) {
-	$user = wp_get_current_user();
+	$user = dox_pos_actor();
 	$log  = get_post_meta( (int) $id, DOX_POS_TRASH_LOG_META, true );
 	$log  = is_array( $log ) ? $log : array();
 	$log[] = array( 'event' => (string) $event, 'user' => (int) $user->ID, 'name' => (string) $user->display_name, 'time' => time(), 'units' => (int) $units );

@@ -88,6 +88,9 @@ dox_pos_enqueue_caja( $cfg );
 							<div class="g2">
 								<div class="field"><label for="f-nom"><?php esc_html_e( 'Name', 'dox-pos' ); ?></label><input id="f-nom" autocomplete="off"></div>
 								<div class="field"><label for="f-tel"><?php echo esc_html( dox_pos_phone_label() ); ?></label><input id="f-tel" inputmode="tel" autocomplete="off"></div>
+							</div>
+							<div class="cli-auto" id="f-cliente-auto" hidden></div>
+							<div class="g2 mt">
 								<div class="field"><label for="f-dep"><?php echo esc_html( $cfg['state_label'] ); ?></label><select id="f-dep"></select></div>
 								<div class="field"><label for="f-ciu"><?php esc_html_e( 'City', 'dox-pos' ); ?></label><input id="f-ciu" list="ciudades" autocomplete="off"><datalist id="ciudades"></datalist></div>
 							</div>
@@ -261,7 +264,7 @@ dox_pos_enqueue_caja( $cfg );
 						<?php endif; ?>
 					</div>
 					<div class="prodwrap" id="p-form">
-						<div class="editbar" id="p-editbar" hidden><span><b id="p-edit-title"></b><i id="p-edit-hint"></i></span><span class="editacts"><a class="undo" id="p-edit-view" href="#" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg><?php esc_html_e( 'View in the store', 'dox-pos' ); ?></a></span></div>
+						<div class="editbar" id="p-editbar" hidden><span><b id="p-edit-title"></b><i id="p-edit-hint"></i></span><span class="editacts"><button type="button" class="undo" id="p-duplicar"><?php esc_html_e( 'Create similar', 'dox-pos' ); ?></button><a class="undo" id="p-edit-view" href="#" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg><?php esc_html_e( 'View in the store', 'dox-pos' ); ?></a></span></div>
 						<div class="newbar" id="p-newbar"><i><?php esc_html_e( 'Fill in what you know; before creating you will see a summary to review. What you type is kept on this phone until you create it.', 'dox-pos' ); ?></i><button type="button" class="undo" id="p-vaciar" hidden><?php esc_html_e( 'Start over', 'dox-pos' ); ?></button></div>
 						<div class="grp">
 							<h4><?php esc_html_e( 'Photos', 'dox-pos' ); ?> <span class="cnt" id="p-nfotos"></span></h4>
@@ -272,7 +275,7 @@ dox_pos_enqueue_caja( $cfg );
 						<div class="grp">
 							<h4><?php esc_html_e( 'The product', 'dox-pos' ); ?></h4>
 							<?php dox_pos_product_form_slot( 'name_before', $cfg ); // Los añadidos meten aquí lo suyo (el Pro: las pestañas de idioma). ?>
-							<div class="field"><label for="p-nom"><?php esc_html_e( 'Name', 'dox-pos' ); ?></label><input id="p-nom" autocomplete="off" placeholder="<?php esc_attr_e( 'Luna dress', 'dox-pos' ); ?>"><?php dox_pos_product_form_slot( 'name_after', $cfg ); ?><p class="fwarn" id="p-nom-dup" hidden></p></div>
+							<div class="field"><label for="p-nom"><?php esc_html_e( 'Name', 'dox-pos' ); ?></label><input id="p-nom" autocomplete="off" placeholder="<?php esc_attr_e( 'Classic backpack', 'dox-pos' ); ?>"><?php dox_pos_product_form_slot( 'name_after', $cfg ); ?><p class="fwarn" id="p-nom-dup" hidden></p></div>
 							<div class="field mt"><span class="lbl" id="p-cats-label"><?php esc_html_e( 'Category', 'dox-pos' ); ?></span><div class="catgroups" id="p-cats" role="group" aria-labelledby="p-cats-label"></div>
 								<div class="nuevacat" id="p-nuevacat" hidden><?php // Una categoría nueva: se crea al momento y queda elegida (la abre el botón "Nueva categoría…", que pinta el JS). ?>
 									<input id="p-cat-nom" placeholder="<?php esc_attr_e( 'Category name', 'dox-pos' ); ?>" autocomplete="off" aria-label="<?php esc_attr_e( 'Name of the new category', 'dox-pos' ); ?>">
@@ -284,8 +287,10 @@ dox_pos_enqueue_caja( $cfg );
 							</div>
 							<div class="g2 mt">
 								<div class="field"><label for="p-precio"><?php esc_html_e( 'Price', 'dox-pos' ); ?></label><input id="p-precio" inputmode="<?php echo esc_attr( $im ); ?>" autocomplete="off" placeholder="0"></div>
-								<div class="field"><label for="p-sku"><?php esc_html_e( 'SKU', 'dox-pos' ); ?></label><input id="p-sku" autocomplete="off" autocapitalize="characters" spellcheck="false"><span class="pstatus" id="p-sku-st" aria-live="polite"></span></div>
+								<div class="field"><label for="p-oferta"><?php esc_html_e( 'Sale price', 'dox-pos' ); ?> <span class="cnt"><?php esc_html_e( 'optional', 'dox-pos' ); ?></span></label><input id="p-oferta" inputmode="<?php echo esc_attr( $im ); ?>" autocomplete="off" placeholder="0"></div>
 							</div>
+							<p class="hint" id="p-oferta-hint" hidden></p>
+							<div class="field mt"><label for="p-sku"><?php esc_html_e( 'SKU', 'dox-pos' ); ?></label><input id="p-sku" autocomplete="off" autocapitalize="characters" spellcheck="false"><span class="pstatus" id="p-sku-st" aria-live="polite"></span></div>
 							<?php dox_pos_product_form_slot( 'price_after', $cfg ); // Los añadidos meten aquí lo suyo (el Pro: un precio por zona). ?>
 							<?php if ( $cfg['costs'] ) : // El costo por unidad, solo para quien administra. ?>
 							<div class="g2 mt">
@@ -340,7 +345,7 @@ dox_pos_enqueue_caja( $cfg );
 							<h4><?php esc_html_e( 'Description', 'dox-pos' ); ?> <span class="cnt"><?php esc_html_e( 'optional', 'dox-pos' ); ?></span></h4>
 							<?php dox_pos_product_form_slot( 'short_before', $cfg ); ?>
 							<div class="field"><label for="p-corta"><?php esc_html_e( 'Short description', 'dox-pos' ); ?></label><textarea id="p-corta" class="corta" placeholder="<?php esc_attr_e( 'One line under the price', 'dox-pos' ); ?>"></textarea><?php dox_pos_product_form_slot( 'short_after', $cfg ); ?></div>
-							<div class="field mt"><label for="p-desc"><?php esc_html_e( 'Description', 'dox-pos' ); ?></label><textarea id="p-desc" placeholder="<?php esc_attr_e( 'Fabric, details, how to wash it…', 'dox-pos' ); ?>"></textarea><?php dox_pos_product_form_slot( 'description_after', $cfg ); ?></div>
+							<div class="field mt"><label for="p-desc"><?php esc_html_e( 'Description', 'dox-pos' ); ?></label><textarea id="p-desc" placeholder="<?php esc_attr_e( 'Materials, details, care or dimensions…', 'dox-pos' ); ?>"></textarea><?php dox_pos_product_form_slot( 'description_after', $cfg ); ?></div>
 						</div>
 						<div class="grp">
 							<label class="switch"><input type="checkbox" id="p-pub" checked><span class="switch-ui" aria-hidden="true"></span><span><span id="p-pub-text"><?php esc_html_e( 'Publish in the store now', 'dox-pos' ); ?></span><i id="p-pub-hint"><?php esc_html_e( 'Off: it is saved but hidden; you publish it later from Products.', 'dox-pos' ); ?></i></span></label>
@@ -417,7 +422,9 @@ dox_pos_enqueue_caja( $cfg );
 	<?php if ( $cfg['shipping_setup'] ) : ?>
 	<div class="gearmenu" id="gearmenu" role="menu" aria-labelledby="gear" hidden>
 		<button type="button" role="menuitem" id="gm-envios"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.62l-3.48-4.35A1 1 0 0 0 17.52 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/></svg><?php esc_html_e( 'Shipping costs', 'dox-pos' ); ?></button>
+		<?php if ( ! empty( $cfg['settings_url'] ) ) : ?>
 		<a role="menuitem" href="<?php echo esc_url( $cfg['settings_url'] ); ?>" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg><?php esc_html_e( 'All the settings', 'dox-pos' ); ?></a>
+		<?php endif; ?>
 		<a role="menuitem" href="<?php echo esc_url( dox_pos_help_url() ); ?>" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg><?php esc_html_e( 'Guide', 'dox-pos' ); ?></a>
 	</div>
 	<div class="sheet" id="sheet" hidden>

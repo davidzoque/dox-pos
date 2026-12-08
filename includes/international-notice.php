@@ -41,10 +41,10 @@ function dox_pos_international_notice_due() {
 	if ( dox_pos_pro_has_international() || '' === dox_pos_international_plugin() ) { // Lo barato primero: sin ninguno de esos plugins no se pregunta nada a la base de datos.
 		return false;
 	}
-	if ( ! is_user_logged_in() || ! current_user_can( 'manage_woocommerce' ) ) {
+	if ( ! is_user_logged_in() || ! dox_pos_actor_can( 'manage_woocommerce' ) ) {
 		return false;
 	}
-	return ! get_user_meta( get_current_user_id(), 'dox_pos_intl_notice_closed', true );
+	return ! get_user_meta( dox_pos_actor_id(), 'dox_pos_intl_notice_closed', true );
 }
 
 /**
@@ -59,7 +59,7 @@ function dox_pos_international_notice_html( $context ) {
 	}
 	$text = __( 'Several languages or currencies? Dox POS Pro handles both.', 'dox-pos' );
 	return '<div class="dox-intl-notice dox-intl-' . esc_attr( $context ) . '" role="status">'
-		. '<span>' . esc_html( $text ) . ' <a href="' . esc_url( dox_pos_site_url( 'plans' ) ) . '" target="_blank" rel="noopener">' . esc_html__( 'See Dox POS Pro', 'dox-pos' ) . '</a></span>'
+		. '<span>' . esc_html( $text ) . ' <a href="' . esc_url( dox_pos_site_url() ) . '" target="_blank" rel="noopener">' . esc_html__( 'Learn more about Dox POS Pro', 'dox-pos' ) . '</a></span>'
 		. '<button type="button" class="dox-intl-close" aria-label="' . esc_attr__( 'Dismiss', 'dox-pos' ) . '">&times;</button>'
 		. '</div>';
 }
@@ -94,13 +94,13 @@ function dox_pos_international_notice_route( $ns ) {
 			'methods'             => WP_REST_Server::CREATABLE,
 			'callback'            => 'dox_pos_rest_international_notice_close',
 			'permission_callback' => static function () {
-				return current_user_can( 'manage_woocommerce' );
+				return dox_pos_actor_can( 'manage_woocommerce' );
 			},
 		)
 	);
 }
 
 function dox_pos_rest_international_notice_close() {
-	update_user_meta( get_current_user_id(), 'dox_pos_intl_notice_closed', 1 );
+	update_user_meta( dox_pos_actor_id(), 'dox_pos_intl_notice_closed', 1 );
 	return rest_ensure_response( array( 'ok' => true ) );
 }

@@ -21,9 +21,10 @@ if ( ! defined( 'ABSPATH' ) ) {
  * @param string $postcode Código postal, en los países que lo usan (las zonas pueden ir por él).
  * @return array [ [ 'id', 'method_id', 'instance_id', 'label', 'cost' ], ... ]
  */
-function dox_pos_shipping_rates( $state, $city, $address, $lines, $postcode = '' ) {
-	$contents = array();
-	$cost     = 0;
+function dox_pos_shipping_rates( $state, $city, $address, $lines, $postcode = '', $free = array() ) {
+	$contents  = array();
+	$cost      = 0.0;
+	$base_cost = 0.0;
 	foreach ( (array) $lines as $l ) {
 		if ( ! is_array( $l ) ) {
 			continue;
@@ -34,26 +35,60 @@ function dox_pos_shipping_rates( $state, $city, $address, $lines, $postcode = ''
 		}
 		$qty        = max( 1, (int) ( $l['qty'] ?? 1 ) );
 		$line_total = dox_pos_product_price( $p ) * $qty;
+		// WooCommerce evalúa [cost] y [fee] de los métodos de envío en la moneda base de la tienda; con multimoneda (Pro) convertimos el paquete a base.
+		$line_base  = (float) apply_filters( 'dox_pos_price_to_base', $line_total );
 		$contents[] = array(
 			'product_id'        => $p->is_type( 'variation' ) ? $p->get_parent_id() : $p->get_id(),
 			'variation_id'      => $p->is_type( 'variation' ) ? $p->get_id() : 0,
 			'quantity'          => $qty,
 			'data'              => $p,
-			'line_total'        => $line_total,
-			'line_subtotal'     => $line_total,
+			'line_total'        => $line_base,
+			'line_subtotal'     => $line_base,
 			'line_tax'          => 0,
 			'line_subtotal_tax' => 0,
 		);
-		$cost += $line_total;
+		$cost      += $line_total;
+		$base_cost += $line_base;
+	}
+	// Líneas a mano (sin producto en catálogo): cotizan envío igual con un objeto temporal en memoria (sin guardar en BD).
+	foreach ( (array) $free as $f ) {
+		if ( ! is_array( $f ) ) {
+			continue;
+		}
+		$fprice = dox_pos_parse_money( $f['price'] ?? '' );
+		$fqty   = max( 1, (int) ( $f['qty'] ?? 1 ) );
+		if ( null === $fprice || $fprice <= 0 ) {
+			continue;
+		}
+		$fbase = (float) apply_filters( 'dox_pos_price_to_base', (float) $fprice );
+		$tmp   = new WC_Product_Simple();
+		$tmp->set_name( sanitize_text_field( (string) ( $f['name'] ?? '' ) ) );
+		$tmp->set_price( (string) $fbase );
+		$tmp->set_regular_price( (string) $fbase );
+		$tmp->set_virtual( false );
+		$line_total = (float) $fprice * $fqty;
+		$line_base  = $fbase * $fqty;
+		$contents[] = array(
+			'product_id'        => 0,
+			'variation_id'      => 0,
+			'quantity'          => $fqty,
+			'data'              => $tmp,
+			'line_total'        => $line_base,
+			'line_subtotal'     => $line_base,
+			'line_tax'          => 0,
+			'line_subtotal_tax' => 0,
+		);
+		$cost      += $line_total;
+		$base_cost += $line_base;
 	}
 	if ( ! $contents ) {
 		return array();
 	}
 	$package = array(
 		'contents'        => $contents,
-		'contents_cost'   => $cost,
+		'contents_cost'   => $base_cost,
 		'applied_coupons' => array(),
-		'user'            => array( 'ID' => get_current_user_id() ),
+		'user'            => array( 'ID' => dox_pos_actor_id() ),
 		'destination'     => array(
 			'country'   => dox_pos_country(),
 			'state'     => $state,
@@ -63,7 +98,7 @@ function dox_pos_shipping_rates( $state, $city, $address, $lines, $postcode = ''
 			'address_1' => $address,
 			'address_2' => '',
 		),
-		'cart_subtotal'   => $cost,
+		'cart_subtotal'   => $base_cost,
 	);
 
 	$zone  = WC_Shipping_Zones::get_zone_matching_package( $package );
@@ -100,7 +135,7 @@ function dox_pos_shipping_rates( $state, $city, $address, $lines, $postcode = ''
 			}
 			if ( (float) $rate->get_cost() <= 0 && false !== strpos( (string) $method->get_option( 'cost' ), '?' ) ) {
 				// Costos escritos como "[qty] > 2 ? 24000 : 12000": WooCommerce no sabe evaluarlos y da 0.
-				$manual = dox_pos_eval_ternary( (string) $method->get_option( 'cost' ), $qty, $cost );
+				$manual = dox_pos_eval_ternary( (string) $method->get_option( 'cost' ), $qty, $base_cost );
 				if ( null !== $manual ) {
 					$rate->set_cost( $manual );
 				}
@@ -111,14 +146,64 @@ function dox_pos_shipping_rates( $state, $city, $address, $lines, $postcode = ''
 	// Por aquí pasan los ajustes del tema (por ejemplo, el envío gratis hasta 2 prendas).
 	$rates = apply_filters( 'woocommerce_package_rates', $rates, $package );
 
-	$out = array();
+	$out      = array();
+	$add_stax = wc_tax_enabled() && wc_prices_include_tax();
+	// En tiendas con IVA incluido, calculamos el impuesto del envío con el destino real del paquete (incluyendo fórmulas ternarias).
+	$pkg_s_rates = array();
+	if ( $add_stax ) {
+		$scls = (string) get_option( 'woocommerce_shipping_tax_class', '' );
+		if ( 'inherit' === $scls ) {
+			$item_classes = array();
+			foreach ( $contents as $ci ) {
+				$prod = $ci['data'] ?? null;
+				if ( $prod instanceof WC_Product && $prod->is_taxable() ) {
+					$item_classes[] = (string) $prod->get_tax_class();
+				}
+			}
+			$found = array_values( array_intersect( array_merge( array( '' ), WC_Tax::get_tax_class_slugs() ), $item_classes ) );
+			$scls  = $found ? (string) $found[0] : false;
+		}
+		if ( false !== $scls ) {
+			$tax_base = (string) get_option( 'woocommerce_tax_based_on', 'shipping' );
+			if ( 'base' === $tax_base ) {
+				$base_loc    = wc_get_base_location();
+				$tax_country = (string) ( $base_loc['country'] ?? '' );
+				$tax_state   = (string) ( $base_loc['state'] ?? '' );
+				$tax_city    = (string) get_option( 'woocommerce_store_city', '' );
+				$tax_post    = (string) get_option( 'woocommerce_store_postcode', '' );
+			} else {
+				$dest        = $package['destination'];
+				$tax_country = (string) ( $dest['country'] ?? '' );
+				$tax_state   = (string) ( $dest['state'] ?? '' );
+				$tax_city    = (string) ( $dest['city'] ?? '' );
+				$tax_post    = (string) ( $dest['postcode'] ?? '' );
+			}
+			$pkg_s_rates = WC_Tax::find_shipping_rates(
+				array(
+					'country'   => $tax_country,
+					'state'     => $tax_state,
+					'city'      => $tax_city,
+					'postcode'  => $tax_post,
+					'tax_class' => $scls,
+				)
+			);
+		}
+	}
 	foreach ( $rates as $key => $rate ) {
+		$rcost = (float) $rate->get_cost();
+		if ( $add_stax && $rcost > 0 ) {
+			$inst = (int) $rate->get_instance_id();
+			$sm   = $inst > 0 ? WC_Shipping_Zones::get_shipping_method( $inst ) : null;
+			$txbl = ! ( $sm instanceof WC_Shipping_Method && 'none' === $sm->tax_status );
+			$stax = ( $txbl && $pkg_s_rates ) ? array_sum( WC_Tax::calc_shipping_tax( $rcost, $pkg_s_rates ) ) : 0.0;
+			$rcost += $stax;
+		}
 		$out[] = array(
 			'id'          => $key,
 			'method_id'   => $rate->get_method_id(),
 			'instance_id' => (int) $rate->get_instance_id(),
 			'label'       => $rate->get_label(),
-			'cost'        => (float) $rate->get_cost(),
+			'cost'        => $rcost,
 		);
 	}
 	// Un añadido puede cambiar las tarifas (el Pro: pasar el costo a la moneda de la zona de la caja).
@@ -186,6 +271,8 @@ function dox_pos_free_shipping_applies( $method, $cost ) {
 	}
 	$requires = (string) $method->get_option( 'requires' );
 	$min      = (float) dox_pos_parse_money( $method->get_option( 'min_amount' ) );
+	// Con multimoneda (Pro), el mínimo de WooCommerce está en la moneda base y el subtotal viene en la moneda activa de la caja.
+	$min      = (float) apply_filters( 'dox_pos_free_shipping_min', $min, $method );
 	if ( '' === $requires ) {
 		return true;
 	}

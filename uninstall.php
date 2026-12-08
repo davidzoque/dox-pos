@@ -40,21 +40,53 @@ remove_role( 'caja' );
 remove_role( 'caja_mostrador' ); // El cajero de mostrador.
 
 global $wpdb;
-// Los pedidos de demostración, si quedaron, se van con el plugin (sus filas de kardex también).
-if ( function_exists( 'wc_get_orders' ) && get_option( 'dox_pos_demo' ) ) {
-	$demo_ids = wc_get_orders( array( 'limit' => -1, 'type' => 'shop_order', 'return' => 'ids', 'status' => array_merge( array_keys( wc_get_order_statuses() ), array( 'trash' ) ), 'meta_key' => '_dox_pos_demo', 'meta_value' => '1' ) ); // phpcs:ignore WordPress.DB.SlowDBQuery -- meta_key y no meta_query: sin HPOS WooCommerce ignora meta_query.
-	foreach ( (array) $demo_ids as $demo_id ) {
-		$demo_order = wc_get_order( $demo_id );
-		if ( $demo_order ) {
-			$demo_order->delete( true );
+$pro_installed = file_exists( WP_PLUGIN_DIR . '/dox-pos-pro/dox-pos-pro.php' );
+// Los pedidos, kardex y entradas de demostración se limpian aquí solo si Pro ya no está instalado (si sigue instalado, Pro limpia lo suyo).
+$demo_state = ! $pro_installed ? get_option( 'dox_pos_demo' ) : false;
+if ( $demo_state ) {
+	if ( function_exists( 'wc_get_orders' ) ) {
+		$demo_ids = wc_get_orders( array( 'limit' => -1, 'type' => 'shop_order', 'return' => 'ids', 'status' => array_merge( array_keys( wc_get_order_statuses() ), array( 'trash' ) ), 'meta_key' => '_dox_pos_demo', 'meta_value' => '1' ) ); // phpcs:ignore WordPress.DB.SlowDBQuery -- meta_key y no meta_query: sin HPOS WooCommerce ignora meta_query.
+		foreach ( (array) $demo_ids as $demo_id ) {
+			$demo_order = wc_get_order( $demo_id );
+			if ( $demo_order ) {
+				$demo_order->delete( true );
+			}
 		}
 	}
-	$wpdb->delete( $wpdb->prefix . 'dox_pos_stock_log', array( 'note' => 'Demo' ), array( '%s' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	$log_tbl = $wpdb->prefix . 'dox_pos_stock_log';
+	if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $log_tbl ) ) === $log_tbl ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$log_ids = is_array( $demo_state ) ? array_values( array_filter( array_map( 'intval', (array) ( $demo_state['log'] ?? array() ) ) ) ) : array();
+		foreach ( array_chunk( $log_ids, 200 ) as $chunk ) {
+			$ph = implode( ',', array_fill( 0, count( $chunk ), '%d' ) );
+			$wpdb->query( $wpdb->prepare( "DELETE FROM `{$log_tbl}` WHERE id IN ({$ph})", ...$chunk ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+		}
+		$wpdb->delete( $log_tbl, array( 'note' => 'Demo' ), array( '%s' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	}
+	$ent_tbl = $wpdb->prefix . 'dox_pos_entries';
+	if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $ent_tbl ) ) === $ent_tbl ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->query( $wpdb->prepare( "DELETE FROM `{$ent_tbl}` WHERE ref LIKE %s", $wpdb->esc_like( 'dox-demo-' ) . '%' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+	}
 }
 // Lo que la caja guarda un rato (el formulario de productos y lo que usa cada categoría): se borraría solo al caducar.
 delete_transient( 'dox_pos_product_form' );
 delete_transient( 'dox_pos_settings_cats' );
 delete_transient( 'dox_pos_category_usage' );
 delete_transient( 'dox_pos_variation_taxes' );
-// Solo los ajustes de este plugin: los del Pro (dox_pos_pro_*, dox_pos_ai_*, dox_pos_recover_*) son suyos y se quedan.
-$wpdb->query( "DELETE FROM {$wpdb->options} WHERE ( option_name LIKE 'dox\\_pos\\_%' OR option_name LIKE '\\_transient\\_%dox\\_pos\\_font\\_%' ) AND option_name NOT LIKE 'dox\\_pos\\_pro%' AND option_name NOT LIKE 'dox\\_pos\\_ai%' AND option_name NOT LIKE 'dox\\_pos\\_recover%'" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+// Solo los ajustes de este plugin: los del Pro (dox_pos_pro_*, dox_pos_ai_*, dox_pos_recover_*, terminal, impresoras, recibos Pro, demo, carritos) son suyos y se quedan.
+// Si Dox POS Pro sigue instalado, también conservamos dox_pos_delete_data para que su propio uninstall.php respete la preferencia.
+$keep_pro = array( 'dox_pos_terminal', 'dox_pos_printers', 'dox_pos_printers_seen', 'dox_pos_counter_pro', 'dox_pos_receipt_pro', 'dox_pos_carts_db' );
+if ( $pro_installed ) {
+	$keep_pro[] = 'dox_pos_demo';
+	$keep_pro[] = 'dox_pos_delete_data';
+}
+$keep_sql   = implode( ', ', array_map( fn( $n ) => "'" . esc_sql( $n ) . "'", $keep_pro ) );
+$where_del  = "( option_name LIKE 'dox\\_pos\\_%' OR option_name LIKE '\\_transient\\_%dox\\_pos\\_font\\_%' ) AND option_name NOT LIKE 'dox\\_pos\\_pro%' AND option_name NOT LIKE 'dox\\_pos\\_ai%' AND option_name NOT LIKE 'dox\\_pos\\_recover%' AND option_name NOT IN ({$keep_sql})";
+// Leemos las opciones exactas antes de borrar para expulsar también las no-autoload de Redis/Memcached.
+$evict_opts = (array) $wpdb->get_col( "SELECT option_name FROM {$wpdb->options} WHERE {$where_del}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+$wpdb->query( "DELETE FROM {$wpdb->options} WHERE {$where_del}" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+// Invalidamos la caché de opciones (Redis/Memcached) para que al reinstalar no queden banderas viejas en memoria.
+wp_cache_delete( 'alloptions', 'options' );
+wp_cache_delete( 'notoptions', 'options' );
+foreach ( $evict_opts as $dopt ) {
+	wp_cache_delete( $dopt, 'options' );
+}

@@ -111,7 +111,9 @@ function dox_pos_stop_visitor_prices_page() {
 
 add_filter( 'rest_pre_dispatch', 'dox_pos_stop_visitor_prices_rest', 0, 3 );
 function dox_pos_stop_visitor_prices_rest( $result, $server, $request ) {
-	if ( 0 === strpos( (string) $request->get_route(), '/dox-pos/' ) ) {
+	$route = strtolower( untrailingslashit( (string) $request->get_route() ) );
+	// /dox-pos/v1/cart captura el carrito del comprador en el checkout web: debe conservar los precios y la moneda del visitante (WCPBC).
+	if ( 0 === strpos( $route, '/dox-pos/' ) && '/dox-pos/v1/cart' !== $route ) {
 		dox_pos_stop_visitor_prices();
 	}
 	return $result;

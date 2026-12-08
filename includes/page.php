@@ -34,6 +34,8 @@ function dox_pos_render() {
 	if ( function_exists( 'dox_pos_load_app' ) ) {
 		dox_pos_load_app();
 	}
+	// Fijamos el idioma de la caja antes de pintar nada: una cookie frontal de Polylang (/en/) no cambia la caja.
+	dox_pos_force_locale( dox_pos_register_locale() );
 	dox_pos_no_cache();
 
 	if ( ! function_exists( 'wc_get_product' ) ) {
@@ -68,11 +70,16 @@ function dox_pos_render() {
 
 	// Los Excel: /caja/?descargar=inventario, o ventas|caja|movimientos&desde=&hasta= (solo leen; con la sesión y el permiso ya comprobados).
 	if ( isset( $_GET['descargar'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		// Quien solo cobra en el Mostrador no ve el inventario ni el historial: tampoco en Excel.
+		// Quien solo cobra en el Mostrador (o una pantalla bajo bloqueo de PIN) no ve el inventario ni el historial en Excel.
+		$what    = sanitize_key( wp_unslash( $_GET['descargar'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$blocked = apply_filters( 'dox_pos_download_blocked', false, $what );
+		if ( $blocked ) {
+			$msg = is_string( $blocked ) ? $blocked : __( 'Enter your PIN to download reports.', 'dox-pos' );
+			wp_die( esc_html( $msg ), '', array( 'response' => 403 ) );
+		}
 		if ( dox_pos_is_counter_only() ) {
 			wp_die( esc_html__( 'Your user only has access to the Counter.', 'dox-pos' ), '', array( 'response' => 403 ) );
 		}
-		$what = sanitize_key( wp_unslash( $_GET['descargar'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 		if ( 'inventario' === $what ) {
 			dox_pos_send_inventory();
 		} elseif ( in_array( $what, array( 'ventas', 'caja', 'movimientos' ), true ) ) {
@@ -86,6 +93,175 @@ function dox_pos_render() {
 	do_action( 'dox_pos_caja_open' ); // Los añadidos hacen lo suyo al abrir (el Pro pide el resumen atrasado).
 	include DOX_POS_PATH . 'templates/caja.php';
 	exit;
+}
+
+/**
+ * El idioma oficial de la caja: si el usuario eligió uno en su perfil, manda ese; si no, el del sitio
+ * (WPLANG) o el idioma principal de Polylang, nunca la cookie frontal del visitante (/en/).
+ *
+ * @return string Código de locale (por ejemplo es_ES, es_CO, en_US).
+ */
+function dox_pos_register_locale() {
+	$uid = get_current_user_id();
+	if ( $uid > 0 ) {
+		$user_loc = trim( (string) get_user_meta( $uid, 'locale', true ) );
+		if ( '' !== $user_loc ) {
+			return $user_loc;
+		}
+	}
+	$site_loc = trim( (string) get_option( 'WPLANG', '' ) );
+	if ( '' !== $site_loc ) {
+		return $site_loc;
+	}
+	if ( function_exists( 'pll_default_language' ) ) {
+		$pll_loc = trim( (string) pll_default_language( 'locale' ) );
+		if ( '' !== $pll_loc ) {
+			return $pll_loc;
+		}
+	}
+	// Sin filtro frontal de Polylang (por ejemplo, sin Polylang instalado), el idioma normal del sitio.
+	$loc = trim( (string) get_locale() );
+	return '' !== $loc ? $loc : 'en_US';
+}
+
+/**
+ * Comprueba si un locale recibido por cabecera es uno de los idiomas válidos de esta instalación.
+ *
+ * @param string $locale Locale candidato (por ejemplo es_ES).
+ * @return bool
+ */
+function dox_pos_is_allowed_locale( $locale ) {
+	$locale = trim( (string) $locale );
+	if ( ! preg_match( '/^[a-z]{2,3}(_[A-Z0-9]{2,3})?(_[a-zA-Z0-9]+)?$/', $locale ) ) {
+		return false;
+	}
+	$allowed = array( 'en_US', dox_pos_register_locale(), get_locale(), get_user_locale() );
+	$avail   = get_available_languages();
+	if ( is_array( $avail ) ) {
+		$allowed = array_merge( $allowed, $avail );
+	}
+	if ( function_exists( 'pll_languages_list' ) ) {
+		$pll = pll_languages_list( array( 'fields' => 'locale' ) );
+		if ( is_array( $pll ) ) {
+			$allowed = array_merge( $allowed, $pll );
+		}
+	}
+	return in_array( $locale, array_unique( array_filter( $allowed ) ), true );
+}
+
+/**
+ * Fija el locale activo para esta petición (página de la caja o su API REST), aunque falte el paquete
+ * del núcleo de WordPress (wp-content/languages/<locale>.mo) y switch_to_locale() se niegue a cambiar.
+ *
+ * @param string $target Locale destino.
+ * @return string Locale activo tras aplicarlo.
+ */
+function dox_pos_patch_spanish_wp_locale() {
+	if ( 0 !== strpos( (string) determine_locale(), 'es_' ) || empty( $GLOBALS['wp_locale'] ) || ! is_object( $GLOBALS['wp_locale'] ) ) {
+		return;
+	}
+	$wl = $GLOBALS['wp_locale'];
+	if ( 'Monday' !== ( $wl->weekday[1] ?? '' ) && 'January' !== ( $wl->month['01'] ?? '' ) ) {
+		return; // El paquete de idioma del núcleo ya puso días y meses en español.
+	}
+	$wl->weekday        = array( 0 => 'domingo', 1 => 'lunes', 2 => 'martes', 3 => 'miércoles', 4 => 'jueves', 5 => 'viernes', 6 => 'sábado' );
+	$wl->weekday_abbrev = array( 'domingo' => 'dom', 'lunes' => 'lun', 'martes' => 'mar', 'miércoles' => 'mié', 'jueves' => 'jue', 'viernes' => 'vie', 'sábado' => 'sáb' );
+	$wl->weekday_initial = array( 'domingo' => 'D', 'lunes' => 'L', 'martes' => 'M', 'miércoles' => 'X', 'jueves' => 'J', 'viernes' => 'V', 'sábado' => 'S' );
+	$wl->month          = array( '01' => 'enero', '02' => 'febrero', '03' => 'marzo', '04' => 'abril', '05' => 'mayo', '06' => 'junio', '07' => 'julio', '08' => 'agosto', '09' => 'septiembre', '10' => 'octubre', '11' => 'noviembre', '12' => 'diciembre' );
+	$wl->month_genitive = $wl->month;
+	$wl->month_abbrev   = array( 'enero' => 'ene', 'febrero' => 'feb', 'marzo' => 'mar', 'abril' => 'abr', 'mayo' => 'may', 'junio' => 'jun', 'julio' => 'jul', 'agosto' => 'ago', 'septiembre' => 'sep', 'octubre' => 'oct', 'noviembre' => 'nov', 'diciembre' => 'dic' );
+}
+
+function &dox_pos_locale_pin_state() {
+	static $state = array(
+		'pinned'   => '',
+		'cb'       => null,
+		'switched' => 0,
+	);
+	return $state;
+}
+
+function dox_pos_reload_textdomain( $target ) {
+	unload_textdomain( 'dox-pos', true );
+	$loaded = false;
+	if ( '' !== $target && 0 !== strpos( $target, 'en_' ) ) {
+		$official = WP_LANG_DIR . '/plugins/dox-pos-' . $target . '.mo';
+		if ( is_readable( $official ) || is_readable( substr( $official, 0, -3 ) . '.l10n.php' ) ) {
+			$loaded = load_textdomain( 'dox-pos', $official, $target );
+		}
+		if ( ! $loaded ) {
+			$local = DOX_POS_PATH . 'languages/dox-pos-' . $target . '.mo';
+			if ( is_readable( $local ) || is_readable( substr( $local, 0, -3 ) . '.l10n.php' ) ) {
+				load_textdomain( 'dox-pos', $local, $target );
+			}
+		}
+	}
+}
+
+function dox_pos_force_locale( $target ) {
+	$state  = &dox_pos_locale_pin_state();
+	$target = trim( (string) $target );
+	if ( '' === $target || ! preg_match( '/^[a-z]{2,3}(_[A-Z0-9]{2,3})?(_[a-zA-Z0-9]+)?$/', $target ) ) {
+		return determine_locale();
+	}
+	// Soltamos el pin temporalmente ANTES de switch_to_locale() para que WP_Locale_Switcher no cortocircuite pensando que ya está en $target.
+	$was_pinned      = $state['pinned'];
+	$state['pinned'] = '';
+	$prev            = determine_locale();
+	// Si el paquete del núcleo existe, switch_to_locale actualiza también $wp_locale, el núcleo y WooCommerce.
+	if ( $target !== $prev && function_exists( 'switch_to_locale' ) ) {
+		if ( switch_to_locale( $target ) ) {
+			$state['switched']++;
+		}
+	}
+	$state['pinned'] = $target;
+	if ( null === $state['cb'] ) {
+		$state['cb'] = function ( $loc ) {
+			$st = &dox_pos_locale_pin_state();
+			return '' !== $st['pinned'] ? $st['pinned'] : $loc;
+		};
+	}
+	if ( ! has_filter( 'locale', $state['cb'] ) ) {
+		add_filter( 'locale', $state['cb'], 999 );
+	}
+	if ( ! has_filter( 'determine_locale', $state['cb'] ) ) {
+		add_filter( 'determine_locale', $state['cb'], 999 );
+	}
+	// Si WordPress está en en_US sin paquete es_*.mo instalado, poblamos $wp_locale en español para que wp_date()/date_i18n() nunca mezclen días/meses en inglés.
+	dox_pos_patch_spanish_wp_locale();
+	// Recargamos los textos de Dox POS para el idioma destino (también al volver a en_US sin paquete core .mo).
+	$changed = ( $target !== $prev ) || ( '' !== $was_pinned && $target !== $was_pinned );
+	if ( $changed || empty( $GLOBALS['l10n']['dox-pos'] ) ) {
+		dox_pos_reload_textdomain( $target );
+	}
+	do_action( 'dox_pos_locale_switched', $target );
+	return determine_locale();
+}
+
+/**
+ * Suelta el idioma fijado temporalmente (por ejemplo al terminar un cron) y restaura la pila de WP_Locale_Switcher
+ * y los textdomains sin dejar filtros prioridad 999 colgados para otros trabajos del mismo proceso.
+ */
+function dox_pos_restore_locale() {
+	$state           = &dox_pos_locale_pin_state();
+	$was_pinned      = $state['pinned'];
+	$state['pinned'] = '';
+	if ( null !== $state['cb'] ) {
+		remove_filter( 'locale', $state['cb'], 999 );
+		remove_filter( 'determine_locale', $state['cb'], 999 );
+	}
+	while ( $state['switched'] > 0 ) {
+		$state['switched']--;
+		if ( function_exists( 'restore_previous_locale' ) ) {
+			restore_previous_locale();
+		}
+	}
+	$cur = determine_locale();
+	if ( '' !== $was_pinned && $cur !== $was_pinned ) {
+		dox_pos_reload_textdomain( $cur );
+	}
+	do_action( 'dox_pos_locale_switched', $cur );
+	return $cur;
 }
 
 /**
@@ -436,7 +612,8 @@ function dox_pos_head() {
  * @return array
  */
 function dox_pos_js_config() {
-	$user     = wp_get_current_user();
+	$actor_id = dox_pos_actor_id();
+	$user     = $actor_id > 0 ? dox_pos_actor() : null;
 	$country  = dox_pos_country();
 	$payments = array();
 	foreach ( dox_pos_payment_methods() as $key => $m ) {
@@ -445,8 +622,9 @@ function dox_pos_js_config() {
 	$cfg = array(
 		'rest'            => esc_url_raw( rest_url( 'dox-pos/v1/' ) ),
 		'nonce'           => wp_create_nonce( 'wp_rest' ),
-		'user'            => $user->display_name ? $user->display_name : $user->user_login,
-		'user_id'         => (int) $user->ID,
+		'locale'          => determine_locale(),                           // El idioma de la pantalla: viaja en X-Dox-Locale para que la API responda en el mismo.
+		'user'            => $user instanceof WP_User && $user->exists() ? ( $user->display_name ? $user->display_name : $user->user_login ) : '',
+		'user_id'         => $actor_id,
 		'logout'          => dox_pos_logout_url(),
 		'site'            => dox_pos_brand_name(),
 		'screen'          => dox_pos_screen_name(),
@@ -472,14 +650,14 @@ function dox_pos_js_config() {
 		'low_stock'       => max( 0, (int) get_option( 'woocommerce_notify_low_stock_amount', 2 ) ), // Pocas unidades: el umbral de WooCommerce (Inventario).
 		'paper'           => in_array( $country, array( 'US', 'CA', 'MX', 'CO', 'CL', 'VE', 'CR', 'GT', 'SV', 'HN', 'NI', 'PA', 'DO', 'PR', 'PH' ), true ) ? 'letter' : 'a4', // Las hojas de etiquetas: carta en América (salvo Argentina, Perú...), A4 en el resto.
 		'hold_hours'      => dox_pos_hold_default_hours(),                 // El plazo con que empieza un apartado, en horas (0: sin vencer).
-		'products'        => current_user_can( dox_pos_products_cap() ), // ¿Ve la pestaña "Productos"?
+		'products'        => dox_pos_actor_can( dox_pos_products_cap() ), // ¿Ve la pestaña "Productos"?
 		'can_trash'       => dox_pos_trash_allowed(),                      // ¿Manda productos a la papelera y los restaura desde la caja? (quien puede borrar productos, con la papelera encendida)
 		'history_full'    => dox_pos_history_full(),                      // ¿Ve todo el historial, o solo sus ventas de hoy?
 		'open_tab'        => dox_pos_history_full() && dox_pos_open_panel() ? 'panel' : '', // Sin # al entrar: quien administra cae en el Panel, si el ajuste lo dice.
 		'losses'          => dox_pos_can_see_losses(),                    // ¿Anota y ve las pérdidas de los pedidos? (administradores y gerentes)
 		'writeoff'        => dox_pos_can_see_losses() ? dox_pos_writeoff_reasons() : array(), // Los motivos para dar de baja lo dañado o perdido (vacío: no puede).
-		'credit'          => array( 'fee' => dox_pos_exchange_fee(), 'manage' => current_user_can( 'manage_woocommerce' ) ), // El saldo a favor: el cargo por cambio y si devuelve al saldo y ajusta (quien administra).
-		'backdate'        => current_user_can( 'manage_woocommerce' ) ? dox_pos_backdate_window() + array( 'offset' => wp_timezone()->getOffset( new DateTime( 'now' ) ) ) : null, // "Venta de otro día": los días que admite {min, max} y el desfase de la tienda en segundos (la caja recalcula la ventana al abrirla; solo quien administra, si no null).
+		'credit'          => array( 'fee' => dox_pos_exchange_fee(), 'manage' => dox_pos_actor_can( 'manage_woocommerce' ) ), // El saldo a favor: el cargo por cambio y si devuelve al saldo y ajusta (quien administra).
+		'backdate'        => dox_pos_actor_can( 'manage_woocommerce' ) ? dox_pos_backdate_window() + array( 'offset' => wp_timezone()->getOffset( new DateTime( 'now' ) ) ) : null, // "Venta de otro día": los días que admite {min, max} y el desfase de la tienda en segundos (la caja recalcula la ventana al abrirla; solo quien administra, si no null).
 		'margin_good'     => 40,                                          // La ganancia sale en verde desde este margen; el Pro pone el de sus ajustes.
 		'margin_low'      => 20,                                          // Y en rojo por debajo de este.
 		'costs'           => dox_pos_can_see_costs(),                     // ¿Ve costos y ganancia? (administradores y gerentes, con los costos encendidos)
