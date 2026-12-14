@@ -2042,13 +2042,13 @@
 			wa();
 		} else if (p.status === "por_enviar") {
 			btn(__("Mark as shipped", "dox-pos"), false, () => modalEnvio(p));
-			// Ya pagado: anularlo no devuelve el dinero, y si ya acreditó saldo a favor por devolución no se puede cancelar.
-			if (!(p.credit_returned > 0)) btn(__("Cancel", "dox-pos"), true, () => confirmar(sprintf(p.paid && !p.cod ? __("Cancel order #%s? The stock goes back. What they paid is not refunded here: give it back yourself if needed.", "dox-pos") : __("Cancel order #%s? The stock goes back.", "dox-pos"), p.number), () => accion(p, "cancel")));
+			// Ya pagado: anularlo no devuelve el dinero, y si ya tiene devolución (a saldo o en dinero) no se puede cancelar.
+			if (!(p.credit_returned > 0) && !(p.refunded > 0)) btn(__("Cancel", "dox-pos"), true, () => confirmar(sprintf(p.paid && !p.cod ? __("Cancel order #%s? The stock goes back. What they paid is not refunded here: give it back yourself if needed.", "dox-pos") : __("Cancel order #%s? The stock goes back.", "dox-pos"), p.number), () => accion(p, "cancel")));
 			wa();
 		} else if (p.status === "enviado") {
 			btn(__("Mark as delivered", "dox-pos"), false, () => confirmar(sprintf(__("Mark order #%s as delivered? The order is closed.", "dox-pos"), p.number), () => accion(p, "delivered")));
-			// Anular algo ya enviado solo lo puede quien administra (el servidor lo exige igual); el dinero no se devuelve desde aquí.
-			if (cfg.credit && cfg.credit.manage && !(p.credit_returned > 0)) btn(__("Cancel", "dox-pos"), true, () => confirmar(sprintf(p.paid && !p.cod ? __("Cancel order #%s? It was already shipped. The stock goes back. What they paid is not refunded here: give it back yourself if needed.", "dox-pos") : __("Cancel order #%s? It was already shipped. The stock goes back.", "dox-pos"), p.number), () => accion(p, "cancel")));
+			// Anular algo ya enviado solo lo puede quien administra (el servidor lo exige igual); tampoco se ofrece si ya hubo devolución.
+			if (cfg.credit && cfg.credit.manage && !(p.credit_returned > 0) && !(p.refunded > 0)) btn(__("Cancel", "dox-pos"), true, () => confirmar(sprintf(p.paid && !p.cod ? __("Cancel order #%s? It was already shipped. The stock goes back. What they paid is not refunded here: give it back yourself if needed.", "dox-pos") : __("Cancel order #%s? It was already shipped. The stock goes back.", "dox-pos"), p.number), () => accion(p, "cancel")));
 			wa();
 		}
 	}
@@ -3347,8 +3347,17 @@
 		modal("<h3>" + esc(sprintf(__("Give back in money · Order #%s", "dox-pos"), d.number)) + '</h3><p class="mp">' +
 			esc(sprintf(__("The customer’s store credit goes down by %1$s and this sale goes down by %1$s. Stock is not touched again (it already came back with the return).", "dox-pos"), dinero(r.credit))) + "</p>" +
 			'<p class="lbl">' + esc(__("How the money went out", "dox-pos")) + '</p><div class="chips" id="msd-met"></div>' +
+			'<p class="mp mt" id="msd-aviso" hidden></p>' +
 			'<div class="mbtn"><button type="button" class="go" id="m-ok">' + esc(sprintf(__("Give back %s in money", "dox-pos"), dinero(r.credit))) + '</button><button type="button" class="go alt" id="m-no">' + esc(__("Back", "dox-pos")) + "</button></div>");
-		const pintarMet = () => chips($("#msd-met"), opciones, metodo, (x) => { metodo = x; pintarMet(); });
+		const pintarMet = () => {
+			chips($("#msd-met"), opciones, metodo, (x) => { metodo = x; pintarMet(); });
+			const av = $("#msd-aviso");
+			if (av) {
+				const mostrar = metodo === "efectivo" || metodo === "original";
+				av.hidden = !mostrar;
+				av.textContent = mostrar ? __("Hand the money back to the customer yourself; this only records it.", "dox-pos") : "";
+			}
+		};
 		pintarMet();
 		let guardando = false;
 		$("#m-no").onclick = () => { cerrarModal(); verPedido(d.id); };

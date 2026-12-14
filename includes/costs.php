@@ -514,8 +514,20 @@ function dox_pos_order_profit( $order ) {
 	$net_products   = max( 0.0, $gross_products - $product_tax );
 	$tax_ratio      = $gross_products > 0 ? min( 1.0, $net_products / $gross_products ) : 1.0;
 	// Si total_refunded es 0, evitamos 2 consultas N+1 por venta.
-	$tot_ref        = (float) $order->get_total_refunded();
-	$refunded       = $tot_ref > 0 ? ( $tot_ref - (float) $order->get_total_tax_refunded() - (float) $order->get_total_shipping_refunded() ) : 0.0;
+	$tot_ref = (float) $order->get_total_refunded();
+	if ( $tot_ref > 0 ) {
+		// Los reembolsos salidos de pasar saldo a dinero no llevan líneas ni impuesto desglosado:
+		// se descuentan con $tax_ratio igual que la parte de saldo a favor para mantener idéntica la ganancia.
+		$from_credit_ref = 0.0;
+		foreach ( $order->get_refunds() as $ref ) {
+			if ( (int) $ref->get_meta( '_dox_pos_from_credit' ) > 0 ) {
+				$from_credit_ref += abs( (float) $ref->get_amount() );
+			}
+		}
+		$refunded = max( 0.0, $tot_ref - $from_credit_ref - (float) $order->get_total_tax_refunded() - (float) $order->get_total_shipping_refunded() ) + ( $from_credit_ref * $tax_ratio );
+	} else {
+		$refunded = 0.0;
+	}
 	$deps_refunded  = $layaway_deps > 0 && function_exists( 'dox_pos_order_layaway_deposits_refunded' ) ? dox_pos_order_layaway_deposits_refunded( $order ) * $tax_ratio : 0.0;
 	$credit_ret     = function_exists( 'dox_pos_order_credit_returned_total' ) ? dox_pos_order_credit_returned_total( $order ) * $tax_ratio : 0.0;
 	$revenue        = max( 0.0, round( $net_products - $refunded - $deps_refunded - $credit_ret, 2 ) );

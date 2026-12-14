@@ -1280,6 +1280,7 @@ function dox_pos_credit_return_locked( $order_id, $lines, $args ) {
 		$refund->update_meta_data( '_dox_pos_refund_method', 'saldo' );
 		$refund->update_meta_data( '_dox_pos_credit', wc_format_decimal( $credit, $dec ) );
 		$refund->update_meta_data( '_dox_pos_credit_fee', wc_format_decimal( $fee, $dec ) );
+		$refund->update_meta_data( '_dox_pos_credit_key', $key );
 		$refund->update_meta_data( '_dox_pos_seller_name', $user->display_name );
 		$refund->save();
 		$detail = implode( ', ', $what );
@@ -1298,6 +1299,7 @@ function dox_pos_credit_return_locked( $order_id, $lines, $args ) {
 			$order->save_meta_data();
 		}
 		$used_credit = dox_pos_order_credit_used( $order );
+		$covered     = 0.0;
 		if ( $used_credit > 0 && $credit > 0 ) {
 			$restored = (float) $order->get_meta( '_dox_pos_credit_restored' );
 			$cov_prev = (float) $order->get_meta( '_dox_pos_credit_return_covered' );
@@ -1309,6 +1311,9 @@ function dox_pos_credit_return_locked( $order_id, $lines, $args ) {
 				$order->save_meta_data();
 			}
 		}
+		// Guardamos en el propio reembolso cuánto cubrió de _dox_pos_credit_return_covered para revertirlo con exactitud si pasa a dinero.
+		$refund->update_meta_data( '_dox_pos_credit_return_covered', wc_format_decimal( $covered, $dec ) );
+		$refund->save_meta_data();
 		// Si se devolvieron todas las unidades de un pedido que estaba pendiente por enviar, se cierra (completed)
 		// sin enviar correo de entregado: no queda nada por despachar ni botón Cancelar activo en Por enviar.
 		if ( $order->has_status( 'processing' ) && 0 === dox_pos_order_units( $order ) ) {
@@ -1370,6 +1375,39 @@ function dox_pos_credit_to_money( $order_id, $refund_id, $method ) {
 	}
 }
 
+/**
+ * Resuelve la clave de saldo (teléfono normalizado) donde se acreditó una devolución al saldo a favor.
+ * Primero usa el meta guardado en el propio reembolso; en devoluciones anteriores que no lo tenían,
+ * consulta las filas 'return' de este pedido en la tabla de saldo y solo la acepta si hay una sola
+ * clave distinta (para nunca descontar el saldo de otra clienta).
+ *
+ * @param WC_Order        $order  El pedido.
+ * @param WC_Order_Refund $refund El reembolso original al saldo.
+ * @return string|WP_Error Clave normalizada o error si no existe o es ambigua.
+ */
+function dox_pos_refund_credit_key( $order, $refund ) {
+	global $wpdb;
+	$rkey = (string) $refund->get_meta( '_dox_pos_credit_key' );
+	if ( '' !== $rkey ) {
+		return $rkey;
+	}
+	$phones = $wpdb->get_col(
+		$wpdb->prepare(
+			"SELECT DISTINCT phone FROM %i WHERE order_id = %d AND kind = 'return' AND phone <> ''",
+			dox_pos_credit_table(),
+			(int) $order->get_id()
+		)
+	); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	$phones = array_values( array_unique( array_filter( array_map( 'strval', (array) $phones ) ) ) );
+	if ( 1 === count( $phones ) ) {
+		return $phones[0];
+	}
+	if ( count( $phones ) > 1 ) {
+		return new WP_Error( 'dox_pos_saldo_ambiguo', __( 'This order has store credit returns on more than one phone number, so it is not clear which balance to deduct from.', 'dox-pos' ) );
+	}
+	return new WP_Error( 'dox_pos_sin_saldo', __( 'Could not find which customer received this store credit.', 'dox-pos' ) );
+}
+
 function dox_pos_credit_to_money_locked( $order_id, $refund_id, $method ) {
 	$boss = function_exists( 'dox_pos_counter_actor_can' ) && apply_filters( 'dox_pos_counter_pin_active', false )
 		? dox_pos_counter_actor_can( 'manage_woocommerce' )
@@ -1381,28 +1419,39 @@ function dox_pos_credit_to_money_locked( $order_id, $refund_id, $method ) {
 	if ( ! $order instanceof WC_Order ) {
 		return new WP_Error( 'dox_pos_no_pedido', __( 'That order does not exist.', 'dox-pos' ) );
 	}
-	// La clave del saldo vive en el pedido; si un pedido viejo no la guardó, la buscamos en los movimientos o el teléfono.
-	$key = (string) $order->get_meta( '_dox_pos_credit_key' );
-	if ( '' === $key ) {
-		$rets = dox_pos_order_returned_credit_rows( $order->get_id() );
-		if ( $rets ) {
-			$key = (string) $rets[0]['phone'];
-		} else {
-			$key = dox_pos_credit_key( $order->get_billing_phone() );
-		}
+	if ( ! in_array( $order->get_status(), array( 'processing', 'enviado', 'completed' ), true ) || ( 'cod' === $order->get_payment_method() && ! $order->has_status( 'completed' ) ) ) {
+		return new WP_Error( 'dox_pos_no_devolver', __( 'This order is not paid or was already cancelled: its store credit cannot be given back in money.', 'dox-pos' ) );
 	}
-	if ( '' === $key ) {
-		return new WP_Error( 'dox_pos_sin_saldo', __( 'This order has no store credit key.', 'dox-pos' ) );
+	$refund = wc_get_order( $refund_id );
+	if ( ! $refund instanceof WC_Order_Refund || (int) $refund->get_parent_id() !== $order->get_id() ) {
+		return new WP_Error( 'dox_pos_no_devolucion', __( 'That return does not belong to this order.', 'dox-pos' ) );
+	}
+	if ( 'saldo' !== (string) $refund->get_meta( '_dox_pos_refund_method' ) ) {
+		return new WP_Error( 'dox_pos_no_saldo', __( 'That return did not go to store credit.', 'dox-pos' ) );
+	}
+	if ( (int) $refund->get_meta( '_dox_pos_credit_moved' ) > 0 ) {
+		return new WP_Error( 'dox_pos_ya_pasado', __( 'That store credit was already given back in money.', 'dox-pos' ) );
+	}
+	if ( $order->get_meta( '_dox_pos_return_reversed' ) || $refund->get_meta( '_dox_pos_return_reversed' ) ) {
+		return new WP_Error( 'dox_pos_ya_revertido', __( 'This order’s store credit return was already reversed.', 'dox-pos' ) );
+	}
+	// La clave sale del propio reembolso (o de la única fila 'return' de este pedido en devoluciones anteriores).
+	$key = dox_pos_refund_credit_key( $order, $refund );
+	if ( is_wp_error( $key ) ) {
+		return $key;
 	}
 	if ( ! dox_pos_credit_lock( $key ) ) {
 		return new WP_Error( 'dox_pos_ocupado', __( 'That balance is being used on another device. Try again in a moment.', 'dox-pos' ) );
 	}
 	try {
-		// Releemos pedido y reembolso frescos dentro de los dos candados para evitar carreras.
+		// Releemos pedido y reembolso frescos dentro de los dos candados para evitar carreras (p. ej. anulación simultánea).
 		$order  = wc_get_order( $order_id );
 		$refund = wc_get_order( $refund_id );
 		if ( ! $order instanceof WC_Order ) {
 			return new WP_Error( 'dox_pos_no_pedido', __( 'That order does not exist.', 'dox-pos' ) );
+		}
+		if ( ! in_array( $order->get_status(), array( 'processing', 'enviado', 'completed' ), true ) || ( 'cod' === $order->get_payment_method() && ! $order->has_status( 'completed' ) ) ) {
+			return new WP_Error( 'dox_pos_no_devolver', __( 'This order is not paid or was already cancelled: its store credit cannot be given back in money.', 'dox-pos' ) );
 		}
 		if ( ! $refund instanceof WC_Order_Refund || (int) $refund->get_parent_id() !== $order->get_id() ) {
 			return new WP_Error( 'dox_pos_no_devolucion', __( 'That return does not belong to this order.', 'dox-pos' ) );
@@ -1412,6 +1461,36 @@ function dox_pos_credit_to_money_locked( $order_id, $refund_id, $method ) {
 		}
 		if ( (int) $refund->get_meta( '_dox_pos_credit_moved' ) > 0 ) {
 			return new WP_Error( 'dox_pos_ya_pasado', __( 'That store credit was already given back in money.', 'dox-pos' ) );
+		}
+		if ( $order->get_meta( '_dox_pos_return_reversed' ) || $refund->get_meta( '_dox_pos_return_reversed' ) ) {
+			return new WP_Error( 'dox_pos_ya_revertido', __( 'This order’s store credit return was already reversed.', 'dox-pos' ) );
+		}
+		// Si el Mostrador está activo, toda devolución con salida de dinero (efectivo u original) exige turno abierto para cuadrar el cierre Z.
+		$shift = null;
+		if ( in_array( $method, array( 'efectivo', 'original' ), true ) && function_exists( 'dox_pos_counter_on' ) && dox_pos_counter_on() ) {
+			$shift = function_exists( 'dox_pos_counter_open_shift' ) ? dox_pos_counter_open_shift() : null;
+			if ( ! $shift ) {
+				return new WP_Error(
+					'dox_pos_caja_cerrada',
+					'efectivo' === $method ? __( 'Open the till to give cash back.', 'dox-pos' ) : __( 'Open the till before processing a return.', 'dox-pos' )
+				);
+			}
+		}
+		// No se puede sacar efectivo del cajón para un pedido cobrado en otra moneda: descuadraría la gaveta.
+		if ( 'efectivo' === $method ) {
+			$order_cur_up = strtoupper( (string) $order->get_currency() );
+			$till_cur     = strtoupper( (string) dox_pos_currency() );
+			if ( '' !== $order_cur_up && $order_cur_up !== $till_cur ) {
+				return new WP_Error(
+					'dox_pos_moneda_caja',
+					sprintf(
+						/* translators: 1: order currency, 2: till currency */
+						__( 'This order was paid in %1$s and the till is in %2$s: give it back by the same payment method instead of cash from the drawer.', 'dox-pos' ),
+						$order_cur_up,
+						$till_cur
+					)
+				);
+			}
 		}
 		$dec    = dox_pos_decimals( $order->get_currency() );
 		$credit = round( (float) $refund->get_meta( '_dox_pos_credit' ), $dec );
@@ -1431,9 +1510,10 @@ function dox_pos_credit_to_money_locked( $order_id, $refund_id, $method ) {
 		}
 
 		$user = function_exists( 'dox_pos_counter_actor' ) ? dox_pos_counter_actor() : wp_get_current_user();
-		$name = trim( $order->get_formatted_billing_full_name() );
+		// Priorizamos el nombre de la dueña de esa clave de saldo para no pisarlo si el saldo se envió a otro teléfono.
+		$name = dox_pos_credit_name( $key );
 		if ( '' === $name ) {
-			$name = dox_pos_credit_name( $key );
+			$name = trim( $order->get_formatted_billing_full_name() );
 		}
 		$num = $order->get_order_number();
 		/* translators: %s: order number */
@@ -1442,6 +1522,19 @@ function dox_pos_credit_to_money_locked( $order_id, $refund_id, $method ) {
 		if ( ! $row_id ) {
 			return new WP_Error( 'dox_pos_saldo_error', __( 'Could not update the store credit. Try again.', 'dox-pos' ) );
 		}
+
+		// Compensación en caso de fallo tras descontar el saldo: usa 'adjust' y deja rastro visible si también falla.
+		$rollback = function () use ( $key, $name, $credit, $order, $num ) {
+			/* translators: %s: order number */
+			$comp_note = sprintf( __( 'Order #%s: restored store credit after failed refund to money', 'dox-pos' ), $num );
+			$comp_id   = dox_pos_credit_insert( $key, $name, $credit, 'adjust', $order->get_id(), $comp_note );
+			if ( ! $comp_id ) {
+				// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Fallo crítico de compensación financiera: debe quedar en el log del servidor.
+				error_log( sprintf( '[Dox POS] Failed to restore %s store credit to %s after failed credit-to-money on order #%s (ID %d).', $credit, $key, $num, $order->get_id() ) );
+				/* translators: 1: amount, 2: phone number */
+				$order->add_order_note( sprintf( __( 'Warning: the refund to money failed and the automatic restoration of %1$s to store credit (%2$s) also failed. Adjust the customer’s balance manually.', 'dox-pos' ), dox_pos_money( $credit, $order->get_currency() ), dox_pos_credit_phone_label( $key ) ) );
+			}
+		};
 
 		$new_refund = null;
 		$quiet      = function () {
@@ -1467,13 +1560,15 @@ function dox_pos_credit_to_money_locked( $order_id, $refund_id, $method ) {
 			}
 			if ( is_wp_error( $new_refund ) || ! $new_refund instanceof WC_Order_Refund ) {
 				$err = is_wp_error( $new_refund ) ? $new_refund : new WP_Error( 'dox_pos_reembolso_error', __( 'Could not create the money refund. Try again.', 'dox-pos' ) );
-				/* translators: %s: order number */
-				dox_pos_credit_insert( $key, $name, $credit, 'to_money', $order->get_id(), sprintf( __( 'Order #%s: reversed failed refund to money', 'dox-pos' ), $num ) );
+				$rollback();
 				return $err;
 			}
 			$new_refund->update_meta_data( '_dox_pos_refund_method', $method );
 			$new_refund->update_meta_data( '_dox_pos_seller_name', $user ? (string) $user->display_name : '' );
 			$new_refund->update_meta_data( '_dox_pos_from_credit', (int) $refund->get_id() );
+			if ( $shift ) {
+				$new_refund->update_meta_data( '_dox_pos_shift', (int) $shift->id );
+			}
 			$new_refund->save();
 
 			$refund->update_meta_data( '_dox_pos_credit_moved', (int) $new_refund->get_id() );
@@ -1485,9 +1580,33 @@ function dox_pos_credit_to_money_locked( $order_id, $refund_id, $method ) {
 			if ( $new_refund instanceof WC_Order_Refund && $new_refund->get_id() > 0 ) {
 				$new_refund->delete( true );
 			}
-			/* translators: %s: order number */
-			dox_pos_credit_insert( $key, $name, $credit, 'to_money', $order->get_id(), sprintf( __( 'Order #%s: reversed failed refund to money', 'dox-pos' ), $num ) );
+			$rollback();
 			return new WP_Error( 'dox_pos_reembolso_error', $e->getMessage() ? $e->getMessage() : __( 'Could not create the money refund. Try again.', 'dox-pos' ) );
+		}
+
+		// Rebajamos _dox_pos_credit_return_covered en la parte que cubrió esta devolución al saldo,
+		// para que una anulación o reembolso total posterior restaure el saldo correcto vía dox_pos_credit_give_back.
+		$fresh_order = wc_get_order( $order->get_id() );
+		$order       = $fresh_order instanceof WC_Order ? $fresh_order : $order;
+		$cov_prev    = (float) $order->get_meta( '_dox_pos_credit_return_covered' );
+		if ( $cov_prev > 0 ) {
+			$raw_cov = (string) $refund->get_meta( '_dox_pos_credit_return_covered' );
+			if ( '' !== $raw_cov ) {
+				$refund_covered = round( max( 0.0, (float) $raw_cov ), $dec );
+			} else {
+				$used_credit    = dox_pos_order_credit_used( $order );
+				$paid           = (float) $order->get_total() + $used_credit - dox_pos_order_deposit( $order );
+				$refund_covered = ( $used_credit > 0 && $paid > 0 ) ? round( min( $credit, $credit * $used_credit / $paid ), $dec ) : 0.0;
+			}
+			if ( $refund_covered > 0 ) {
+				$new_cov = round( max( 0.0, $cov_prev - $refund_covered ), $dec );
+				if ( $new_cov > 0 ) {
+					$order->update_meta_data( '_dox_pos_credit_return_covered', wc_format_decimal( $new_cov, $dec ) );
+				} else {
+					$order->delete_meta_data( '_dox_pos_credit_return_covered' );
+				}
+				$order->save_meta_data();
+			}
 		}
 
 		// Invalidamos el resumen cacheado del Panel para que los días pasados reflejen la nueva venta neta.

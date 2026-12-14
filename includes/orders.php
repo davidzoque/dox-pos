@@ -1653,10 +1653,15 @@ function dox_pos_format_order( $order ) {
 	// Un abono al saldo (sin nada que entregar) no se "entrega": dice que es un abono. El estado sigue siendo el
 	// mismo para todo lo demás (botones, informes).
 	$credit_returned = function_exists( 'dox_pos_order_credit_returned_total' ) ? dox_pos_order_credit_returned_total( $order ) : 0.0;
+	$refunded        = (float) $order->get_total_refunded();
 	if ( $deposit > 0 && ! $order->get_items() && 'completed' === $status ) {
 		$st[1] = __( 'Deposit', 'dox-pos' );
-	} elseif ( 'completed' === $status && $credit_returned > 0 && 0 === dox_pos_order_units( $order ) ) {
-		$st[1] = __( 'Returned to credit', 'dox-pos' );
+	} elseif ( 'completed' === $status && $order->get_items() && 0 === dox_pos_order_units( $order ) ) {
+		if ( $credit_returned > 0 && $refunded <= 0 ) {
+			$st[1] = __( 'Returned to credit', 'dox-pos' );
+		} elseif ( $refunded > 0 || $credit_returned > 0 ) {
+			$st[1] = _x( 'Returned', 'order status', 'dox-pos' );
+		}
 	}
 	$until = (int) $order->get_meta( '_dox_pos_hold_until' );
 	$hold  = $caja && in_array( $status, array( 'on-hold', 'pending', 'failed' ), true );
@@ -1696,8 +1701,8 @@ function dox_pos_format_order( $order ) {
 		'credit_used'     => dox_pos_order_credit_used( $order ), // Lo que pagó con saldo a favor (no está en el total).
 		'credit_returned' => $credit_returned,                   // Lo acreditado a saldo por devoluciones de este pedido.
 		'deposit'         => $deposit,                           // Lo que abonó a su saldo.
-		'refunded'        => (float) $order->get_total_refunded(), // Lo devuelto en dinero.
-		'net'             => round( (float) $order->get_total() - (float) $order->get_total_refunded(), 2 ), // Lo que quedó de la venta.
+		'refunded'        => $refunded, // Lo devuelto en dinero.
+		'net'             => round( (float) $order->get_total() - $refunded, dox_pos_decimals( $order->get_currency() ) ), // Lo que quedó de la venta.
 		'status'       => $st[0],
 		'label'        => $st[1],
 		'hours_left'   => $hold && $until ? max( 0, (int) ceil( ( $until - time() ) / HOUR_IN_SECONDS ) ) : 0,
@@ -2113,9 +2118,17 @@ function dox_pos_order_detail( $id ) {
 			'real_size'    => (string) $it->get_meta( DOX_POS_REAL_SIZE_ITEM ), // La talla de la pieza que hay que sacar, si se vendió otra de su grupo.
 		);
 	}
-	$discount = dox_pos_order_discount( $order );
-	$boss     = dox_pos_actor_can( 'manage_woocommerce' );
-	$titles   = function_exists( 'dox_pos_counter_payments' ) ? wp_list_pluck( dox_pos_counter_payments(), 'title' ) : array();
+	$discount       = dox_pos_order_discount( $order );
+	$boss           = dox_pos_actor_can( 'manage_woocommerce' );
+	$titles         = function_exists( 'dox_pos_counter_payments' ) ? wp_list_pluck( dox_pos_counter_payments(), 'title' ) : array();
+	$dec            = dox_pos_decimals( $order->get_currency() );
+	$can_move_order = $boss
+		&& in_array( $order->get_status(), array( 'processing', 'enviado', 'completed' ), true )
+		&& ! ( 'cod' === $order->get_payment_method() && ! $order->has_status( 'completed' ) )
+		&& ! $order->get_meta( '_dox_pos_return_reversed' );
+	$rem_refund     = $can_move_order ? round( (float) $order->get_remaining_refund_amount(), $dec ) : 0.0;
+	$order_cur      = $can_move_order && function_exists( 'dox_pos_credit_currency' ) ? dox_pos_credit_currency( $order->get_id() ) : '';
+	$bal_cache      = array();
 	// Lo devuelto: en dinero (el Mostrador o saldo pasado a dinero) o al saldo a favor.
 	$returns = array();
 	foreach ( $order->get_refunds() as $r ) {
@@ -2134,6 +2147,21 @@ function dox_pos_order_detail( $id ) {
 				$method_lbl = dox_pos_refund_method_title( $r, $order, $titles );
 			}
 		}
+		$can_move = false;
+		if ( $can_move_order && 'saldo' === $method && null !== $credit_val && $credit_val > 0 && $moved_to <= 0 && ! $r->get_meta( '_dox_pos_return_reversed' ) ) {
+			$credit_dec = round( $credit_val, $dec );
+			if ( $credit_dec <= $rem_refund + 0.00001 && function_exists( 'dox_pos_refund_credit_key' ) ) {
+				$rkey = dox_pos_refund_credit_key( $order, $r );
+				if ( is_string( $rkey ) && '' !== $rkey ) {
+					if ( ! array_key_exists( $rkey, $bal_cache ) ) {
+						$bal_cache[ $rkey ] = dox_pos_credit_balance( $rkey, $order_cur );
+					}
+					if ( $bal_cache[ $rkey ] + 0.00001 >= $credit_dec ) {
+						$can_move = true;
+					}
+				}
+			}
+		}
 		$returns[] = array(
 			'id'           => (int) $r->get_id(),
 			'date'         => $r->get_date_created() ? $r->get_date_created()->date_i18n( 'd/m H:i' ) : '',
@@ -2146,7 +2174,7 @@ function dox_pos_order_detail( $id ) {
 			'method_label' => $method_lbl,
 			'moved_to'     => $moved_to > 0 ? $moved_to : null,
 			'from_credit'  => $from_credit > 0 ? $from_credit : null,
-			'can_move'     => $boss && 'saldo' === $method && null !== $credit_val && $credit_val > 0 && $moved_to <= 0,
+			'can_move'     => $can_move,
 		);
 	}
 	$ship_method = '';
