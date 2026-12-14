@@ -2,6 +2,12 @@
 
 Every version, newest first. The readme on WordPress.org shows only the recent ones.
 
+= 0.69.0 =
+* New: "Give back in money" on a store-credit return. Store managers can turn a return that went to store credit into a money refund in one step from the order detail: the customer's credit goes down, the sale goes down, and stock is not touched again. Choose how the money left: cash from the drawer (counted in the open shift), the order's own payment method, or "No money went out" for an item that was never actually charged. It is refused when part of that credit was already spent, on cancelled orders, and for cashiers.
+* New: the order detail now shows "Given back" and "Net sale" under the total when an order has money refunds, the same figure Reports use.
+* Improved: a fully returned order that was given back in money now reads "Returned" instead of "Delivered", and Reports keep "No money went out" adjustments apart from money that left by a payment method.
+* Improved: each store-credit return now remembers the phone its credit went to, so later actions always reach the right customer.
+
 = 0.68.0 =
 * New: repeat customer autofill in Sell. Typing a customer phone number shows their previous order count and most recent local shipping address (compatible with both HPOS and classic order storage, excluding cancelled/refunded orders and layaway deposit child orders) with a one-tap "Fill address" button that clears automatically if the phone number is changed.
 * New: sale price field in the register product form (for simple and variable products, validating sale price < regular price, preserving WooCommerce scheduled sale dates when changing the amount, supporting mixed sale prices per size with 0 to clear all, and updating margin and summary previews).

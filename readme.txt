@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.68.0
+Stable tag: 0.69.0
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -120,6 +120,12 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 == Changelog ==
 
+= 0.69.0 =
+* New: "Give back in money" on a store-credit return. Store managers can turn a return that went to store credit into a money refund in one step from the order detail: the customer's credit goes down, the sale goes down, and stock is not touched again. Choose how the money left: cash from the drawer (counted in the open shift), the order's own payment method, or "No money went out" for an item that was never actually charged. It is refused when part of that credit was already spent, on cancelled orders, and for cashiers.
+* New: the order detail now shows "Given back" and "Net sale" under the total when an order has money refunds, the same figure Reports use.
+* Improved: a fully returned order that was given back in money now reads "Returned" instead of "Delivered", and Reports keep "No money went out" adjustments apart from money that left by a payment method.
+* Improved: each store-credit return now remembers the phone its credit went to, so later actions always reach the right customer.
+
 = 0.68.0 =
 * New: repeat customer autofill in Sell. Typing a customer phone number shows their previous order count and most recent local shipping address (compatible with both HPOS and classic order storage, excluding cancelled/refunded orders and layaway deposit child orders) with a one-tap "Fill address" button that clears automatically if the phone number is changed.
 * New: sale price field in the register product form (for simple and variable products, validating sale price < regular price, preserving WooCommerce scheduled sale dates when changing the amount, supporting mixed sale prices per size with 0 to clear all, and updating margin and summary previews).
@@ -151,9 +157,5 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 * Fix: shared stock pools now prevent overselling in the web cart/checkout when two sizes of the same pool are added together, while respecting backorders and the customer's own pending order on payment retry.
 * Fix: hardened register permissions, locks and safety checks (cashier role cannot cancel paid web orders, cash refunds blocked on unpaid COD orders, credit lock taken before card refunds, atomic stock entry cancellation, shift open/close locks, login rate limit per IP and user supporting "+" in emails, and blocking edits on trashed products).
 * Fix: UI and report fixes (90-day report button after 30 days, real-size counts saved when creating new colors, multiple carrier shipping rates preserved, dashboard cache separated by currency, Excel currency format and Total row excluded from autofilter, offline queue preservation on storage errors, and dark-mode select contrast).
-
-= 0.65.0 =
-* New: in "Edit this product" in the register, a color the product already has can now be tapped to change it or remove it, just like sizes. Change it for another color (from the list or typed, with its shade): every size of that color keeps its SKU, price, stock, photos, shared stock pool and sales history. Remove it: before deleting, it says how many units leave the stock and whether that color has past sales, asks to confirm, and logs the units in the stock ledger. It cannot remove the last color of a product, nor a color that is in an open layaway or order, and if the units change while the notice is open nothing is deleted.
-* Technical: new POST /products/{id}/color {action: change|preview|remove, from, to or to_name, to_hex, confirm} with the same permission as editing a product (dox_pos_color_edit(), dox_pos_color_change(), dox_pos_color_remove()). Changing a color also updates _dox_pos_pool keys to the new color slug; removing sets stock to 0 through the stock ledger (note "Color removed") before deleting variations and restores units if anything fails. New actions dox_pos_color_changed( $product_id, $from_term_id, $to_term_id ) and dox_pos_color_removed( $product_id, $term_id ).
 
 Full changelog: https://help.doxstudio.com/dox-pos-changelog/
