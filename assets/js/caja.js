@@ -2042,13 +2042,13 @@
 			wa();
 		} else if (p.status === "por_enviar") {
 			btn(__("Mark as shipped", "dox-pos"), false, () => modalEnvio(p));
-			// Ya pagado: anularlo no devuelve el dinero, y si ya tiene devolución (a saldo o en dinero) no se puede cancelar.
-			if (!(p.credit_returned > 0) && !(p.refunded > 0)) btn(__("Cancel", "dox-pos"), true, () => confirmar(sprintf(p.paid && !p.cod ? __("Cancel order #%s? The stock goes back. What they paid is not refunded here: give it back yourself if needed.", "dox-pos") : __("Cancel order #%s? The stock goes back.", "dox-pos"), p.number), () => accion(p, "cancel")));
+			// Ya pagado: anularlo no devuelve el dinero; si tiene devolución al saldo o ya no quedan unidades, no se ofrece cancelar.
+			if (!(p.credit_returned > 0) && !p.all_returned) btn(__("Cancel", "dox-pos"), true, () => confirmar(sprintf(p.paid && !p.cod ? __("Cancel order #%s? The stock goes back. What they paid is not refunded here: give it back yourself if needed.", "dox-pos") : __("Cancel order #%s? The stock goes back.", "dox-pos"), p.number), () => accion(p, "cancel")));
 			wa();
 		} else if (p.status === "enviado") {
 			btn(__("Mark as delivered", "dox-pos"), false, () => confirmar(sprintf(__("Mark order #%s as delivered? The order is closed.", "dox-pos"), p.number), () => accion(p, "delivered")));
-			// Anular algo ya enviado solo lo puede quien administra (el servidor lo exige igual); tampoco se ofrece si ya hubo devolución.
-			if (cfg.credit && cfg.credit.manage && !(p.credit_returned > 0) && !(p.refunded > 0)) btn(__("Cancel", "dox-pos"), true, () => confirmar(sprintf(p.paid && !p.cod ? __("Cancel order #%s? It was already shipped. The stock goes back. What they paid is not refunded here: give it back yourself if needed.", "dox-pos") : __("Cancel order #%s? It was already shipped. The stock goes back.", "dox-pos"), p.number), () => accion(p, "cancel")));
+			// Anular algo ya enviado solo lo puede quien administra (el servidor lo exige igual); tampoco si tiene devolución al saldo o ya no quedan unidades.
+			if (cfg.credit && cfg.credit.manage && !(p.credit_returned > 0) && !p.all_returned) btn(__("Cancel", "dox-pos"), true, () => confirmar(sprintf(p.paid && !p.cod ? __("Cancel order #%s? It was already shipped. The stock goes back. What they paid is not refunded here: give it back yourself if needed.", "dox-pos") : __("Cancel order #%s? It was already shipped. The stock goes back.", "dox-pos"), p.number), () => accion(p, "cancel")));
 			wa();
 		}
 	}

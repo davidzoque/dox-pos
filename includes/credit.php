@@ -283,8 +283,15 @@ function dox_pos_credit_unlock( $key ) {
 
 /**
  * El texto de un tipo de movimiento.
+ *
+ * @param string     $kind   Tipo de movimiento.
+ * @param float|null $amount Monto (opcional: distingue una compensación positiva de 'to_money').
+ * @return string
  */
-function dox_pos_credit_kind_label( $kind ) {
+function dox_pos_credit_kind_label( $kind, $amount = null ) {
+	if ( 'to_money' === $kind && null !== $amount && (float) $amount > 0 ) {
+		return __( 'Store credit restored', 'dox-pos' );
+	}
 	$labels = array(
 		'deposit'  => __( 'Deposit', 'dox-pos' ),
 		'return'   => __( 'Return or exchange', 'dox-pos' ),
@@ -522,7 +529,7 @@ function dox_pos_credit_history( $key ) {
 			'id'      => (int) $r->id,
 			'date'    => wp_date( $fmt, strtotime( $r->created . ' UTC' ) ),
 			'kind'    => (string) $r->kind,
-			'label'   => dox_pos_credit_kind_label( $r->kind ),
+			'label'   => dox_pos_credit_kind_label( $r->kind, (float) $r->amount ),
 			'amount'  => round( (float) $r->amount, $dec ),
 			'balance' => round( $run, $dec ),
 			'note'    => (string) $r->note,
@@ -1523,11 +1530,12 @@ function dox_pos_credit_to_money_locked( $order_id, $refund_id, $method ) {
 			return new WP_Error( 'dox_pos_saldo_error', __( 'Could not update the store credit. Try again.', 'dox-pos' ) );
 		}
 
-		// Compensación en caso de fallo tras descontar el saldo: usa 'adjust' y deja rastro visible si también falla.
+		// Compensación en caso de fallo tras descontar el saldo: usa 'to_money' con monto positivo para que
+		// dox_pos_order_returned_credit_rows siga neteando 'return' + 'to_money', y deja rastro si también falla.
 		$rollback = function () use ( $key, $name, $credit, $order, $num ) {
 			/* translators: %s: order number */
 			$comp_note = sprintf( __( 'Order #%s: restored store credit after failed refund to money', 'dox-pos' ), $num );
-			$comp_id   = dox_pos_credit_insert( $key, $name, $credit, 'adjust', $order->get_id(), $comp_note );
+			$comp_id   = dox_pos_credit_insert( $key, $name, $credit, 'to_money', $order->get_id(), $comp_note );
 			if ( ! $comp_id ) {
 				// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Fallo crítico de compensación financiera: debe quedar en el log del servidor.
 				error_log( sprintf( '[Dox POS] Failed to restore %s store credit to %s after failed credit-to-money on order #%s (ID %d).', $credit, $key, $num, $order->get_id() ) );

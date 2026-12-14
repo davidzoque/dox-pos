@@ -1373,6 +1373,7 @@ return array(
 		'Store credit in another currency: %s' => 'Saldo a favor en otra moneda: %s',
 		'Store credit is kept by phone number: write the customer’s phone.' => 'El saldo a favor se lleva por teléfono: escribe el del cliente.',
 		'Store credit left' => 'Saldo a favor que queda',
+		'Store credit restored' => 'Saldo a favor restaurado',
 		'Store credit saved' => 'Saldo a favor guardado',
 		'Store pickup' => 'Recoger en tienda',
 		'Stripe Terminal card readers and a second-monitor customer display.' => 'Datáfonos Stripe Terminal y pantalla para el cliente en un segundo monitor.',

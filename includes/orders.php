@@ -1654,9 +1654,10 @@ function dox_pos_format_order( $order ) {
 	// mismo para todo lo demás (botones, informes).
 	$credit_returned = function_exists( 'dox_pos_order_credit_returned_total' ) ? dox_pos_order_credit_returned_total( $order ) : 0.0;
 	$refunded        = (float) $order->get_total_refunded();
+	$all_returned    = (bool) $order->get_items() && 0 === dox_pos_order_units( $order );
 	if ( $deposit > 0 && ! $order->get_items() && 'completed' === $status ) {
 		$st[1] = __( 'Deposit', 'dox-pos' );
-	} elseif ( 'completed' === $status && $order->get_items() && 0 === dox_pos_order_units( $order ) ) {
+	} elseif ( 'completed' === $status && $all_returned ) {
 		if ( $credit_returned > 0 && $refunded <= 0 ) {
 			$st[1] = __( 'Returned to credit', 'dox-pos' );
 		} elseif ( $refunded > 0 || $credit_returned > 0 ) {
@@ -1700,6 +1701,7 @@ function dox_pos_format_order( $order ) {
 		'total'           => (float) $order->get_total(),
 		'credit_used'     => dox_pos_order_credit_used( $order ), // Lo que pagó con saldo a favor (no está en el total).
 		'credit_returned' => $credit_returned,                   // Lo acreditado a saldo por devoluciones de este pedido.
+		'all_returned'    => $all_returned,                      // Si tenía productos y ya se devolvieron todas las unidades.
 		'deposit'         => $deposit,                           // Lo que abonó a su saldo.
 		'refunded'        => $refunded, // Lo devuelto en dinero.
 		'net'             => round( (float) $order->get_total() - $refunded, dox_pos_decimals( $order->get_currency() ) ), // Lo que quedó de la venta.

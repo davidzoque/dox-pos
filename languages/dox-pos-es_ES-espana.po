@@ -7415,6 +7415,9 @@ msgstr "Escribe tu PIN para enviar los registros en espera."
 msgid "Given back in money"
 msgstr "Devuelto en dinero"
 
+msgid "Store credit restored"
+msgstr "Saldo a favor restaurado"
+
 msgid "Choose how the money went out."
 msgstr "Elige cómo salió el dinero."
 
