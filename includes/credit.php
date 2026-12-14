@@ -33,7 +33,8 @@ if ( ! defined( 'ABSPATH' ) ) {
  * para que aparezca también al subir el archivo sin pasar por la activación.
  *
  * kind: deposit (abono), return (cambio o devolución), use (pagó con saldo), restore (volvió el saldo
- * de un pedido anulado o devuelto), reversal (se anuló un abono), adjust (ajuste a mano).
+ * de un pedido anulado o devuelto), reversal (se anuló un abono), to_money (saldo de devolución pasado a dinero),
+ * adjust (ajuste a mano).
  */
 const DOX_POS_CREDIT_DB = '3';
 add_action( 'init', 'dox_pos_credit_maybe_install', 21 );
@@ -191,7 +192,7 @@ function dox_pos_credit_name( $key ) {
  * @param string $key      La clienta.
  * @param string $name     Su nombre (puede ir vacío: se queda el último).
  * @param float  $amount   Con signo: positivo entra al saldo, negativo sale.
- * @param string $kind     deposit | return | use | restore | reversal | adjust.
+ * @param string $kind     deposit | return | use | restore | reversal | to_money | adjust.
  * @param int    $order_id El pedido, si lo hay.
  * @param string $note     El detalle.
  * @return int El id del movimiento (0 si no se pudo).
@@ -290,6 +291,7 @@ function dox_pos_credit_kind_label( $kind ) {
 		'use'      => __( 'Used in a sale', 'dox-pos' ),
 		'restore'  => __( 'Given back (order cancelled or returned)', 'dox-pos' ),
 		'reversal' => __( 'Deposit cancelled', 'dox-pos' ),
+		'to_money' => __( 'Given back in money', 'dox-pos' ),
 		'adjust'   => __( 'Adjustment', 'dox-pos' ),
 	);
 	return $labels[ $kind ] ?? $kind;
@@ -726,6 +728,9 @@ function dox_pos_order_store_credit_used( $order ) {
 function dox_pos_order_credit_returned_total( $order ) {
 	$sum = 0.0;
 	foreach ( $order->get_refunds() as $r ) {
+		if ( (int) $r->get_meta( '_dox_pos_credit_moved' ) > 0 ) {
+			continue; // Ya se pasó a devolución en dinero: no sigue contando como saldo a favor.
+		}
 		// Cuenta tanto devoluciones directas al saldo ('saldo') como la parte de saldo devuelta en un reembolso del Mostrador.
 		$sum += max( 0.0, (float) $r->get_meta( '_dox_pos_credit' ) );
 	}
@@ -764,7 +769,8 @@ function dox_pos_order_layaway_deps_already_out( $order ) {
 }
 
 /**
- * Acreditaciones de devolución a saldo (kind = 'return') vivas en la tabla de saldo para un pedido, agrupadas por clienta y moneda.
+ * Acreditaciones de devolución a saldo vivas en la tabla de saldo para un pedido, agrupadas por clienta y moneda.
+ * Descuenta las que ya se pasaron a dinero (kind = 'to_money') para no revertirlas dos veces.
  *
  * @param int $order_id El pedido.
  * @return array<int,array{phone:string,currency:string,amount:float}>
@@ -777,9 +783,9 @@ function dox_pos_order_returned_credit_rows( $order_id ) {
 	}
 	$has_cur = version_compare( (string) get_option( 'dox_pos_credit_db', '0' ), '2', '>=' );
 	if ( $has_cur ) {
-		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT phone, currency, SUM(amount) AS total FROM %i WHERE order_id = %d AND kind = 'return' GROUP BY phone, currency HAVING SUM(amount) > 0.00001", dox_pos_credit_table(), $order_id ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT phone, currency, SUM(amount) AS total FROM %i WHERE order_id = %d AND kind IN ('return', 'to_money') GROUP BY phone, currency HAVING SUM(amount) > 0.00001", dox_pos_credit_table(), $order_id ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	} else {
-		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT phone, '' AS currency, SUM(amount) AS total FROM %i WHERE order_id = %d AND kind = 'return' GROUP BY phone HAVING SUM(amount) > 0.00001", dox_pos_credit_table(), $order_id ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT phone, '' AS currency, SUM(amount) AS total FROM %i WHERE order_id = %d AND kind IN ('return', 'to_money') GROUP BY phone HAVING SUM(amount) > 0.00001", dox_pos_credit_table(), $order_id ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	}
 	$out = array();
 	foreach ( (array) $rows as $r ) {
@@ -1332,6 +1338,184 @@ function dox_pos_credit_return_locked( $order_id, $lines, $args ) {
 	);
 }
 
+/**
+ * Convierte una devolución previa al saldo a favor en una devolución en dinero (o ajuste sin salida de dinero):
+ * baja el saldo de la clienta, crea el reembolso en WooCommerce sin tocar inventario ni cambiar el pedido a
+ * Reembolsado, y marca la devolución original como movida para no contarla dos veces.
+ *
+ * @param int    $order_id  El pedido.
+ * @param int    $refund_id El reembolso original que acreditó saldo a favor.
+ * @param string $method    efectivo | original | none.
+ * @return array|WP_Error
+ */
+function dox_pos_credit_to_money( $order_id, $refund_id, $method ) {
+	global $wpdb;
+	$order_id  = (int) $order_id;
+	$refund_id = (int) $refund_id;
+	$method    = (string) $method;
+	if ( ! in_array( $method, array( 'efectivo', 'original', 'none' ), true ) ) {
+		return new WP_Error( 'dox_pos_metodo', __( 'Choose how the money went out.', 'dox-pos' ) );
+	}
+	if ( $order_id <= 0 || $refund_id <= 0 ) {
+		return new WP_Error( 'dox_pos_no_devolucion', __( 'That return does not exist.', 'dox-pos' ) );
+	}
+	$lock = 'dox_pos_refund_' . $order_id; // El mismo candado de las devoluciones.
+	if ( ! $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $lock ) ) ) {
+		return new WP_Error( 'dox_pos_ocupado', __( 'That order is being returned on another device. Try again in a moment.', 'dox-pos' ) );
+	}
+	try {
+		return dox_pos_credit_to_money_locked( $order_id, $refund_id, $method );
+	} finally {
+		$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+	}
+}
+
+function dox_pos_credit_to_money_locked( $order_id, $refund_id, $method ) {
+	$boss = function_exists( 'dox_pos_counter_actor_can' ) && apply_filters( 'dox_pos_counter_pin_active', false )
+		? dox_pos_counter_actor_can( 'manage_woocommerce' )
+		: current_user_can( 'manage_woocommerce' );
+	if ( ! $boss ) {
+		return new WP_Error( 'dox_pos_sin_permiso', __( 'Only administrators and shop managers can do this.', 'dox-pos' ), array( 'status' => 403 ) );
+	}
+	$order = wc_get_order( $order_id );
+	if ( ! $order instanceof WC_Order ) {
+		return new WP_Error( 'dox_pos_no_pedido', __( 'That order does not exist.', 'dox-pos' ) );
+	}
+	// La clave del saldo vive en el pedido; si un pedido viejo no la guardó, la buscamos en los movimientos o el teléfono.
+	$key = (string) $order->get_meta( '_dox_pos_credit_key' );
+	if ( '' === $key ) {
+		$rets = dox_pos_order_returned_credit_rows( $order->get_id() );
+		if ( $rets ) {
+			$key = (string) $rets[0]['phone'];
+		} else {
+			$key = dox_pos_credit_key( $order->get_billing_phone() );
+		}
+	}
+	if ( '' === $key ) {
+		return new WP_Error( 'dox_pos_sin_saldo', __( 'This order has no store credit key.', 'dox-pos' ) );
+	}
+	if ( ! dox_pos_credit_lock( $key ) ) {
+		return new WP_Error( 'dox_pos_ocupado', __( 'That balance is being used on another device. Try again in a moment.', 'dox-pos' ) );
+	}
+	try {
+		// Releemos pedido y reembolso frescos dentro de los dos candados para evitar carreras.
+		$order  = wc_get_order( $order_id );
+		$refund = wc_get_order( $refund_id );
+		if ( ! $order instanceof WC_Order ) {
+			return new WP_Error( 'dox_pos_no_pedido', __( 'That order does not exist.', 'dox-pos' ) );
+		}
+		if ( ! $refund instanceof WC_Order_Refund || (int) $refund->get_parent_id() !== $order->get_id() ) {
+			return new WP_Error( 'dox_pos_no_devolucion', __( 'That return does not belong to this order.', 'dox-pos' ) );
+		}
+		if ( 'saldo' !== (string) $refund->get_meta( '_dox_pos_refund_method' ) ) {
+			return new WP_Error( 'dox_pos_no_saldo', __( 'That return did not go to store credit.', 'dox-pos' ) );
+		}
+		if ( (int) $refund->get_meta( '_dox_pos_credit_moved' ) > 0 ) {
+			return new WP_Error( 'dox_pos_ya_pasado', __( 'That store credit was already given back in money.', 'dox-pos' ) );
+		}
+		$dec    = dox_pos_decimals( $order->get_currency() );
+		$credit = round( (float) $refund->get_meta( '_dox_pos_credit' ), $dec );
+		if ( $credit <= 0 ) {
+			return new WP_Error( 'dox_pos_sin_monto', __( 'That return did not add store credit.', 'dox-pos' ) );
+		}
+		$rem = round( (float) $order->get_remaining_refund_amount(), $dec );
+		if ( $credit > $rem + 0.00001 ) {
+			/* translators: 1: amount of the credit return, 2: remaining refundable amount on the order */
+			return new WP_Error( 'dox_pos_supera_pedido', sprintf( __( 'This return is for %1$s, but only %2$s can still be refunded on this order.', 'dox-pos' ), dox_pos_money( $credit, $order->get_currency() ), dox_pos_money( max( 0.0, $rem ), $order->get_currency() ) ) );
+		}
+		$order_cur = dox_pos_credit_currency( $order->get_id() );
+		$balance   = dox_pos_credit_balance( $key, $order_cur );
+		if ( $balance + 0.00001 < $credit ) {
+			/* translators: 1: amount of the credit return, 2: customer's current balance */
+			return new WP_Error( 'dox_pos_saldo_usado', sprintf( __( 'Part of this store credit (%1$s) was already used: the customer’s balance is %2$s, so it cannot be given back in money.', 'dox-pos' ), dox_pos_money( $credit, $order->get_currency() ), dox_pos_money( $balance, $order->get_currency() ) ) );
+		}
+
+		$user = function_exists( 'dox_pos_counter_actor' ) ? dox_pos_counter_actor() : wp_get_current_user();
+		$name = trim( $order->get_formatted_billing_full_name() );
+		if ( '' === $name ) {
+			$name = dox_pos_credit_name( $key );
+		}
+		$num = $order->get_order_number();
+		/* translators: %s: order number */
+		$credit_note = sprintf( __( 'Order #%s: given back in money instead of store credit', 'dox-pos' ), $num );
+		$row_id      = dox_pos_credit_insert( $key, $name, -$credit, 'to_money', $order->get_id(), $credit_note );
+		if ( ! $row_id ) {
+			return new WP_Error( 'dox_pos_saldo_error', __( 'Could not update the store credit. Try again.', 'dox-pos' ) );
+		}
+
+		$new_refund = null;
+		$quiet      = function () {
+			return false;
+		};
+		try {
+			add_filter( 'woocommerce_email_enabled_customer_refunded_order', $quiet );
+			add_filter( 'woocommerce_order_fully_refunded_status', $quiet );
+			try {
+				$new_refund = wc_create_refund(
+					array(
+						'order_id'       => $order->get_id(),
+						'amount'         => $credit,
+						'reason'         => __( 'Store credit given back in money', 'dox-pos' ),
+						'line_items'     => array(),
+						'restock_items'  => false,
+						'refund_payment' => false,
+					)
+				);
+			} finally {
+				remove_filter( 'woocommerce_email_enabled_customer_refunded_order', $quiet );
+				remove_filter( 'woocommerce_order_fully_refunded_status', $quiet );
+			}
+			if ( is_wp_error( $new_refund ) || ! $new_refund instanceof WC_Order_Refund ) {
+				$err = is_wp_error( $new_refund ) ? $new_refund : new WP_Error( 'dox_pos_reembolso_error', __( 'Could not create the money refund. Try again.', 'dox-pos' ) );
+				/* translators: %s: order number */
+				dox_pos_credit_insert( $key, $name, $credit, 'to_money', $order->get_id(), sprintf( __( 'Order #%s: reversed failed refund to money', 'dox-pos' ), $num ) );
+				return $err;
+			}
+			$new_refund->update_meta_data( '_dox_pos_refund_method', $method );
+			$new_refund->update_meta_data( '_dox_pos_seller_name', $user ? (string) $user->display_name : '' );
+			$new_refund->update_meta_data( '_dox_pos_from_credit', (int) $refund->get_id() );
+			$new_refund->save();
+
+			$refund->update_meta_data( '_dox_pos_credit_moved', (int) $new_refund->get_id() );
+			if ( ! $refund->save() ) {
+				throw new Exception( esc_html__( 'Could not link the original return.', 'dox-pos' ) );
+			}
+		} catch ( Throwable $e ) {
+			// Si algo falló tras descontar el saldo, deshacemos el reembolso nuevo y devolvemos el saldo.
+			if ( $new_refund instanceof WC_Order_Refund && $new_refund->get_id() > 0 ) {
+				$new_refund->delete( true );
+			}
+			/* translators: %s: order number */
+			dox_pos_credit_insert( $key, $name, $credit, 'to_money', $order->get_id(), sprintf( __( 'Order #%s: reversed failed refund to money', 'dox-pos' ), $num ) );
+			return new WP_Error( 'dox_pos_reembolso_error', $e->getMessage() ? $e->getMessage() : __( 'Could not create the money refund. Try again.', 'dox-pos' ) );
+		}
+
+		// Invalidamos el resumen cacheado del Panel para que los días pasados reflejen la nueva venta neta.
+		update_option( 'dox_pos_dash_ver', (int) get_option( 'dox_pos_dash_ver', 0 ) + 1, false );
+		$new_balance = dox_pos_credit_balance( $key, $order_cur );
+	} finally {
+		dox_pos_credit_unlock( $key );
+	}
+
+	$how_map = array(
+		'efectivo' => __( 'cash from the drawer', 'dox-pos' ),
+		'original' => __( 'same payment method', 'dox-pos' ),
+		'none'     => __( 'no money went out (never charged)', 'dox-pos' ),
+	);
+	/* translators: 1: amount, 2: user, 3: how the money went out */
+	$order->add_order_note( sprintf( __( 'Store credit given back in money: %1$s by %2$s (%3$s).', 'dox-pos' ), dox_pos_money( $credit, $order->get_currency() ), $user ? (string) $user->display_name : '', $how_map[ $method ] ) );
+
+	return array(
+		'refund'      => (int) $new_refund->get_id(),
+		'from_credit' => (int) $refund->get_id(),
+		'amount'      => $credit,
+		'method'      => $method,
+		'balance'     => $new_balance,
+		'name'        => $name,
+		'phone'       => dox_pos_credit_phone_label( $key ),
+	);
+}
+
 /* =====================================================================
  * El mensaje a la clienta
  * ===================================================================== */
@@ -1365,6 +1549,24 @@ function dox_pos_credit_routes() {
 	register_rest_route( $ns, '/credit/customer', array( 'methods' => WP_REST_Server::READABLE, 'callback' => 'dox_pos_rest_credit_customer', 'permission_callback' => 'dox_pos_rest_history_permission' ) );
 	register_rest_route( $ns, '/credit/adjust', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_credit_adjust', 'permission_callback' => 'dox_pos_rest_history_permission' ) );
 	register_rest_route( $ns, '/orders/(?P<id>\d+)/credit', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_credit_return', 'permission_callback' => $perm ) );
+	register_rest_route( $ns, '/orders/(?P<id>\d+)/credit-to-money', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_credit_to_money', 'permission_callback' => 'dox_pos_rest_credit_manage_permission' ) );
+}
+
+/**
+ * Permiso de administración de tienda para acciones de saldo reservadas a administradores y gerentes (no cajeros).
+ *
+ * @param WP_REST_Request|null $request La petición.
+ * @return true|WP_Error
+ */
+function dox_pos_rest_credit_manage_permission( $request = null ) {
+	$ok = dox_pos_rest_permission( $request );
+	if ( true !== $ok ) {
+		return $ok;
+	}
+	if ( ! dox_pos_actor_can( 'manage_woocommerce' ) ) {
+		return new WP_Error( 'dox_pos_sin_permiso', __( 'Only administrators and shop managers can do this.', 'dox-pos' ), array( 'status' => 403 ) );
+	}
+	return true;
 }
 
 function dox_pos_rest_credit_lookup( WP_REST_Request $request ) {
@@ -1402,6 +1604,26 @@ function dox_pos_rest_credit_return( WP_REST_Request $request ) {
 	}
 	$b = (array) $request->get_json_params();
 	$r = dox_pos_credit_return( $order->get_id(), (array) ( $b['lines'] ?? array() ), $b );
+	if ( is_wp_error( $r ) ) {
+		return dox_pos_rest_out( $r );
+	}
+	$r['order'] = dox_pos_format_order( wc_get_order( $order->get_id() ) );
+	return rest_ensure_response( $r );
+}
+
+/**
+ * Pasar a dinero una devolución que había quedado en saldo a favor: solo administradores y gerentes.
+ *
+ * @param WP_REST_Request $request La petición.
+ * @return WP_REST_Response|WP_Error
+ */
+function dox_pos_rest_credit_to_money( WP_REST_Request $request ) {
+	$order = dox_pos_get_own_order( (int) $request['id'] );
+	if ( is_wp_error( $order ) ) {
+		return dox_pos_rest_out( $order );
+	}
+	$b = (array) $request->get_json_params();
+	$r = dox_pos_credit_to_money( $order->get_id(), (int) ( $b['refund'] ?? 0 ), sanitize_key( (string) ( $b['method'] ?? '' ) ) );
 	if ( is_wp_error( $r ) ) {
 		return dox_pos_rest_out( $r );
 	}

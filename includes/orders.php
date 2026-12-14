@@ -1697,6 +1697,7 @@ function dox_pos_format_order( $order ) {
 		'credit_returned' => $credit_returned,                   // Lo acreditado a saldo por devoluciones de este pedido.
 		'deposit'         => $deposit,                           // Lo que abonó a su saldo.
 		'refunded'        => (float) $order->get_total_refunded(), // Lo devuelto en dinero.
+		'net'             => round( (float) $order->get_total() - (float) $order->get_total_refunded(), 2 ), // Lo que quedó de la venta.
 		'status'       => $st[0],
 		'label'        => $st[1],
 		'hours_left'   => $hold && $until ? max( 0, (int) ceil( ( $until - time() ) / HOUR_IN_SECONDS ) ) : 0,
@@ -2113,17 +2114,39 @@ function dox_pos_order_detail( $id ) {
 		);
 	}
 	$discount = dox_pos_order_discount( $order );
-	// Lo devuelto: en dinero (el Mostrador) o al saldo a favor.
+	$boss     = dox_pos_actor_can( 'manage_woocommerce' );
+	$titles   = function_exists( 'dox_pos_counter_payments' ) ? wp_list_pluck( dox_pos_counter_payments(), 'title' ) : array();
+	// Lo devuelto: en dinero (el Mostrador o saldo pasado a dinero) o al saldo a favor.
 	$returns = array();
 	foreach ( $order->get_refunds() as $r ) {
-		$credit    = (string) $r->get_meta( '_dox_pos_credit' );
+		$credit      = (string) $r->get_meta( '_dox_pos_credit' );
+		$credit_val  = '' !== $credit ? (float) $credit : null;
+		$method      = (string) $r->get_meta( '_dox_pos_refund_method' );
+		$moved_to    = (int) $r->get_meta( '_dox_pos_credit_moved' );
+		$from_credit = (int) $r->get_meta( '_dox_pos_from_credit' );
+		$method_lbl  = '';
+		if ( $from_credit > 0 ) {
+			if ( 'none' === $method ) {
+				$method_lbl = __( 'No money went out', 'dox-pos' );
+			} elseif ( 'efectivo' === $method ) {
+				$method_lbl = $titles['efectivo'] ?? __( 'Cash', 'dox-pos' );
+			} elseif ( function_exists( 'dox_pos_refund_method_title' ) ) {
+				$method_lbl = dox_pos_refund_method_title( $r, $order, $titles );
+			}
+		}
 		$returns[] = array(
-			'date'   => $r->get_date_created() ? $r->get_date_created()->date_i18n( 'd/m H:i' ) : '',
-			'amount' => (float) $r->get_amount(),
-			'credit' => '' !== $credit ? (float) $credit : null,
-			'fee'    => '' !== (string) $r->get_meta( '_dox_pos_credit_fee' ) ? (float) $r->get_meta( '_dox_pos_credit_fee' ) : null,
-			'units'  => array_sum( array_map( fn( $i ) => abs( (int) $i->get_quantity() ), $r->get_items() ) ),
-			'reason' => (string) $r->get_reason(),
+			'id'           => (int) $r->get_id(),
+			'date'         => $r->get_date_created() ? $r->get_date_created()->date_i18n( 'd/m H:i' ) : '',
+			'amount'       => (float) $r->get_amount(),
+			'credit'       => $credit_val,
+			'fee'          => '' !== (string) $r->get_meta( '_dox_pos_credit_fee' ) ? (float) $r->get_meta( '_dox_pos_credit_fee' ) : null,
+			'units'        => array_sum( array_map( fn( $i ) => abs( (int) $i->get_quantity() ), $r->get_items() ) ),
+			'reason'       => (string) $r->get_reason(),
+			'method'       => $method,
+			'method_label' => $method_lbl,
+			'moved_to'     => $moved_to > 0 ? $moved_to : null,
+			'from_credit'  => $from_credit > 0 ? $from_credit : null,
+			'can_move'     => $boss && 'saldo' === $method && null !== $credit_val && $credit_val > 0 && $moved_to <= 0,
 		);
 	}
 	$ship_method = '';
@@ -2154,7 +2177,6 @@ function dox_pos_order_detail( $id ) {
 	$until = (int) $order->get_meta( '_dox_pos_hold_until' );
 	/* translators: PHP date format: https://wordpress.org/documentation/article/customize-date-and-time-format/ */
 	$fmt   = _x( 'F j, G:i', 'date and time format', 'dox-pos' );
-	$boss  = dox_pos_actor_can( 'manage_woocommerce' );
 	return array_merge(
 		$f,
 		array(

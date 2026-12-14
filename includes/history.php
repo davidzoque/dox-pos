@@ -464,11 +464,13 @@ function dox_pos_history_refunds( $range ) {
 		if ( ! $parent instanceof WC_Order ) {
 			continue;
 		}
-		$out[] = array(
+		$no_out = 'none' === (string) $r->get_meta( '_dox_pos_refund_method' );
+		$out[]  = array(
 			'day'    => $r->get_date_created() ? $r->get_date_created()->date_i18n( 'Y-m-d' ) : $range['from'],
 			'amount' => $amount,
-			// Del cajón, en efectivo; si no, por la forma de pago con que se pagó.
-			'method' => dox_pos_refund_method_title( $r, $parent, $titles ),
+			// Del cajón, en efectivo; sin salida de dinero, vacío; si no, por la forma de pago con que se pagó.
+			'method' => $no_out ? '' : dox_pos_refund_method_title( $r, $parent, $titles ),
+			'no_out' => $no_out,
 			'order'  => $parent->get_order_number(),
 		);
 	}
@@ -481,6 +483,9 @@ function dox_pos_history_refunds( $range ) {
  */
 function dox_pos_refund_method_title( $refund, $parent, $titles ) {
 	$m = (string) $refund->get_meta( '_dox_pos_refund_method' );
+	if ( 'none' === $m ) {
+		return '';
+	}
 	if ( 'efectivo' === $m ) {
 		return $titles['efectivo'] ?? __( 'Cash', 'dox-pos' );
 	}
@@ -575,7 +580,7 @@ function dox_pos_history_sales( $from, $to, $seller = 0, $limit = 300, $include_
 	$losses    = dox_pos_can_see_losses(); // Las pérdidas anotadas en los pedidos: también solo para quien administra.
 	// sold: lo vendido, ya sin lo devuelto en dinero. credit_used: lo que se pagó con saldo a favor (no
 	// suma: contó cuando entró como abono o cuando se pagó la venta devuelta). deposits: lo que entró como abono.
-	$t         = array( 'orders' => 0, 'units' => 0, 'sold' => 0.0, 'avg' => 0.0, 'pending_n' => 0, 'pending' => 0.0, 'cancelled_n' => 0, 'refunded' => 0.0, 'credit_used' => 0.0, 'deposits' => 0.0 );
+	$t         = array( 'orders' => 0, 'units' => 0, 'sold' => 0.0, 'avg' => 0.0, 'pending_n' => 0, 'pending' => 0.0, 'cancelled_n' => 0, 'refunded' => 0.0, 'refunded_no_out' => 0.0, 'credit_used' => 0.0, 'deposits' => 0.0 );
 	if ( $see ) {
 		// La ganancia suma solo las ventas con el costo de todas sus líneas; las que no lo tienen se cuentan aparte.
 		$t += array( 'cost' => 0.0, 'profit' => 0.0, 'revenue' => 0.0, 'margin' => null, 'profit_n' => 0, 'no_cost_n' => 0 );
@@ -670,6 +675,13 @@ function dox_pos_history_sales( $from, $to, $seller = 0, $limit = 300, $include_
 				$t['units']       += $units;
 				$t['sold']        += $net;
 				$t['refunded']    += $refunded;
+				if ( $refunded > 0 ) {
+					foreach ( $o->get_refunds() as $ref ) {
+						if ( 'none' === (string) $ref->get_meta( '_dox_pos_refund_method' ) ) {
+							$t['refunded_no_out'] += abs( (float) $ref->get_amount() );
+						}
+					}
+				}
 				$t['credit_used'] += $credit;
 				$t['deposits']    += $deposit;
 				if ( $losses && $loss > 0 ) {
@@ -757,7 +769,7 @@ function dox_pos_history_cash( $from, $to, $include_pending = true ) {
 	$losses    = dox_pos_can_see_losses();
 	$days      = array();
 	$methods   = array();
-	$t         = array( 'orders' => 0, 'sold' => 0.0, 'cashed' => 0.0, 'cod' => 0.0, 'cod_n' => 0, 'holds' => 0.0, 'holds_n' => 0, 'refunded' => 0.0, 'refunds_n' => 0 );
+	$t         = array( 'orders' => 0, 'sold' => 0.0, 'cashed' => 0.0, 'cod' => 0.0, 'cod_n' => 0, 'holds' => 0.0, 'holds_n' => 0, 'refunded' => 0.0, 'refunds_n' => 0, 'refunded_no_out' => 0.0, 'refunds_no_out_n' => 0 );
 	if ( $see ) {
 		$t += array( 'cost' => 0.0, 'profit' => 0.0, 'no_cost_n' => 0 ); // La ganancia del día, con las ventas que tienen costo completo.
 	}
@@ -841,7 +853,13 @@ function dox_pos_history_cash( $from, $to, $include_pending = true ) {
 		}
 	);
 	// Lo devuelto en dinero sale de la caja el día que se devolvió, por la forma de pago con que sale.
+	// Los ajustes sin salida de dinero ('none', nunca se cobró) se cuentan aparte y no entran al desglose por forma de pago.
 	foreach ( dox_pos_history_refunds( $range ) as $r ) {
+		if ( ! empty( $r['no_out'] ) ) {
+			$t['refunded_no_out'] += $r['amount'];
+			$t['refunds_no_out_n']++;
+			continue;
+		}
 		$day = $r['day'];
 		if ( ! isset( $days[ $day ] ) ) {
 			$days[ $day ] = array( 'day' => $day, 'n' => 0, 'sold' => 0.0, 'cashed' => 0.0, 'methods' => array(), 'cod' => 0.0, 'holds' => 0.0, 'cost' => 0.0, 'profit' => 0.0, 'loss' => 0.0, 'writeoff' => 0.0, 'refunded' => 0.0 );

@@ -2128,6 +2128,7 @@
 		h += "</div>";
 
 		// ----- izquierda: lo que se vendió (o el abono), el apartado y lo devuelto -----
+		const venta = ["por_enviar", "enviado", "entregado"].includes(d.status);
 		let izq = "";
 		if (items.length) {
 			izq += '<section class="pd-bl"><h4>' + esc(__("Products", "dox-pos")) + '</h4><ul class="pd-prods">' + items.map((it) => "<li>" +
@@ -2142,7 +2143,11 @@
 			(d.deposits || []).forEach((x) => filas.push([x.layaway ? x.name : sprintf(__("Deposit: %s", "dox-pos"), x.name), dinero(x.total)]));
 			if (d.credit_used) filas.push([lw ? __("Deposits", "dox-pos") : __("Paid with store credit", "dox-pos"), "−" + dinero(d.credit_used)]);
 			if (d.shipping_total || d.shipping_method) filas.push([__("Shipping", "dox-pos") + (d.shipping_method && d.shipping_method !== __("Shipping", "dox-pos") ? " · " + d.shipping_method : ""), dinero(d.shipping_total)]);
-			izq += '<div class="pd-tot">' + filas.map((f) => "<div><span>" + esc(f[0]) + "</span><span>" + f[1] + "</span></div>").join("") + '<div class="t"><span>' + esc(lw && lw.open ? __("Worth", "dox-pos") : __("Total", "dox-pos")) + "</span><span>" + dinero(lw && lw.open ? lw.value : d.total) + "</span></div></div></section>";
+			const neto = d.net !== undefined ? d.net : redondear(d.total - (d.refunded || 0));
+			izq += '<div class="pd-tot">' + filas.map((f) => "<div><span>" + esc(f[0]) + "</span><span>" + f[1] + "</span></div>").join("") +
+				'<div class="t"><span>' + esc(lw && lw.open ? __("Worth", "dox-pos") : __("Total", "dox-pos")) + "</span><span>" + dinero(lw && lw.open ? lw.value : d.total) + "</span></div>" +
+				(venta && d.refunded > 0 && !(lw && lw.open) ? "<div><span>" + esc(__("Given back", "dox-pos")) + "</span><span>−" + dinero(d.refunded) + '</span></div><div class="t"><span>' + esc(__("Net sale", "dox-pos")) + "</span><span>" + dinero(neto) + "</span></div>" : "") +
+				"</div></section>";
 		} else if (abono) {
 			izq += '<section class="pd-bl"><h4>' + esc(__("The deposit", "dox-pos")) + '</h4><div class="pd-kv">' + d.deposits.map((x) => fila(__("Concept", "dox-pos"), esc(x.name) + " · <b>" + dinero(x.total) + "</b>")).join("") + fila(__("Paid with", "dox-pos"), [esc(d.payment), pago].filter(Boolean).join(" · ")) + (d.note ? fila(__("Note", "dox-pos"), esc(d.note)) : "") + "</div></section>";
 		} else {
@@ -2153,8 +2158,22 @@
 				(!lw.open ? '<p class="sub">' + esc(sprintf(__("%1$s deposited of %2$s", "dox-pos"), dinero(lw.deposited), dinero(lw.value))) + "</p>" : "") + "</section>";
 		}
 		if (d.returns && d.returns.length) {
-			izq += '<section class="pd-bl"><h4>' + esc(__("Returns", "dox-pos")) + '</h4><ul class="pd-abonos">' + d.returns.map((r) => "<li><span>" + esc(r.date) + " · " +
-				esc(r.credit !== null ? sprintf(_n("%1$d piece to store credit: %2$s", "%1$d pieces to store credit: %2$s", r.units, "dox-pos"), r.units, dinero(r.credit)) + (r.fee ? " · " + sprintf(__("exchange fee %s", "dox-pos"), dinero(r.fee)) : "") : sprintf(_n("%1$d piece, money back: %2$s", "%1$d pieces, money back: %2$s", r.units, "dox-pos"), r.units, dinero(r.amount))) + "</span></li>").join("") + "</ul></section>";
+			izq += '<section class="pd-bl"><h4>' + esc(__("Returns", "dox-pos")) + '</h4><ul class="pd-abonos">' + d.returns.map((r) => {
+				let txt;
+				if (r.from_credit) {
+					txt = sprintf(__("Store credit given back in money: %s", "dox-pos"), dinero(r.amount)) + (r.method_label ? " · " + r.method_label : "");
+				} else if (r.credit !== null) {
+					txt = sprintf(_n("%1$d piece to store credit: %2$s", "%1$d pieces to store credit: %2$s", r.units, "dox-pos"), r.units, dinero(r.credit)) +
+						(r.fee ? " · " + sprintf(__("exchange fee %s", "dox-pos"), dinero(r.fee)) : "") +
+						(r.moved_to ? " · " + __("given back in money", "dox-pos") : "");
+				} else if (r.units > 0) {
+					txt = sprintf(_n("%1$d piece, money back: %2$s", "%1$d pieces, money back: %2$s", r.units, "dox-pos"), r.units, dinero(r.amount));
+				} else {
+					txt = sprintf(__("Money back: %s", "dox-pos"), dinero(r.amount));
+				}
+				const btnMover = r.can_move ? '<button type="button" class="lnk" data-mover-saldo="' + (+r.id) + '">' + esc(__("Give back in money", "dox-pos")) + "</button>" : "";
+				return "<li><span>" + esc(r.date) + " · " + esc(txt) + "</span>" + btnMover + "</li>";
+			}).join("") + "</ul></section>";
 		}
 
 		// ----- derecha: la clienta y la ganancia -----
@@ -2167,7 +2186,6 @@
 		if (d.note && !abono) kv += fila(__("Note", "dox-pos"), esc(d.note));
 		if (d.credit_key && cfg.credit && cfg.history_full) kv += fila(__("Store credit", "dox-pos"), '<button type="button" class="lnk" id="pd-saldo">' + esc(__("See their movements", "dox-pos")) + "</button>");
 		der += (kv ? '<div class="pd-kv">' + kv + "</div>" : "") + "</section>";
-		const venta = ["por_enviar", "enviado", "entregado"].includes(d.status);
 		if (!abono && (venta || d.loss) && (d.cost !== undefined || d.loss !== undefined)) { // En una venta hecha (o con una pérdida ya anotada): en un apartado o un pedido sin pagar no hay ganancia todavía.
 			der += '<section class="pd-bl"><h4>' + esc(__("Profit", "dox-pos")) + (d.loss !== undefined && !d.loss ? '<button type="button" class="lnk" id="m-loss">' + esc(__("Note a loss", "dox-pos")) + "</button>" : "") + "</h4>";
 			if (d.cost !== undefined && venta) {
@@ -2202,6 +2220,12 @@
 		if ($("#pd-saldo")) $("#pd-saldo").onclick = () => verClienta(d.credit_key);
 		$("#modal-card").querySelectorAll("[data-edit]").forEach((b) => { b.onclick = () => { cerrarModal(); editarDesdeLista(+b.dataset.edit); }; });
 		$("#modal-card").querySelectorAll("[data-foto]").forEach((b) => { b.onclick = () => fotoDeLinea(d, +b.dataset.foto, b); });
+		$("#modal-card").querySelectorAll("[data-mover-saldo]").forEach((b) => {
+			b.onclick = () => {
+				const ret = (d.returns || []).find((x) => x.id === +b.dataset.moverSaldo);
+				if (ret) modalSaldoADinero(d, ret);
+			};
+		});
 	}
 	// La foto de lo que se vendió sin producto (un personalizado), puesta o cambiada después de la venta:
 	// se sube como en "Sin producto" y luego se le pega a la línea del pedido.
@@ -3308,6 +3332,44 @@
 			}
 		};
 		repintar();
+	}
+	// Pasar a dinero una devolución que había quedado en saldo a favor: baja el saldo de la clienta y la venta,
+	// sin volver a tocar el inventario (las prendas ya volvieron al hacerse la devolución).
+	function modalSaldoADinero(d, r) { return enMoneda(d && d.currency, () => modalSaldoADinero0(d, r)); }
+	function modalSaldoADinero0(d, r) {
+		const original = d.payment || __("original method", "dox-pos");
+		let metodo = clasePago(d.payment) === "cash" ? "efectivo" : "original";
+		const opciones = [
+			["efectivo", __("Cash from the drawer", "dox-pos")],
+			["original", sprintf(__("Same method (%s)", "dox-pos"), original)],
+			["none", __("No money went out (it was never charged)", "dox-pos")],
+		];
+		modal("<h3>" + esc(sprintf(__("Give back in money · Order #%s", "dox-pos"), d.number)) + '</h3><p class="mp">' +
+			esc(sprintf(__("The customer’s store credit goes down by %1$s and this sale goes down by %1$s. Stock is not touched again (it already came back with the return).", "dox-pos"), dinero(r.credit))) + "</p>" +
+			'<p class="lbl">' + esc(__("How the money went out", "dox-pos")) + '</p><div class="chips" id="msd-met"></div>' +
+			'<div class="mbtn"><button type="button" class="go" id="m-ok">' + esc(sprintf(__("Give back %s in money", "dox-pos"), dinero(r.credit))) + '</button><button type="button" class="go alt" id="m-no">' + esc(__("Back", "dox-pos")) + "</button></div>");
+		const pintarMet = () => chips($("#msd-met"), opciones, metodo, (x) => { metodo = x; pintarMet(); });
+		pintarMet();
+		let guardando = false;
+		$("#m-no").onclick = () => { cerrarModal(); verPedido(d.id); };
+		$("#m-ok").onclick = async () => {
+			if (guardando) return;
+			guardando = true;
+			$("#m-ok").disabled = true;
+			try {
+				await post("orders/" + d.id + "/credit-to-money", { refund: r.id, method: metodo });
+				toast(__("Store credit given back in money.", "dox-pos"));
+				emit("pedido", { id: d.id, act: "credit_to_money" });
+				cargarPedidos();
+				const th = $("#t-historial");
+				if (th && !th.hidden) cargarHistorial();
+				verPedido(d.id);
+			} catch (e) {
+				guardando = false;
+				if ($("#m-ok")) $("#m-ok").disabled = false;
+				if (e.message !== "sesion") toast(e.red ? __("No signal", "dox-pos") : e.message);
+			}
+		};
 	}
 	// La pérdida de un pedido: se anota desde su detalle con el motivo, y se puede cambiar o quitar.
 	function modalPerdida(d) {
@@ -6204,7 +6266,9 @@
 			(t.pending_n ? kpi(dinero(t.pending), sprintf(__("Not paid yet (%d)", "dox-pos"), t.pending_n), "", "", "warn") : "") + "</div>";
 		if (t.refunded > 0 || t.deposits > 0 || t.credit_used > 0) {
 			const partes = [];
-			if (t.refunded > 0) partes.push(sprintf(__("%s was given back in money and is already taken off.", "dox-pos"), dinero(t.refunded)));
+			const devDinero = redondear(Math.max(0, t.refunded - (t.refunded_no_out || 0)));
+			if (devDinero > 0) partes.push(sprintf(__("%s was given back in money and is already taken off.", "dox-pos"), dinero(devDinero)));
+			if (t.refunded_no_out > 0) partes.push(sprintf(__("%s was taken off without money going out (never charged).", "dox-pos"), dinero(t.refunded_no_out)));
 			if (t.deposits > 0) partes.push(sprintf(__("It includes %s in deposits to store credit.", "dox-pos"), dinero(t.deposits)));
 			if (t.credit_used > 0) partes.push(sprintf(__("%s was paid with store credit: it does not add up here, it already counted when the money came in.", "dox-pos"), dinero(t.credit_used)));
 			h += '<p class="hint">' + esc(partes.join(" ")) + "</p>";
@@ -6225,6 +6289,7 @@
 		const conPerdida = !!d.losses && t.loss > 0; // Hubo pérdidas anotadas en el periodo: salen como cifra y como columna.
 		h += '<div class="kpis">' + kpi(dinero(t.cashed), __("Collected", "dox-pos"), "", "", "ok") + kpi(dinero(t.sold), __("Sold", "dox-pos"), "", "", "info") + (conCosto ? kpi(dinero(t.profit), __("Profit", "dox-pos"), "", "", "vio") : "") + (conPerdida ? kpi("−" + dinero(t.loss), __("Losses", "dox-pos"), "", "", "bad") : "") + (d.losses && t.writeoff > 0 ? kpi("−" + dinero(t.writeoff), sprintf(_n("Written off · %d unit", "Written off · %d units", t.writeoff_units, "dox-pos"), t.writeoff_units), "", "", "bad") : "") + kpi(dinero(t.cod), __("To collect on delivery", "dox-pos") + (t.cod_n ? " (" + t.cod_n + ")" : ""), "", "", "warn") + kpi(dinero(t.holds), __("Unpaid layaway", "dox-pos") + (t.holds_n ? " (" + t.holds_n + ")" : ""), "", "", "warn") + "</div>";
 		if (t.refunded > 0) h += '<p class="hint">' + esc(sprintf(_n("%1$s went out in %2$d return, on the day it was given back and by the payment method it went out with.", "%1$s went out in %2$d returns, on the day they were given back and by the payment method they went out with.", t.refunds_n, "dox-pos"), dinero(t.refunded), t.refunds_n)) + "</p>";
+		if (t.refunded_no_out > 0) h += '<p class="hint">' + esc(sprintf(_n("%1$s was taken off in %2$d adjustment with no money going out (not included in the payment methods).", "%1$s was taken off in %2$d adjustments with no money going out (not included in the payment methods).", t.refunds_no_out_n, "dox-pos"), dinero(t.refunded_no_out), t.refunds_no_out_n)) + "</p>";
 		if (conCosto && t.no_cost_n) h += '<p class="hint">' + esc(sprintf(_n("%d sale without a complete cost does not count towards the profit.", "%d sales without a complete cost do not count towards the profit.", t.no_cost_n, "dox-pos"), t.no_cost_n)) + "</p>";
 		if (d.method_totals && d.method_totals.length) h += '<div class="brk">' + listaHist(__("Collected by payment method", "dox-pos"), d.method_totals, false, true) + "</div>";
 		h += '<div class="grp"><h4>' + esc(__("By day", "dox-pos")) + (d.days.length ? ' <span class="cnt">' + excelLink("caja") + "</span>" : "") + "</h4>";

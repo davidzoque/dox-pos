@@ -493,9 +493,10 @@ function dox_pos_counter_summary( $shift ) {
 		if ( $r->get_currency() !== $cur ) {
 			continue; // Una devolución de otra moneda no sale de este cajón (la devolución lleva la moneda de su pedido).
 		}
-		if ( 'efectivo' === $r->get_meta( '_dox_pos_refund_method' ) ) {
+		$rm = (string) $r->get_meta( '_dox_pos_refund_method' );
+		if ( 'efectivo' === $rm ) {
 			$refund_cash += abs( (float) $r->get_amount() );
-		} else {
+		} elseif ( 'none' !== $rm ) {
 			$refund_other += abs( (float) $r->get_amount() );
 		}
 	}
