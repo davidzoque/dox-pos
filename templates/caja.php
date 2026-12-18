@@ -89,6 +89,7 @@ dox_pos_enqueue_caja( $cfg );
 								<div class="field"><label for="f-nom"><?php esc_html_e( 'Name', 'dox-pos' ); ?></label><input id="f-nom" autocomplete="off"></div>
 								<div class="field"><label for="f-tel"><?php echo esc_html( dox_pos_phone_label() ); ?></label><input id="f-tel" inputmode="tel" autocomplete="off"></div>
 							</div>
+							<div class="field mt"><label for="f-mail"><?php esc_html_e( 'Email', 'dox-pos' ); ?></label><input id="f-mail" type="email" inputmode="email" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="100"></div>
 							<div class="cli-auto" id="f-cliente-auto" hidden></div>
 							<div class="g2 mt">
 								<div class="field"><label for="f-dep"><?php echo esc_html( $cfg['state_label'] ); ?></label><select id="f-dep"></select></div>

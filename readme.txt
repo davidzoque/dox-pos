@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.69.0
+Stable tag: 0.70.0
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -120,6 +120,10 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 == Changelog ==
 
+= 0.70.0 =
+* New: optional customer Email field in the Sell form, next to the phone. When it is filled, WooCommerce sends its normal customer emails for the order (processing, on hold, completed) to that address, for both paid sales and layaways, and a sale queued without signal keeps it. It is checked before the sale is recorded, and demo orders never email the customer.
+* Improved: the returning-customer autofill now also brings the email of the customer's previous orders.
+
 = 0.69.0 =
 * New: "Give back in money" on a store-credit return. Store managers can turn a return that went to store credit into a money refund in one step from the order detail: the customer's credit goes down, the sale goes down, and stock is not touched again. Choose how the money left: cash from the drawer (counted in the open shift), the order's own payment method, or "No money went out" for an item that was never actually charged. It is refused when part of that credit was already spent, on cancelled orders, and for cashiers.
 * New: the order detail now shows "Given back" and "Net sale" under the total when an order has money refunds, the same figure Reports use.
@@ -149,13 +153,5 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 * New: customer ID / Tax ID field on register orders (Sell, Counter and on-hold sales). Off by default in Settings > Sales, with optional or required mode (layaways remain optional), country-aware default label (Cédula / NIT in CO, RFC in MX, RUT in CL, DNI / RUC in PE, Tax ID elsewhere, editable) and automatic detection of the store's existing checkout field so shipping carriers and invoicing plugins find it in the same order meta key. Auto-fills from the customer's previous orders by phone, displays on order details and supports searching orders by document (with or without dots/hyphens).
 * New: convert a one-size (simple) product into a variable product directly from Edit this product in the register, keeping its photos, SKU, regular and sale prices, cost and sales history. Blocks conversion if the product is in an open layaway or pending order, balances the stock ledger cleanly, and warns before saving if fewer units are distributed than the product previously had.
 * New: one-tap conversion for products that use a custom local attribute in WooCommerce (such as "Talla" or "Color") matching one of the store's global attributes. Instead of blocking edits, the register offers "Convert and open", migrating the parent, default attributes and variations to the global taxonomy without losing photos, SKU, stock, prices or order history.
-
-= 0.65.1 =
-* Fix: amounts with a dot as thousands separator (such as 85.000 in COP) are now parsed properly in costs, shipping minimums, weight tiers and store credit checks instead of being read as decimals.
-* Fix: in stores with tax-inclusive prices, discounts now calculate exact totals down to the cent with or without shipping (including untaxed shipping, mixed tax rates, deposits and discounts above 84%).
-* Fix: returning a mixed order (paid partly with store credit and partly with money) in two steps now tracks restored store credit proportionally, so the customer receives the exact full amount.
-* Fix: shared stock pools now prevent overselling in the web cart/checkout when two sizes of the same pool are added together, while respecting backorders and the customer's own pending order on payment retry.
-* Fix: hardened register permissions, locks and safety checks (cashier role cannot cancel paid web orders, cash refunds blocked on unpaid COD orders, credit lock taken before card refunds, atomic stock entry cancellation, shift open/close locks, login rate limit per IP and user supporting "+" in emails, and blocking edits on trashed products).
-* Fix: UI and report fixes (90-day report button after 30 days, real-size counts saved when creating new colors, multiple carrier shipping rates preserved, dashboard cache separated by currency, Excel currency format and Total row excluded from autofilter, offline queue preservation on storage errors, and dark-mode select contrast).
 
 Full changelog: https://help.doxstudio.com/dox-pos-changelog/

@@ -310,7 +310,7 @@ function dox_pos_credit_kind_label( $kind, $amount = null ) {
  *
  * @param string $phone Teléfono tal como lo escribieron.
  * @param string $key   Clave normalizada con indicativo (dox_pos_credit_key).
- * @return array|null { orders_count, last_date, name, state, state_label, city, address, postcode, tax_id }
+ * @return array|null { orders_count, last_date, name, email, state, state_label, city, address, postcode, tax_id }
  */
 function dox_pos_customer_by_phone( $phone, $key = '' ) {
 	global $wpdb;
@@ -406,6 +406,7 @@ function dox_pos_customer_by_phone( $phone, $key = '' ) {
 	$states_map  = function_exists( 'WC' ) && WC()->countries ? (array) WC()->countries->get_states( $store_ctry ) : array();
 	$tid_on      = function_exists( 'dox_pos_tax_id_settings' ) && dox_pos_tax_id_settings()['enabled'];
 	$name        = '';
+	$email       = '';
 	$state       = '';
 	$city        = '';
 	$address     = '';
@@ -428,6 +429,9 @@ function dox_pos_customer_by_phone( $phone, $key = '' ) {
 				$n = trim( $o->get_formatted_shipping_full_name() );
 			}
 			$name = $n;
+		}
+		if ( '' === $email ) {
+			$email = sanitize_email( (string) $o->get_billing_email() ); // El correo del pedido más reciente que lo tenga.
 		}
 		if ( $tid_on && '' === $tax_id && function_exists( 'dox_pos_order_tax_id' ) ) {
 			$tax_id = dox_pos_order_tax_id( $o );
@@ -454,7 +458,7 @@ function dox_pos_customer_by_phone( $phone, $key = '' ) {
 				$postcode = $opost;
 			}
 		}
-		if ( '' !== $name && ( '' !== $address || '' !== $city ) && ( ! $tid_on || '' !== $tax_id ) ) {
+		if ( '' !== $name && '' !== $email && ( '' !== $address || '' !== $city ) && ( ! $tid_on || '' !== $tax_id ) ) {
 			break;
 		}
 	}
@@ -463,6 +467,7 @@ function dox_pos_customer_by_phone( $phone, $key = '' ) {
 		'orders_count' => $count,
 		'last_date'    => $last_date,
 		'name'         => $name,
+		'email'        => $email,
 		'state'        => $state,
 		'state_label'  => '' !== $state && isset( $states_map[ $state ] ) ? html_entity_decode( (string) $states_map[ $state ], ENT_QUOTES, 'UTF-8' ) : $state,
 		'city'         => $city,

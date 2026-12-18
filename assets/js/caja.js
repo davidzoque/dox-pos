@@ -792,10 +792,14 @@
 		$("#ml-nom").focus();
 	}
 	// ---------- el saldo a favor y datos recurrentes del teléfono escrito ----------
-	let saldoTimer = 0, saldoPedido = "", docAuto = "", nomAuto = "", dirAuto = null;
+	let saldoTimer = 0, saldoPedido = "", docAuto = "", nomAuto = "", mailAuto = "", dirAuto = null;
 	function soltarDocAuto() {
 		if (docAuto && $("#f-doc") && $("#f-doc").value.trim() === docAuto) $("#f-doc").value = "";
 		docAuto = "";
+	}
+	function soltarMailAuto() {
+		if (mailAuto && $("#f-mail") && $("#f-mail").value.trim() === mailAuto) $("#f-mail").value = "";
+		mailAuto = "";
 	}
 	function soltarNomAuto() {
 		if (nomAuto && $("#f-nom") && $("#f-nom").value.trim() === nomAuto) $("#f-nom").value = "";
@@ -861,6 +865,7 @@
 		if ($("#f-cp")) { $("#f-cp").value = c.postcode || ""; lleno.cp = $("#f-cp").value.trim(); }
 		dirAuto = lleno.dep || lleno.ciu || lleno.dir || lleno.cp ? lleno : null;
 		if (c.tax_id && $("#f-doc") && !$("#f-doc").value.trim()) { $("#f-doc").value = c.tax_id; docAuto = c.tax_id; }
+		if (c.email && $("#f-mail") && !$("#f-mail").value.trim()) { $("#f-mail").value = c.email; mailAuto = c.email; }
 		pintarClienteAuto();
 		programarEnvio();
 		programarBorradorVenta();
@@ -895,6 +900,7 @@
 			st.clienteAuto = null;
 			soltarDocAuto();
 			soltarNomAuto();
+			soltarMailAuto();
 			soltarDirAuto();
 			pintarClienteAuto();
 			pintarSum();
@@ -904,9 +910,9 @@
 	async function buscarSaldo() {
 		const tel = $("#f-tel").value.trim();
 		const digitos = tel.replace(/\D/g, "");
-		if (digitos.length < 7) { saldoSeq++; saldoPedido = ""; soltarDocAuto(); soltarNomAuto(); soltarDirAuto(); st.saldo = null; st.otras = []; st.usar = 0; st.usarTodo = false; st.clienteAuto = null; pintarClienteAuto(); pintarSum(); return; }
+		if (digitos.length < 7) { saldoSeq++; saldoPedido = ""; soltarDocAuto(); soltarNomAuto(); soltarMailAuto(); soltarDirAuto(); st.saldo = null; st.otras = []; st.usar = 0; st.usarTodo = false; st.clienteAuto = null; pintarClienteAuto(); pintarSum(); return; }
 		if (tel === saldoPedido) return;
-		if (saldoPedido) { st.usar = 0; st.usarTodo = false; st.clienteAuto = null; pintarClienteAuto(); soltarDocAuto(); soltarNomAuto(); soltarDirAuto(); } // Otro teléfono, otro cliente: su saldo y datos precargados no se arrastran.
+		if (saldoPedido) { st.usar = 0; st.usarTodo = false; st.clienteAuto = null; pintarClienteAuto(); soltarDocAuto(); soltarNomAuto(); soltarMailAuto(); soltarDirAuto(); } // Otro teléfono, otro cliente: su saldo y datos precargados no se arrastran.
 		const seq = ++saldoSeq;
 		saldoPedido = tel;
 		try {
@@ -925,6 +931,13 @@
 				const cur = $("#f-doc").value.trim();
 				if (d.tax_id && (!cur || cur === docAuto)) { $("#f-doc").value = d.tax_id; docAuto = d.tax_id; }
 				else if (!d.tax_id && cur && cur === docAuto) { $("#f-doc").value = ""; docAuto = ""; }
+			}
+			if ($("#f-mail")) {
+				// El correo de sus pedidos anteriores, solo si el campo está vacío (o es el que se puso solo).
+				const cur = $("#f-mail").value.trim();
+				const mail = d.customer && d.customer.email ? d.customer.email : "";
+				if (mail && (!cur || cur === mailAuto)) { $("#f-mail").value = mail; mailAuto = mail; }
+				else if (!mail && cur && cur === mailAuto) { $("#f-mail").value = ""; mailAuto = ""; }
 			}
 			pintarClienteAuto();
 			pintarSum();
@@ -1843,6 +1856,14 @@
 			$("#f-doc").focus();
 			return;
 		}
+		const correo = $("#f-mail") ? $("#f-mail").value.trim() : "";
+		if (correo && !correoValido(correo)) {
+			const cm = $("#f-mail");
+			cm.closest(".field").classList.add("bad");
+			toast(__("Write a valid email address, or leave it empty.", "dox-pos"));
+			cm.focus();
+			return;
+		}
 		st.ocupado = true;
 		pintarSum();
 		const soltar = ocupar(hold ? $("#apartar") : $("#reg"), hold ? __("Putting on layaway\u2026", "dox-pos") : __("Recording\u2026", "dox-pos"));
@@ -1861,7 +1882,7 @@
 			payment: st.pago,
 			discount: num($("#f-desc").value),
 			note: $("#f-nota").value.trim(),
-			customer: { name: $("#f-nom").value.trim(), phone: $("#f-tel").value.trim(), tax_id: $("#f-doc") ? $("#f-doc").value.trim() : "", state: $("#f-dep").value, city: fijarCiudad(), address: $("#f-dir").value.trim(), postcode: codigoPostal() },
+			customer: { name: $("#f-nom").value.trim(), phone: $("#f-tel").value.trim(), email: correo, tax_id: $("#f-doc") ? $("#f-doc").value.trim() : "", state: $("#f-dep").value, city: fijarCiudad(), address: $("#f-dir").value.trim(), postcode: codigoPostal() },
 			shipping: conEnvio ? { label: st.rate ? st.rate.label : __("Shipping", "dox-pos"), method_id: st.rate ? st.rate.method_id : "dox_pos", instance_id: st.rate ? st.rate.instance_id : 0, cost: num($("#f-env").value) } : null,
 			backdate: otroDia,                                                     // Venta de otro día: {date: AAAA-MM-DD, reason}, o null.
 		};
@@ -1907,6 +1928,8 @@
 		soltar();
 		pintarSum();
 	}
+	// Un correo en ASCII (algo@dominio.ext): lo que el servidor no reescribe. El servidor la vuelve a comprobar con is_email().
+	function correoValido(v) { return !/\.\./.test(v) && /^[A-Za-z0-9._%+'-]+@([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}$/.test(v); }
 	// La venta con saldo: lo que abonó o gastó, lo que le queda, y el mensaje para avisarle.
 	function modalSaldoVenta(data) {
 		const c = data.credit;
@@ -1940,10 +1963,12 @@
 		st.rates = [];
 		st.sinTarifa = false;
 		envioRestaurado = null;
-		["#f-nom", "#f-tel", "#f-doc", "#f-dir", "#f-nota", "#f-ciu", "#f-cp"].forEach((s) => { if ($(s)) $(s).value = ""; });
+		["#f-nom", "#f-tel", "#f-mail", "#f-doc", "#f-dir", "#f-nota", "#f-ciu", "#f-cp"].forEach((s) => { if ($(s)) $(s).value = ""; });
+		if ($("#f-mail")) $("#f-mail").closest(".field").classList.remove("bad");
 		if ($("#f-dep")) { $("#f-dep").value = ""; pintarCiudades(); }
 		docAuto = "";
 		nomAuto = "";
+		mailAuto = "";
 		dirAuto = null;
 		ponerOtroDia(false);
 		$("#f-desc").value = "0";
@@ -2640,6 +2665,7 @@
 		if (!k) return;
 		const nom = $("#f-nom").value;
 		const tel = $("#f-tel") ? $("#f-tel").value : "";
+		const mail = $("#f-mail") ? $("#f-mail").value : "";
 		const doc = $("#f-doc") ? $("#f-doc").value : "";
 		const dep = $("#f-dep") ? $("#f-dep").value : "";
 		const ciu = $("#f-ciu") ? $("#f-ciu").value : "";
@@ -2648,7 +2674,7 @@
 		const nota = $("#f-nota") ? $("#f-nota").value : "";
 		const desc = $("#f-desc") ? $("#f-desc").value : "0";
 		const env = $("#f-env") ? $("#f-env").value : "0";
-		const tiene = st.lineas.length || st.libres.length || st.abono || nom.trim() || tel.trim() || doc.trim() || dir.trim() || nota.trim();
+		const tiene = st.lineas.length || st.libres.length || st.abono || nom.trim() || tel.trim() || mail.trim() || doc.trim() || dir.trim() || nota.trim();
 		if (!tiene) { borrarBorradorVenta(); return; }
 		try {
 			localStorage.setItem(k, JSON.stringify({
@@ -2663,8 +2689,9 @@
 				refVenta: st.refVenta || null,
 				nomAuto: nomAuto || "",
 				docAuto: docAuto || "",
+				mailAuto: mailAuto || "",
 				dirAuto: dirAuto || null,
-				nom, tel, doc, dep, ciu, dir, cp, nota, desc, env,
+				nom, tel, mail, doc, dep, ciu, dir, cp, nota, desc, env,
 			}));
 		} catch (e) { /* sin memoria */ }
 	}
@@ -2691,6 +2718,7 @@
 			if (b.pago && PAGOS.some((x) => x[0] === b.pago)) st.pago = b.pago;
 			if ($("#f-nom")) $("#f-nom").value = b.nom || "";
 			if ($("#f-tel")) $("#f-tel").value = b.tel || "";
+			if ($("#f-mail")) $("#f-mail").value = b.mail || "";
 			if ($("#f-doc")) $("#f-doc").value = b.doc || "";
 			if ($("#f-dep") && b.dep) { $("#f-dep").value = b.dep; pintarCiudades(); }
 			if ($("#f-ciu")) $("#f-ciu").value = b.ciu || "";
@@ -2701,6 +2729,7 @@
 			if ($("#f-env") && b.env !== undefined) $("#f-env").value = b.env;
 			nomAuto = typeof b.nomAuto === "string" ? b.nomAuto : "";
 			docAuto = typeof b.docAuto === "string" ? b.docAuto : "";
+			mailAuto = typeof b.mailAuto === "string" ? b.mailAuto : "";
 			dirAuto = b.dirAuto && typeof b.dirAuto === "object" ? b.dirAuto : null;
 			if (b.rate || (b.env !== undefined && String(b.env).trim() !== "")) envioRestaurado = { rate: b.rate || null, mantenerCosto: true };
 			if (b.tel && b.tel.trim()) programarSaldo();
@@ -2784,6 +2813,7 @@
 			const cu = p.customer || {};
 			if ($("#f-nom")) $("#f-nom").value = cu.name || "";
 			if ($("#f-tel")) $("#f-tel").value = cu.phone || "";
+			if ($("#f-mail")) $("#f-mail").value = cu.email || "";
 			if ($("#f-doc")) $("#f-doc").value = cu.tax_id || "";
 			if ($("#f-dep")) { $("#f-dep").value = cu.state || ""; pintarCiudades(); }
 			if ($("#f-ciu")) $("#f-ciu").value = cu.city || "";
@@ -6815,7 +6845,8 @@
 		// Inventario: al llegar abajo de la lista del catálogo, la siguiente página.
 		listaDe("entrada").parentElement.addEventListener("scroll", (e) => { const el = e.target; if (st.catOn && st.cat.more && !st.cat.loading && el.scrollTop + el.clientHeight >= el.scrollHeight - 240) mostrarCatalogo(true); });
 		["#f-desc", "#f-env"].forEach((s) => $(s).addEventListener("input", () => { pintarSum(); programarBorradorVenta(); }));
-		["#f-nom", "#f-tel", "#f-doc", "#f-ciu", "#f-dir", "#f-cp", "#f-nota"].forEach((s) => { if ($(s)) $(s).addEventListener("input", programarBorradorVenta); });
+		["#f-nom", "#f-tel", "#f-mail", "#f-doc", "#f-ciu", "#f-dir", "#f-cp", "#f-nota"].forEach((s) => { if ($(s)) $(s).addEventListener("input", programarBorradorVenta); });
+		if ($("#f-mail")) $("#f-mail").addEventListener("input", () => $("#f-mail").closest(".field").classList.remove("bad"));
 		if ($("#f-dep")) $("#f-dep").addEventListener("change", programarBorradorVenta);
 		$("#f-tel").addEventListener("input", programarSaldo);
 		$("#f-libre").onclick = modalLibre;

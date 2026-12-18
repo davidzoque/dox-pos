@@ -2,6 +2,10 @@
 
 Every version, newest first. The readme on WordPress.org shows only the recent ones.
 
+= 0.70.0 =
+* New: optional customer Email field in the Sell form, next to the phone. When it is filled, WooCommerce sends its normal customer emails for the order (processing, on hold, completed) to that address, for both paid sales and layaways, and a sale queued without signal keeps it. It is checked before the sale is recorded, and demo orders never email the customer.
+* Improved: the returning-customer autofill now also brings the email of the customer's previous orders.
+
 = 0.69.0 =
 * New: "Give back in money" on a store-credit return. Store managers can turn a return that went to store credit into a money refund in one step from the order detail: the customer's credit goes down, the sale goes down, and stock is not touched again. Choose how the money left: cash from the drawer (counted in the open shift), the order's own payment method, or "No money went out" for an item that was never actually charged. It is refused when part of that credit was already spent, on cancelled orders, and for cashiers.
 * New: the order detail now shows "Given back" and "Net sale" under the total when an order has money refunds, the same figure Reports use.

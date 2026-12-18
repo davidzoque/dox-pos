@@ -1841,6 +1841,7 @@ return array(
 		'WooCommerce would not save the product: %s' => 'WooCommerce no dejó guardar el producto: %s',
 		'Wool scarf · Camel' => 'Bufanda de lana · Camel',
 		'Worth' => 'Vale',
+		'Write a valid email address, or leave it empty.' => 'Escribe un correo válido o déjalo vacío.',
 		'Write how long the layaway lasts.' => 'Escribe cuánto dura el apartado.',
 		'Write how many pieces carry each size on their tag.' => 'Escribe cuántas prendas llevan cada talla en la etiqueta.',
 		'Write how much the deposit is.' => 'Escribe de cuánto es el abono.',

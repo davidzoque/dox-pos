@@ -163,6 +163,14 @@ function dox_pos_disable_admin_mail( $enabled, $order ) {
 	return $enabled;
 }
 
+// Un pedido de demostración (los crea Dox POS Pro) nunca manda correos a la clienta, lleve o no una dirección.
+foreach ( array( 'customer_on_hold_order', 'customer_processing_order', 'customer_completed_order', 'customer_refunded_order', 'customer_failed_order', 'customer_invoice', 'customer_note' ) as $dox_pos_mail ) {
+	add_filter( 'woocommerce_email_enabled_' . $dox_pos_mail, 'dox_pos_demo_no_customer_mail', 10, 2 );
+}
+function dox_pos_demo_no_customer_mail( $enabled, $order ) {
+	return $order instanceof WC_Order && $order->get_meta( '_dox_pos_demo' ) ? false : $enabled;
+}
+
 /**
  * Los días que se pueden poner a una venta de otro día: desde hace 7 días hasta ayer, en la zona horaria de la tienda.
  *
@@ -432,6 +440,13 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	$name    = sanitize_text_field( $cust['name'] ?? '' );
 	$parts   = preg_split( '/\s+/', trim( $name ), 2 );
 	$state   = sanitize_text_field( $cust['state'] ?? '' );
+	// El correo es opcional; si lo escriben tiene que ser un correo (WooCommerce le manda sus avisos de pedido).
+	// sanitize_email() quita en silencio lo que no admite (maría@ queda mara@): si cambia algo, se rechaza, nunca se manda a otra dirección.
+	$raw     = trim( (string) ( $cust['email'] ?? '' ) );
+	$email   = sanitize_email( $raw );
+	if ( '' !== $raw && ( ! is_email( $email ) || strtolower( $email ) !== strtolower( $raw ) ) ) {
+		return new WP_Error( 'dox_pos_correo', __( 'Write a valid email address, or leave it empty.', 'dox-pos' ) );
+	}
 	$tax_id  = trim( sanitize_text_field( (string) ( $cust['tax_id'] ?? '' ) ) );
 	$tax_id  = function_exists( 'mb_substr' ) ? mb_substr( $tax_id, 0, 64 ) : substr( $tax_id, 0, 64 );
 	$tid_cfg = dox_pos_tax_id_settings();
@@ -552,6 +567,10 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	}
 	$order->set_address( $address, 'billing' );
 	$order->set_address( $address, 'shipping' );
+	if ( '' !== $email ) {
+		// Antes de cambiar el estado: así los correos de WooCommerce a la clienta salen con su dirección.
+		$order->set_billing_email( $email );
+	}
 	if ( '' !== $tax_id ) {
 		// Se guarda en el mismo meta_key que usa el checkout de la tienda (o _billing_tax_id).
 		$order->update_meta_data( dox_pos_tax_id_meta_key(), $tax_id );
@@ -736,9 +755,17 @@ function dox_pos_create_order_locked( $data, $hold ) {
 		}
 	} elseif ( $pay['paid'] ) {
 		$order->add_order_note( $who );
-		$order->payment_complete();
 		if ( $counter ) {
-			$order->update_status( 'completed', __( 'Handed over at the counter.', 'dox-pos' ) ); // Se lo llevó puesto: no queda "por enviar".
+			// Se lo lleva puesto: solo sale el correo de "completado", no también el de "procesando".
+			add_filter( 'woocommerce_email_enabled_customer_processing_order', '__return_false' );
+			try {
+				$order->payment_complete();
+				$order->update_status( 'completed', __( 'Handed over at the counter.', 'dox-pos' ) ); // Se lo llevó puesto: no queda "por enviar".
+			} finally {
+				remove_filter( 'woocommerce_email_enabled_customer_processing_order', '__return_false' );
+			}
+		} else {
+			$order->payment_complete();
 		}
 	} else {
 		$order->update_status( 'processing', __( 'Cash on delivery. ', 'dox-pos' ) . $who );
