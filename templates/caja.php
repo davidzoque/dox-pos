@@ -51,7 +51,7 @@ dox_pos_enqueue_caja( $cfg );
 			}
 			?>
 		</nav>
-		<span class="user"><?php echo esc_html( $cfg['user'] ); ?> · <a href="<?php echo esc_url( $cfg['logout'] ); ?>"><?php esc_html_e( 'Sign out', 'dox-pos' ); ?></a></span>
+		<span class="user"><span class="u-name"><?php echo esc_html( $cfg['user'] ); ?></span><span class="u-sep" aria-hidden="true">·</span><a href="<?php echo esc_url( $cfg['logout'] ); ?>"><?php esc_html_e( 'Sign out', 'dox-pos' ); ?></a></span>
 		<?php if ( $cfg['shipping_setup'] ) : // Lo que se ajusta sin salir de la caja (quien administra). ?>
 		<button type="button" class="gear" id="gear" aria-haspopup="menu" aria-expanded="false" aria-controls="gearmenu" aria-label="<?php esc_attr_e( 'Settings', 'dox-pos' ); ?>"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></button>
 		<?php endif; ?>
@@ -379,14 +379,14 @@ dox_pos_enqueue_caja( $cfg );
 		<section class="tab" id="t-historial" hidden>
 			<div class="histbar">
 				<?php if ( $cfg['history_full'] ) : ?>
-				<div class="seg" id="h-periodo">
+				<div class="seg" id="h-periodo" role="group" aria-label="<?php esc_attr_e( 'Period', 'dox-pos' ); ?>">
 					<button type="button" data-p="hoy" aria-pressed="true"><?php esc_html_e( 'Today', 'dox-pos' ); ?></button>
 					<button type="button" data-p="semana" aria-pressed="false"><?php esc_html_e( 'This week', 'dox-pos' ); ?></button>
 					<button type="button" data-p="mes" aria-pressed="false"><?php esc_html_e( 'This month', 'dox-pos' ); ?></button>
 					<button type="button" data-p="fechas" aria-pressed="false"><?php esc_html_e( 'Dates', 'dox-pos' ); ?></button>
 				</div>
 				<div class="hfechas" id="h-fechas" hidden><input type="date" id="h-desde" aria-label="<?php esc_attr_e( 'From', 'dox-pos' ); ?>"><span><?php esc_html_e( 'to', 'dox-pos' ); ?></span><input type="date" id="h-hasta" aria-label="<?php esc_attr_e( 'To', 'dox-pos' ); ?>"></div>
-				<div class="seg" id="h-vista">
+				<div class="seg" id="h-vista" role="group" aria-label="<?php esc_attr_e( 'Reports', 'dox-pos' ); ?>">
 					<button type="button" data-v="ventas" aria-pressed="true"><?php esc_html_e( 'Sales', 'dox-pos' ); ?></button>
 					<button type="button" data-v="caja" aria-pressed="false"><?php esc_html_e( 'Daily cash', 'dox-pos' ); ?></button>
 					<button type="button" data-v="mov" aria-pressed="false"><?php esc_html_e( 'Movements', 'dox-pos' ); ?></button>

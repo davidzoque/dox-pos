@@ -1650,6 +1650,10 @@ function dox_pos_sanitize_products( $in ) {
 		'costs'      => ! empty( $in['costs'] ),
 		'real_near'  => ! empty( $in['real_near_on'] ) ? max( 1, min( 9, (int) ( $in['real_near'] ?? 1 ) ) ) : 0,
 	);
+	$old_costs = ! empty( $old['costs'] );
+	if ( (bool) $clean['costs'] !== $old_costs && function_exists( 'dox_pos_bump_dash_ver' ) ) {
+		dox_pos_bump_dash_ver();
+	}
 	$clean = array_merge( array_diff_key( (array) get_option( 'dox_pos_products', array() ), $clean ), $clean ); // Lo que guardó un añadido que hoy no está (el Pro) se conserva.
 	return apply_filters( 'dox_pos_products_sanitize', $clean, $in ); // Los añadidos guardan sus ajustes de Productos (el Pro: crear en los otros idiomas).
 }
@@ -1749,8 +1753,9 @@ function dox_pos_sanitize_screen( $in ) {
 }
 
 function dox_pos_sanitize_sales( $in ) {
-	$in  = is_array( $in ) ? $in : array();
-	$out = array( 'channels' => array(), 'payments' => array(), 'default_payment' => '', 'carriers' => array() );
+	$in      = is_array( $in ) ? $in : array();
+	$old_web = (bool) dox_pos_show_web_orders();
+	$out     = array( 'channels' => array(), 'payments' => array(), 'default_payment' => '', 'carriers' => array() );
 
 	foreach ( (array) ( $in['channels'] ?? array() ) as $ch ) {
 		$name = sanitize_text_field( is_array( $ch ) ? ( $ch['name'] ?? '' ) : '' );
@@ -1890,6 +1895,9 @@ function dox_pos_sanitize_sales( $in ) {
 		$out['tax_id_auto_key'] = $prev_auto;
 	}
 	delete_transient( 'dox_pos_tax_id_auto_key' );
+	if ( (bool) $out['web_orders'] !== $old_web && function_exists( 'dox_pos_bump_dash_ver' ) ) {
+		dox_pos_bump_dash_ver();
+	}
 	return $out;
 }
 

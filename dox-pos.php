@@ -3,7 +3,7 @@
  * Plugin Name:       Dox POS
  * Plugin URI:        https://doxstudio.com/dox-pos/
  * Description:       The register for a shop that sells on WhatsApp and Instagram: record sales, layaways and incoming stock from the frontend (/pos), without wp-admin, with orders, products, history, a stock ledger and Excel files. Every sale is a WooCommerce order, so stock goes down on its own. With Dox POS Pro, the business assistant.
- * Version:           0.70.0
+ * Version:           0.71.0
  * Requires at least: 6.5
  * Requires PHP:      8.0
  * Author:            Dox Studio
@@ -20,13 +20,30 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'DOX_POS_VERSION', '0.70.0' );
+define( 'DOX_POS_VERSION', '0.71.0' );
 define( 'DOX_POS_FILE', __FILE__ );
 define( 'DOX_POS_PATH', plugin_dir_path( __FILE__ ) );
 define( 'DOX_POS_URL', plugin_dir_url( __FILE__ ) );
 define( 'DOX_POS_SLUG', 'pos' );         // La ruta de fábrica en inglés; la de cada idioma la da dox_pos_default_slug() y se guarda al instalar (dox_pos_freeze_slug).
 define( 'DOX_POS_CAP', 'dox_pos_use' ); // El permiso que abre la puerta.
 define( 'DOX_POS_DEMO_REF', 'dox-demo-' ); // Marca las filas de demostración que no son pedidos (los crea el Pro; el guardián de aquí las protege).
+if ( ! defined( 'DOX_POS_SOLD' ) ) {
+	define( 'DOX_POS_SOLD', array( 'processing', 'enviado', 'completed' ) ); // Vendido: pagado, o contraentrega en camino.
+}
+if ( ! defined( 'DOX_POS_OPEN' ) ) {
+	define( 'DOX_POS_OPEN', array( 'on-hold', 'pending', 'failed' ) ); // Sin pagar todavía: apartados y pagos por confirmar.
+}
+
+/**
+ * Invalida las cachés de días pasados y más vendidos del Panel (y las cachés numéricas del Asistente Pro,
+ * que llevan dox_pos_dash_ver en su clave) sin borrar los consejos redactados por IA de 12 h en cada venta.
+ */
+function dox_pos_bump_dash_ver() {
+	update_option( 'dox_pos_dash_ver', (int) get_option( 'dox_pos_dash_ver', 0 ) + 1, false );
+	if ( function_exists( 'dox_pos_history_forget_cache' ) ) {
+		dox_pos_history_forget_cache();
+	}
+}
 
 
 require_once DOX_POS_PATH . 'includes/multilingual.php';

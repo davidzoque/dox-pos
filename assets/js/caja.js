@@ -12,6 +12,7 @@
 	const cfg = window.DOX_POS || {};
 	const $ = (s) => document.querySelector(s);
 	const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+	const cssEsc = (s) => (window.CSS && typeof window.CSS.escape === "function" ? window.CSS.escape(String(s)) : String(s).replace(/["\\]/g, "\\$&"));
 
 	// Por dónde se le escribe a la clienta: WhatsApp, o mensaje de texto donde no se usa (Ajustes > Ventas).
 	// Cada texto va entero en las dos versiones, para que quien traduzca vea la frase completa.
@@ -52,12 +53,17 @@
 	// Un importe de un pedido de otra moneda que la de la caja lleva su código al lado ("$39.00 USD"): con "$" en las dos, solo
 	// los decimales las distinguirían. Las tiendas de una sola moneda no tienen pedidos así: no cambia nada.
 	const CAJA = String(cfg.currency || "").toUpperCase();
+	const BASE_CUR = String(cfg.base_currency || "").toUpperCase();
 	const dinero = (n, cur) => {
 		const c = cur === undefined ? monActual() : cur;
 		const t = dineroF(n, formatoDe(c));
 		return c && String(c).toUpperCase() !== CAJA ? t + " " + String(c).toUpperCase() : t;
 	};
 	const dineroB = (n) => dineroF(n, MB);
+	const dineroBase = (n) => {
+		const t = dineroF(n, MB);
+		return BASE_CUR && CAJA && BASE_CUR !== CAJA ? t + " " + BASE_CUR : t;
+	};
 	// Pinta con la moneda de un pedido (el de otra zona o el de antes de elegir zona) lo que haga fn, y vuelve a la de la caja.
 	function enMoneda(cur, fn) {
 		const antes = _mon;
@@ -133,6 +139,7 @@
 		pedCounts: null,                          // conteos reales del servidor por estado abierto
 		entradas: [],
 		ocupado: false,                           // mientras se guarda algo
+		preparando: false,                        // mientras se cotiza el impuesto justo antes de enviar
 		sincronizando: false,                     // mientras se vacía la cola sin señal
 		flash: null,                              // la línea recién agregada, para iluminarla
 	};
@@ -623,7 +630,7 @@
 						if (oi && oi !== inp && numB(oi.value) !== (o.c || 0)) oi.value = milesB(o.c || 0);
 						row.querySelector(".vt").textContent = o.c ? dineroB(o.n * o.c) : "";
 					});
-					formatearMiles(inp, false, true); // El costo es de la moneda base.
+					formatearMiles(inp, false, MB); // El costo es de la moneda base.
 					pintarSum();
 				});
 			}
@@ -683,6 +690,7 @@
 			'<div class="field mt"><label for="ml-val" id="ml-val-l"></label><input id="ml-val" inputmode="' + IM + '" placeholder="0" autocomplete="off"></div>' +
 			'<div class="field mt" id="ml-foto-f"><label>' + esc(__("Photo (optional)", "dox-pos")) + '</label><div class="fotos ml-foto" id="ml-foto"></div><input type="file" id="ml-file" accept="image/*" hidden></div>' +
 			'<div class="mbtn"><button type="button" class="go" id="m-ok">' + esc(__("Add", "dox-pos")) + '</button><button type="button" class="go alt" id="m-no">' + esc(__("Cancel", "dox-pos")) + "</button></div>");
+		const mlReq = modalReq;
 		const pintarTipo = () => {
 			chips($("#ml-tipo"), [["libre", __("Sold without a product", "dox-pos")], ["abono", __("Deposit to store credit", "dox-pos")]], tipo, (x) => { tipo = x; pintarTipo(); });
 			$("#ml-hint").textContent = tipo === "abono"
@@ -770,24 +778,45 @@
 		pintarTipo();
 		pintarFoto();
 		const val = $("#ml-val");
-		val.addEventListener("input", () => formatearMiles(val));
-		$("#m-no").onclick = () => { quitar(); cerrarModal(false); };
+		val.addEventListener("input", () => formatearMiles(val, false, formatoDe(monActual())));
+		let mlCerrado = false, mlGuardando = false;
+		const mlObs = new MutationObserver(() => {
+			if ($("#modal").hidden || !val.isConnected || modalReq !== mlReq) {
+				mlObs.disconnect();
+				if (!mlCerrado) { mlCerrado = true; quitar(); }
+			}
+		});
+		mlObs.observe($("#modal"), { attributes: true, attributeFilter: ["hidden"] });
+		mlObs.observe($("#modal-card"), { childList: true });
+		$("#m-no").onclick = () => { mlCerrado = true; mlObs.disconnect(); quitar(); cerrarModal(false); };
 		$("#m-ok").onclick = async () => {
+			if (mlGuardando || mlCerrado) return;
 			const nombre = $("#ml-nom").value.trim(), v = num(val.value);
 			if (tipo === "libre" && !nombre) { toast(__("Write what you are selling.", "dox-pos")); $("#ml-nom").focus(); return; }
 			if (v <= 0) { toast(__("Write the amount.", "dox-pos")); val.focus(); return; }
-			if (tipo === "libre" && foto && foto.estado === "subiendo") {
-				const ok = $("#m-ok");
-				ok.disabled = true;
-				await foto.prom; // Se espera a que termine de subir, y luego se añade.
-				ok.disabled = false;
+			mlGuardando = true;
+			const ok = $("#m-ok");
+			const finp = $("#ml-file");
+			if (finp) finp.disabled = true;
+			try {
+				while (tipo === "libre" && foto && foto.estado === "subiendo") {
+					if (ok) ok.disabled = true;
+					try { await foto.prom; } finally { if (ok && ok.isConnected) ok.disabled = false; } // Se espera a que termine de subir, y luego se añade.
+					if (mlCerrado || !ok || !ok.isConnected || modalReq !== mlReq) return;
+				}
+				if (mlCerrado || modalReq !== mlReq) return;
+				if (tipo === "libre" && foto && foto.estado === "error") { toast(__("A photo could not be uploaded: tap it to try again, or remove it.", "dox-pos")); return; }
+				mlCerrado = true;
+				mlObs.disconnect();
+				if (tipo === "abono") { quitar(); st.abono = { name: nombre, amount: v }; }
+				else st.libres.push({ name: nombre, price: v, n: 1, image: foto ? foto.id : 0, url: foto ? foto.url : "" });
+				cerrarModal(true);
+				pintarTodo();
+				if (tipo === "abono" && !$("#f-tel").value.trim()) toast(__("Write the customer’s phone: the store credit is kept under it.", "dox-pos"));
+			} finally {
+				if (finp && finp.isConnected) finp.disabled = false;
+				mlGuardando = false;
 			}
-			if (tipo === "libre" && foto && foto.estado === "error") { toast(__("A photo could not be uploaded: tap it to try again, or remove it.", "dox-pos")); return; }
-			if (tipo === "abono") { quitar(); st.abono = { name: nombre, amount: v }; }
-			else st.libres.push({ name: nombre, price: v, n: 1, image: foto ? foto.id : 0, url: foto ? foto.url : "" });
-			cerrarModal(true);
-			pintarTodo();
-			if (tipo === "abono" && !$("#f-tel").value.trim()) toast(__("Write the customer’s phone: the store credit is kept under it.", "dox-pos"));
 		};
 		$("#ml-nom").focus();
 	}
@@ -967,7 +996,7 @@
 		}
 		box.innerHTML = '<label for="f-saldo-v">' + esc(sprintf(__("Paid with store credit (has %s)", "dox-pos"), dinero(st.saldo.balance))) + '</label><input id="f-saldo-v" inputmode="' + IM + '" value="' + esc(miles(t.cred)) + '"><button type="button" class="mini sec" id="f-saldo-no">' + esc(__("Do not use", "dox-pos")) + "</button>" + otro;
 		const inp = $("#f-saldo-v");
-		inp.addEventListener("input", () => { formatearMiles(inp); st.usarTodo = false; st.usar = num(inp.value); pintarSum(true); });
+		inp.addEventListener("input", () => { formatearMiles(inp, false, formatoDe(monActual())); st.usarTodo = false; st.usar = num(inp.value); pintarSum(true); });
 		inp.addEventListener("change", () => pintarSum());
 		$("#f-saldo-no").onclick = () => { st.usarTodo = false; st.usar = 0; pintarSum(); };
 	}
@@ -1029,7 +1058,7 @@
 			}
 			pintarSum();
 		} catch (e) {
-			if (seq === taxSeq) { st.taxPend = false; st.taxReq = ""; }
+			if (seq === taxSeq) { st.taxPend = false; st.taxReq = ""; pintarSum(); }
 		}
 	}
 	function totales() {
@@ -1057,8 +1086,8 @@
 			(t.cred ? "<div><span>" + esc(__("Paid with store credit", "dox-pos")) + "</span><span>−" + dinero(t.cred) + "</span></div>" : "") +
 			'<div class="tot"><span>' + esc(t.cred ? __("To pay", "dox-pos") : __("Total", "dox-pos")) + "</span><span>" + dinero(t.tot) + "</span></div>";
 		if (!escribiendo) pintarSaldo(t);
-		$("#reg").disabled = st.ocupado || !hayVenta();
-		$("#apartar").disabled = st.ocupado || !(st.lineas.length || st.libres.length) || !!st.abono; // Un abono es plata que entra ya: no se aparta.
+		$("#reg").disabled = st.ocupado || st.preparando || !hayVenta();
+		$("#apartar").disabled = st.ocupado || st.preparando || !(st.lineas.length || st.libres.length) || !!st.abono; // Un abono es plata que entra ya: no se aparta.
 		const uds = st.entrada.reduce((a, l) => a + l.n, 0);
 		const costo = cfg.costs ? st.entrada.reduce((a, l) => a + l.n * (l.c || 0), 0) : 0;
 		const sinCosto = cfg.costs ? st.entrada.filter((l) => !l.c).length : 0;
@@ -1669,7 +1698,7 @@
 				h += '<div class="grp"><label class="switch"><input type="checkbox" id="sh-on"' + (nuevo || r.enabled ? " checked" : "") + '><span class="switch-ui" aria-hidden="true"></span><span>' + esc(__("Offer it to customers", "dox-pos")) + "<i>" + esc(__("Off: it stays saved, but nobody sees it.", "dox-pos")) + "</i></span></label></div>" +
 					'<div class="sh-foot"><button type="button" class="go" id="sh-ok">' + esc(nuevo ? __("Add this cost", "dox-pos") : __("Save", "dox-pos")) + "</button>" + (nuevo || !r.editable ? "" : '<button type="button" class="sh-del" id="sh-del">' + esc(__("Delete this cost", "dox-pos")) + "</button>") + "</div>"; // Lo que aquí no se sabe volver a armar (una fórmula, el método de otro plugin) no se borra desde aquí: se apaga, que tiene vuelta.
 				el.innerHTML = h;
-				el.querySelectorAll(".uwrap input").forEach((i) => i.addEventListener("input", () => formatearMiles(i, true, true)));
+				el.querySelectorAll(".uwrap input").forEach((i) => i.addEventListener("input", () => formatearMiles(i, true, MB)));
 				const caja = el.querySelector("#sh-tramos");
 				const leer = () => Array.from(caja.querySelectorAll(".tramo")).map((f) => ({ up_to: f.querySelector(".tw").value, cost: f.querySelector(".tc").value }));
 				// El precio de un tramo llega del servidor como número (6.5) y de los campos como texto en moneda base:
@@ -1678,7 +1707,7 @@
 					caja.innerHTML = tramos.map((x, i) => '<div class="tramo"><span class="tl">' + esc(__("Up to", "dox-pos")) + '</span><span class="uwrap"><input class="tw" inputmode="decimal" autocomplete="off" aria-label="' + esc(sprintf(__("Weight of range %d", "dox-pos"), i + 1)) + '" value="' + esc(verMedida(medida(x.up_to))) + '"><i>' + esc(u) + "</i></span>" +
 						campoImporte("sh-t" + i, x.cost === "" ? "" : (typeof x.cost === "number" ? x.cost : numB(x.cost)), ' class="tc" aria-label="' + esc(sprintf(__("Price of range %d", "dox-pos"), i + 1)) + '"') +
 						'<button type="button" class="tx" data-i="' + i + '" aria-label="' + esc(sprintf(__("Remove range %d", "dox-pos"), i + 1)) + '">' + IC.minus + "</button></div>").join("");
-					caja.querySelectorAll(".tc").forEach((i) => i.addEventListener("input", () => formatearMiles(i, true, true))); // Un tramo puede costar cero.
+					caja.querySelectorAll(".tc").forEach((i) => i.addEventListener("input", () => formatearMiles(i, true, MB))); // Un tramo puede costar cero.
 					caja.querySelectorAll("input").forEach((i) => i.addEventListener("input", () => { i.closest(".tramo").classList.remove("bad"); el.querySelector("#sh-terr").hidden = true; }));
 					caja.querySelectorAll(".tx").forEach((b) => { b.onclick = () => { tramos = leer(); tramos.splice(+b.dataset.i, 1); pintarTramos(); }; });
 					if (foco) { const f = caja.querySelectorAll(".tw"); if (f.length) f[f.length - 1].focus(); }
@@ -1817,7 +1846,7 @@
 		if (!abrir) { $("#f-od-fecha").value = ""; $("#f-od-motivo").value = ""; }
 	}
 	async function cerrar(hold, op) {
-		if (st.ocupado || !hayVenta()) return;
+		if (st.ocupado || st.preparando || !hayVenta()) return;
 		let otroDia = null;
 		if (otroDiaAbierto()) {
 			otroDia = { date: $("#f-od-fecha").value, reason: $("#f-od-motivo").value.trim() };
@@ -1832,7 +1861,25 @@
 			return;
 		}
 		if (cfg.tax_extra && (st.lineas.length || st.libres.length) && st.taxKey !== huellaImpuesto() && !sinRed()) {
-			await cargarImpuesto(true);
+			st.preparando = true;
+			pintarSum();
+			let cambio = false;
+			try {
+				for (let intento = 0; intento < 2 && (st.lineas.length || st.libres.length) && st.taxKey !== huellaImpuesto() && !sinRed(); intento++) {
+					const k0 = huellaImpuesto();
+					await cargarImpuesto(true);
+					cambio = huellaImpuesto() !== k0;
+					if (!cambio) break; // No cambió el carrito (cotizó bien o falló temporalmente el servidor): no culpar al carrito.
+				}
+			} finally {
+				st.preparando = false;
+				pintarSum();
+			}
+			if (st.ocupado || !hayVenta()) return;
+			if (cambio && (st.lineas.length || st.libres.length) && st.taxKey !== huellaImpuesto() && !sinRed()) {
+				toast(__("The order changed while calculating tax. Try again.", "dox-pos"));
+				return;
+			}
 		}
 		const tt = totales();
 		const telActual = $("#f-tel").value.trim();
@@ -1869,7 +1916,7 @@
 		const soltar = ocupar(hold ? $("#apartar") : $("#reg"), hold ? __("Putting on layaway\u2026", "dox-pos") : __("Recording\u2026", "dox-pos"));
 		const conEnvio = !sinEnvio() && (st.lineas.length || st.libres.length) && (st.rate || num($("#f-env").value) > 0);
 		const payload = {
-			ref: uuid(),
+			ref: "",
 			hold: hold,
 			hold_hours: hold && op ? op.hours : null,                              // El plazo de este apartado (0: sin vencer).
 			hold_deposit: hold && op && op.deposit ? op.deposit : null,            // Lo que abona al apartar: {amount, payment}.
@@ -1886,28 +1933,24 @@
 			shipping: conEnvio ? { label: st.rate ? st.rate.label : __("Shipping", "dox-pos"), method_id: st.rate ? st.rate.method_id : "dox_pos", instance_id: st.rate ? st.rate.instance_id : 0, cost: num($("#f-env").value) } : null,
 			backdate: otroDia,                                                     // Venta de otro día: {date: AAAA-MM-DD, reason}, o null.
 		};
-		// Reintentar la misma venta (la respuesta no llegó: un 504, un corte) manda la misma referencia, y la
-		// tienda devuelve el pedido que ya creó en vez de hacer otro. Si algo de la venta cambia, es otra.
-		const huella = JSON.stringify(Object.assign({}, payload, { ref: "" }));
-		if (st.refVenta && st.refVenta[0] === huella) payload.ref = st.refVenta[1];
-		else st.refVenta = [huella, payload.ref];
+		// Misma huella = misma ref (evita duplicados en cortes de red o 504); si cambia el carrito o el tipo, rota la ref para no devolver un pedido anterior.
+		const huella = JSON.stringify(payload);
+		if (st.refVenta && st.refVenta[0] === huella && st.refVenta[1]) {
+			payload.ref = st.refVenta[1];
+		} else {
+			payload.ref = uuid();
+			st.refVenta = [huella, payload.ref];
+		}
 		// Guardamos st.refVenta en el borrador antes de enviar: si el celular recarga en medio de la petición,
-		// un reintento usa la misma referencia y el servidor devuelve el pedido ya creado sin duplicar.
+		// un reintento del mismo pedido usa la misma referencia y el servidor devuelve el pedido ya creado sin duplicar.
 		guardarBorradorVenta();
 		const tipo = hold ? "apartado" : "venta";
 		const resumen = [resumenLineas(st.lineas)].concat(st.libres.map((l) => l.name + (l.n > 1 ? " ×" + l.n : "")), st.abono ? [st.abono.name || __("Deposit", "dox-pos")] : []).filter(Boolean).join(" + ");
 		// Siempre se intenta mandar de verdad; solo si la petición falla por la red se guarda en el teléfono.
-		{
+		try {
+			let data = null;
 			try {
-				const data = await post("orders", payload);
-				limpiarPedido();
-				await Promise.all([refrescarStock(), cargarPedidos()]);
-				if (hold) {
-					modalWhatsApp(data);
-					if (data.deposit_error) toast(data.deposit_error); // El apartado quedó, pero su abono no entró.
-				}
-				else if (data.credit) modalSaldoVenta(data);
-				else toast(sprintf(__("Sale recorded: order #%s. The stock has already gone down.", "dox-pos"), data.order.number));
+				data = await post("orders", payload);
 			} catch (e) {
 				if (e.red && tt.cred) {
 					// Con saldo a favor no se encola: el saldo se gasta en la tienda en ese momento. Se queda en pantalla
@@ -1923,10 +1966,21 @@
 					toast(e.message);
 				}
 			}
+			if (data) {
+				limpiarPedido();
+				await Promise.allSettled([refrescarStock(), cargarPedidos()]);
+				if (hold) {
+					modalWhatsApp(data);
+					if (data.deposit_error) toast(data.deposit_error); // El apartado quedó, pero su abono no entró.
+				}
+				else if (data.credit) modalSaldoVenta(data);
+				else toast(sprintf(__("Sale recorded: order #%s. The stock has already gone down.", "dox-pos"), data.order.number));
+			}
+		} finally {
+			st.ocupado = false;
+			soltar();
+			pintarSum();
 		}
-		st.ocupado = false;
-		soltar();
-		pintarSum();
 	}
 	// Un correo en ASCII (algo@dominio.ext): lo que el servidor no reescribe. El servidor la vuelve a comprobar con is_email().
 	function correoValido(v) { return !/\.\./.test(v) && /^[A-Za-z0-9._%+'-]+@([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}$/.test(v); }
@@ -2080,12 +2134,13 @@
 	// ----- el detalle de un pedido: se abre tocando el número o los productos -----
 	async function verPedido(id) {
 		modal("<h3>" + esc(__("Order", "dox-pos")) + '</h3><p class="mp">' + esc(__("Loading\u2026", "dox-pos")) + "</p>", "wide");
+		const req = modalReq;
 		try {
 			const d = await api("orders/" + id);
-			if ($("#modal").hidden) return; // lo cerraron mientras cargaba
+			if (req !== modalReq || $("#modal").hidden) return; // lo cerraron o abrieron otro mientras cargaba
 			pintarDetalle(d);
 		} catch (e) {
-			if (e.message === "sesion") return;
+			if (e.message === "sesion" || req !== modalReq) return;
 			modal("<h3>" + esc(__("Order", "dox-pos")) + '</h3><p class="mp">' + esc(e.red ? __("No signal: the order could not be loaded.", "dox-pos") : e.message) + '</p><div class="mbtn"><button type="button" class="go alt" id="m-no">' + esc(__("Close", "dox-pos")) + "</button></div>", "wide");
 			$("#m-no").onclick = cerrarModal;
 		}
@@ -2159,7 +2214,7 @@
 			izq += '<section class="pd-bl"><h4>' + esc(__("Products", "dox-pos")) + '</h4><ul class="pd-prods">' + items.map((it) => "<li>" +
 				'<span class="thumb">' + (it.image ? '<img src="' + esc(it.image) + '" alt="" loading="lazy">' : esc(iniciales(it.name || ""))) + "</span>" +
 				'<div class="pd-pi"><b>' + esc(it.name) + "</b>" +
-				'<span class="sub">' + (it.sku ? '<span class="sku">' + esc(it.sku) + "</span> · " : "") + it.qty + " × " + dinero(it.price) + (it.stock !== null && it.stock !== undefined ? " · " + esc(it.shared && it.pool_name ? sprintf(__("%1$d left for all %2$s sizes", "dox-pos"), it.stock, it.pool_name) : sprintf(it.shared ? __("%d left for all sizes", "dox-pos") : __("%d left", "dox-pos"), it.stock)) : "") + (it.unit_cost !== null && it.unit_cost !== undefined ? " · " + esc(sprintf(__("cost %s", "dox-pos"), dinero(it.unit_cost))) : "") + "</span>" +
+				'<span class="sub">' + (it.sku ? '<span class="sku">' + esc(it.sku) + "</span> · " : "") + it.qty + " × " + dinero(it.price) + (it.stock !== null && it.stock !== undefined ? " · " + esc(it.shared && it.pool_name ? sprintf(__("%1$d left for all %2$s sizes", "dox-pos"), it.stock, it.pool_name) : sprintf(it.shared ? __("%d left for all sizes", "dox-pos") : __("%d left", "dox-pos"), it.stock)) : "") + (it.unit_cost !== null && it.unit_cost !== undefined ? " · " + esc(sprintf(__("cost %s", "dox-pos"), dineroBase(it.unit_cost))) : "") + "</span>" +
 				(it.real_size ? '<span class="rs">' + esc(sprintf(__("Actual size: %s", "dox-pos"), it.real_size)) + "</span>" : "") +
 				'<span class="odlinks">' + (it.url ? '<a href="' + esc(it.url) + '" target="_blank" rel="noopener">' + esc(__("View in the store", "dox-pos")) + "</a>" : '<span class="sub">' + (it.free ? __("Without a product", "dox-pos") : it.exists ? __("Hidden in the store", "dox-pos") : __("It no longer exists", "dox-pos")) + "</span>") + (it.editable && hayProducto() ? ' · <button type="button" class="lnk" data-edit="' + it.product_id + '">' + esc(__("Edit", "dox-pos")) + "</button>" : "") + (it.free && it.line ? ' · <button type="button" class="lnk" data-foto="' + it.line + '">' + esc(it.image ? __("Change the photo", "dox-pos") : __("Add a photo", "dox-pos")) + "</button>" : "") + "</span>" +
 				'</div><span class="num">' + dinero(it.total) + "</span></li>").join("") + "</ul>";
@@ -2290,12 +2345,13 @@
 	// ----- la tarjeta de un producto: se abre tocando su nombre en el asistente, el historial o las entradas, sin salir de ahí -----
 	async function verProducto(id) {
 		modal("<h3>" + esc(__("Product", "dox-pos")) + '</h3><p class="mp">' + esc(__("Loading\u2026", "dox-pos")) + "</p>", "wide");
+		const req = modalReq;
 		try {
 			const d = await api("products/" + id + "/card");
-			if ($("#modal").hidden) return; // lo cerraron mientras cargaba
+			if (req !== modalReq || $("#modal").hidden) return; // lo cerraron o abrieron otro mientras cargaba
 			pintarProductoCard(d);
 		} catch (e) {
-			if (e.message === "sesion") return;
+			if (e.message === "sesion" || req !== modalReq) return;
 			modal("<h3>" + esc(__("Product", "dox-pos")) + '</h3><p class="mp">' + esc(e.red ? __("No signal: the product could not be loaded.", "dox-pos") : e.message) + '</p><div class="mbtn"><button type="button" class="go alt" id="m-no">' + esc(__("Close", "dox-pos")) + "</button></div>", "wide");
 			$("#m-no").onclick = cerrarModal;
 		}
@@ -2429,7 +2485,11 @@
 			tb.appendChild(tr);
 		});
 	}
+	const accionesEnCurso = new Set();
 	async function accion(p, act, extra) {
+		const claveAcc = p && p.id ? p.id + ":" + act : "";
+		if (claveAcc && accionesEnCurso.has(claveAcc)) return;
+		if (claveAcc) accionesEnCurso.add(claveAcc);
 		try {
 			const r = await post("orders/" + p.id + "/" + act, extra || {});
 			await Promise.all([cargarPedidos(), refrescarStock()]);
@@ -2457,6 +2517,8 @@
 			toast(msg);
 		} catch (e) {
 			if (e.message !== "sesion") toast(e.message);
+		} finally {
+			if (claveAcc) accionesEnCurso.delete(claveAcc);
 		}
 	}
 
@@ -2498,19 +2560,46 @@
 		soltar();
 		pintarSum();
 	}
-	// Dar de baja lo dañado, perdido o regalado: las líneas del inventario restan en vez de sumar, con su motivo,
-	// y la pérdida queda al costo de cada unidad. Pide conexión: no se encola como las entradas.
+	// Dar de baja lo dañado, perdido o regalado: las líneas del inventario restan en vez de sumar, con su motivo
+	// y el valor de pérdida por unidad (al costo del producto si lo tiene, o escrito a mano). Pide conexión.
 	function modalBaja() {
 		if (st.ocupado || !st.entrada.length) return;
 		if (sinRed()) { toast(__("You need a connection to write stock off.", "dox-pos")); return; }
 		const motivos = cfg.writeoff || {};
-		const uds = st.entrada.reduce((a, l) => a + l.n, 0);
-		const sinCosto = cfg.costs ? st.entrada.filter((l) => !l.c && !costoConocido(l.vid)).length : 0;
-		const valor = cfg.costs ? st.entrada.reduce((a, l) => a + l.n * (l.c || costoConocido(l.vid) || 0), 0) : 0;
-		modal("<h3>" + esc(__("Write off stock", "dox-pos")) + '</h3><p class="mp">' + esc(sprintf(_n("%d unit will come out of the inventory. It is not a sale: it is noted as a loss, at what each one cost.", "%d units will come out of the inventory. It is not a sale: it is noted as a loss, at what each one cost.", uds, "dox-pos"), uds)) + "</p>" +
-			(cfg.costs ? '<p class="mp"><b>' + esc(valor ? sprintf(__("Loss: %s", "dox-pos"), dinero(valor)) : __("No cost known yet", "dox-pos")) + "</b>" + (sinCosto && valor ? " · " + esc(sprintf(_n("%d line with no cost", "%d lines with no cost", sinCosto, "dox-pos"), sinCosto)) : "") + "</p>" : "") +
-			'<div class="field"><label for="m-bmot">' + esc(__("Why", "dox-pos")) + '</label><select id="m-bmot">' + Object.keys(motivos).map((k) => '<option value="' + esc(k) + '">' + esc(motivos[k]) + "</option>").join("") + '</select></div><div class="field mt"><label for="m-bnota">' + esc(__("Note", "dox-pos")) + '</label><input id="m-bnota" autocomplete="off" placeholder="' + esc(__("Bought before the inventory, came out with a defect", "dox-pos")) + '"></div>' +
+		const lineas = st.entrada.map((l) => Object.assign({}, l)); // Copia congelada al abrir: un escaneo con el modal abierto no desalinea los campos.
+		const uds = lineas.reduce((a, l) => a + l.n, 0);
+		const curBase = cfg.base_currency && CAJA && String(cfg.base_currency).toUpperCase() !== CAJA ? " (" + String(cfg.base_currency).toUpperCase() + ")" : "";
+		const filas = lineas.map((l, i) => {
+			const d = st.vars[l.vid];
+			const nom = d ? d.p.name : "#" + l.vid;
+			const et = d && d.v && d.v.label ? d.v.label : "";
+			const init = l.c > 0 ? redondearB(l.c) : (cfg.costs ? costoConocido(l.vid) : 0);
+			const tit = nom + (et ? " · " + et : "") + " ×" + l.n;
+			return '<div class="wo-line"><span title="' + esc(tit) + '"><b>' + esc(nom) + "</b>" + (et ? " · " + esc(et) : "") + " ×" + l.n + '</span><input inputmode="' + IMB + '" data-bcos="' + i + '" autocomplete="off" placeholder="0" value="' + esc(init ? milesB(init) : "") + '" aria-label="' + esc(sprintf(/* translators: %s: product name */ __("Loss per unit for %s", "dox-pos"), nom)) + '"></div>';
+		}).join("");
+		modal("<h3>" + esc(__("Write off stock", "dox-pos")) + '</h3><p class="mp">' + esc(sprintf(_n("%d unit will come out of the inventory. It is not a sale: it is noted as a loss in the reports.", "%d units will come out of the inventory. It is not a sale: it is noted as a loss in the reports.", uds, "dox-pos"), uds)) + "</p>" +
+			'<fieldset class="field wo-fs"><legend>' + esc(__("Loss per unit", "dox-pos") + curBase) + '</legend><div class="wo-lines">' + filas + '</div></fieldset>' +
+			'<p class="mp" id="m-btot" aria-live="polite"></p>' +
+			'<div class="field mt"><label for="m-bmot">' + esc(__("Why", "dox-pos")) + '</label><select id="m-bmot">' + Object.keys(motivos).map((k) => '<option value="' + esc(k) + '">' + esc(motivos[k]) + "</option>").join("") + '</select></div><div class="field mt"><label for="m-bnota">' + esc(__("Note", "dox-pos")) + '</label><input id="m-bnota" autocomplete="off" placeholder="' + esc(__("Bought before the inventory, came out with a defect", "dox-pos")) + '"></div>' +
 			'<div class="mbtn"><button type="button" class="go" id="m-ok">' + esc(__("Write off", "dox-pos")) + '</button><button type="button" class="go alt" id="m-no">' + esc(__("Cancel", "dox-pos")) + "</button></div>");
+		const inps = Array.from(document.querySelectorAll("#modal-card [data-bcos]"));
+		const pintarTotalBaja = () => {
+			let val = 0, sin = 0;
+			inps.forEach((inp, i) => {
+				const v = numB(inp.value);
+				if (v > 0) val += lineas[i].n * v;
+				else sin++;
+			});
+			val = redondearB(val);
+			$("#m-btot").innerHTML = val > 0
+				? "<b>" + esc(sprintf(/* translators: %s: total loss amount */ __("Loss: %s", "dox-pos"), dineroB(val))) + "</b>" + (sin ? " · " + esc(sprintf(_n("%d line with no value", "%d lines with no value", sin, "dox-pos"), sin)) : "")
+				: "<b>" + esc(__("No loss value yet", "dox-pos")) + "</b> · " + esc(__("You can type what each unit cost, or leave it blank and set it later.", "dox-pos"));
+		};
+		inps.forEach((inp) => {
+			inp.addEventListener("focus", () => inp.select());
+			inp.addEventListener("input", () => { formatearMiles(inp, false, MB); pintarTotalBaja(); });
+		});
+		pintarTotalBaja();
 		$("#m-no").onclick = cerrarModal;
 		$("#m-ok").onclick = async () => {
 			// Si la etiqueta preseleccionada para entrada tiene 0 piezas, no la forzamos en la baja: elegimos una con piezas (> 0).
@@ -2518,7 +2607,7 @@
 				ref: uuid(),
 				reason: $("#m-bmot").value,
 				note: $("#m-bnota").value.trim(),
-				lines: st.entrada.map((l) => {
+				lines: lineas.map((l, i) => {
 					const d = st.vars[l.vid];
 					let real = l.real || 0;
 					if (d && d.v && d.v.split && Array.isArray(d.v.split.reals)) {
@@ -2528,7 +2617,9 @@
 							real = con ? con.id : 0;
 						}
 					}
-					return { id: l.vid, qty: l.n, cost: l.c || "", real: real };
+					const v = inps[i] ? numB(inps[i].value) : (l.c || 0);
+					// Mandamos no_value:true y cost:0 cuando la persona dejó la casilla vacía para no caer al costo del producto.
+					return { id: l.vid, qty: l.n, cost: v > 0 ? v : 0, no_value: !(v > 0), real: real };
 				})
 			};
 			// Reintentar la misma baja tras un corte manda la misma referencia para nunca descontar dos veces.
@@ -2543,11 +2634,12 @@
 				const r = await post("writeoffs", payload);
 				st.refBaja = null;
 				st.entrada = [];
+				pa.at = 0;
 				$("#e-nota").value = "";
 				pintarTodo();
 				verPane("#paneseg2", "buscar");
 				await refrescarStock();
-				toast(sprintf(_n("%d unit written off.", "%d units written off.", r.units, "dox-pos"), r.units) + (r.value ? " " + sprintf(__("Loss: %s", "dox-pos"), dinero(r.value)) + "." : ""));
+				toast(sprintf(_n("%d unit written off.", "%d units written off.", r.units, "dox-pos"), r.units) + (r.value ? " " + sprintf(__("Loss: %s", "dox-pos"), dineroB(r.value)) + "." : ""));
 			} catch (e) {
 				if (e.message !== "sesion") toast(e.message);
 			}
@@ -2555,6 +2647,55 @@
 			soltar();
 			pintarSum();
 		};
+	}
+	// Editar el valor de pérdida (y la nota) de una baja ya registrada, sin tocar existencias ni fecha.
+	function modalEditarBaja(w) {
+		if (!w || !w.id) return;
+		if (sinRed()) { toast(__("You need a connection to edit a write-off.", "dox-pos")); return; }
+		const uds = w.units || Math.abs(w.delta || 0) || 1;
+		const curBase = cfg.base_currency && CAJA && String(cfg.base_currency).toUpperCase() !== CAJA ? " (" + String(cfg.base_currency).toUpperCase() + ")" : "";
+		const tieneVal = w.unit_cost !== null && w.unit_cost !== undefined && Number(w.unit_cost) > 0;
+		const notaLibre = w.note_body !== undefined ? w.note_body : (w.note || "");
+		const motivoSub = [w.reason_label || "", w.piece_label || ""].filter(Boolean).join(" · ");
+		modal("<h3>" + esc(__("Write-off loss", "dox-pos")) + '</h3><p class="mp"><b>' + esc(w.name) + "</b> · " + esc(sprintf(_n("%d unit", "%d units", uds, "dox-pos"), uds)) + (w.date ? " · " + esc(w.date) : "") + (motivoSub ? "<br>" + esc(motivoSub) : "") + "</p>" +
+			'<div class="field"><label for="m-wcos">' + esc(__("Loss per unit", "dox-pos") + curBase) + '</label><input id="m-wcos" inputmode="' + IMB + '" autocomplete="off" placeholder="0" value="' + esc(tieneVal ? milesB(redondearB(w.unit_cost)) : "") + '"></div>' +
+			'<p class="mp" id="m-wtot" aria-live="polite"></p>' +
+			'<div class="field mt"><label for="m-wnota">' + esc(__("Note", "dox-pos")) + '</label><input id="m-wnota" autocomplete="off" value="' + esc(notaLibre) + '"></div>' +
+			'<div class="mbtn"><button type="button" class="go" id="m-ok">' + esc(__("Save", "dox-pos")) + "</button>" + (tieneVal ? '<button type="button" class="go alt" id="m-wdel">' + esc(__("Remove value", "dox-pos")) + "</button>" : "") + '<button type="button" class="go alt" id="m-no">' + esc(__("Cancel", "dox-pos")) + "</button></div>");
+		const inp = $("#m-wcos");
+		const pintarTot = () => {
+			const v = numB(inp.value);
+			$("#m-wtot").innerHTML = v > 0
+				? "<b>" + esc(sprintf(/* translators: %s: total loss amount */ __("Total loss: %s", "dox-pos"), dineroB(redondearB(v * uds)))) + "</b>"
+				: "<b>" + esc(__("No value set", "dox-pos")) + "</b>";
+		};
+		inp.addEventListener("focus", () => inp.select());
+		inp.addEventListener("input", () => { formatearMiles(inp, false, MB); pintarTot(); });
+		pintarTot();
+		let guardando = false;
+		const botones = Array.from(document.querySelectorAll("#modal-card .mbtn button"));
+		const guardar = async (costVal, btn) => {
+			if (guardando) return;
+			guardando = true;
+			botones.forEach((b) => { b.disabled = true; });
+			const soltar = ocupar(btn, __("Saving\u2026", "dox-pos"));
+			try {
+				await post("writeoffs/" + w.id, { cost: costVal, note: $("#m-wnota").value.trim() });
+				pa.at = 0;
+				cerrarModal();
+				toast(__("Write-off updated.", "dox-pos"));
+				cargarHistorial();
+			} catch (e) {
+				guardando = false;
+				soltar();
+				botones.forEach((b) => { b.disabled = false; });
+				if (e.message !== "sesion") toast(e.message);
+			}
+		};
+		$("#m-ok").onclick = (e) => { const v = numB(inp.value); guardar(v > 0 ? v : "", e.currentTarget); };
+		if ($("#m-wdel")) $("#m-wdel").onclick = (e) => guardar("", e.currentTarget);
+		$("#m-no").onclick = cerrarModal;
+		inp.focus();
 	}
 	// Manda la entrada. Si esa factura ya estaba registrada (desde otro teléfono, por ejemplo),
 	// la tienda lo dice y aquí se pregunta: con "sí" se vuelve a mandar insistiendo (force);
@@ -2593,7 +2734,7 @@
 					: '<span class="epz">' + foto + txt + "</span>";
 			}).join("");
 			li.innerHTML =
-				'<span class="n">' + (prendas ? '<span class="epl">' + prendas + "</span>" : esc(e.items)) + "<i>" + esc(e.date) + (e.supplier ? " · " + esc(e.supplier) : "") + (e.invoice ? " · " + esc(e.invoice) : "") + (e.user ? " · " + esc(e.user) : "") + (e.cost ? " · " + dinero(e.cost) : "") + (e.status !== "ok" ? " · " + esc(__("voided", "dox-pos")) : "") + "</i></span>" +
+				'<span class="n">' + (prendas ? '<span class="epl">' + prendas + "</span>" : esc(e.items)) + "<i>" + esc(e.date) + (e.supplier ? " · " + esc(e.supplier) : "") + (e.invoice ? " · " + esc(e.invoice) : "") + (e.user ? " · " + esc(e.user) : "") + (e.cost ? " · " + dineroBase(e.cost) : "") + (e.status !== "ok" ? " · " + esc(__("voided", "dox-pos")) : "") + "</i></span>" +
 				'<span class="v">+' + e.units + "</span>";
 			li.querySelectorAll("button.epz").forEach((b) => { b.onclick = () => verProducto(+b.dataset.pid); });
 			if (e.status === "ok") {
@@ -3086,7 +3227,9 @@
 	// y al cerrar el foco vuelve a donde estaba.
 	let focoAntes = null;
 	let pendiente = null; // la respuesta que espera "preguntar"
+	let modalReq = 0; // secuencia de carga para modales asíncronos (verPedido, verProducto, verClienta)
 	function modal(html, cls) {
+		modalReq++;
 		const m = $("#modal");
 		const card = $("#modal-card");
 		clearTimeout(modalTimer); // si uno se estaba cerrando, el nuevo no se lleva su escondida
@@ -3108,6 +3251,7 @@
 	}
 	let modalTimer = 0;
 	function cerrarModal(ok) {
+		modalReq++;
 		const m = $("#modal");
 		if (m.hidden || m.classList.contains("out")) return;
 		_monModal = "";
@@ -3179,12 +3323,14 @@
 	// Un abono: cuánto y con qué entró (solo las formas de pago que entran ya). Devuelve con qué leerlo.
 	function campoAbono(box, rotulo) {
 		let pago = pagoYa();
-		box.innerHTML = '<div class="field"><label for="ab-v">' + esc(rotulo) + '</label><input id="ab-v" inputmode="' + imDe(formatoDe(monActual())) + '" placeholder="0" autocomplete="off"></div><p class="lbl mt">' + esc(__("How it came in", "dox-pos")) + '</p><div class="chips" id="ab-pago"></div>';
+		const fmt = formatoDe(monActual());
+		const nm = numF(fmt);
+		box.innerHTML = '<div class="field"><label for="ab-v">' + esc(rotulo) + '</label><input id="ab-v" inputmode="' + imDe(fmt) + '" placeholder="0" autocomplete="off"></div><p class="lbl mt">' + esc(__("How it came in", "dox-pos")) + '</p><div class="chips" id="ab-pago"></div>';
 		const pintar = () => chips($("#ab-pago"), PAGOS_YA, pago, (x) => { pago = x; pintar(); });
 		pintar();
 		const v = $("#ab-v");
-		v.addEventListener("input", () => { const n = num(v.value); const f = miles(n); if (f && f !== v.value && M.decimals === 0) v.value = f; });
-		return () => ({ amount: num(v.value), payment: pago });
+		v.addEventListener("input", () => formatearMiles(v, false, fmt));
+		return () => ({ amount: nm(v.value), payment: pago });
 	}
 	// Apartar: el plazo de este apartado y, si quiere, un abono ya.
 	function modalApartar() {
@@ -3411,17 +3557,20 @@
 		};
 	}
 	// La pérdida de un pedido: se anota desde su detalle con el motivo, y se puede cambiar o quitar.
-	function modalPerdida(d) {
-		modal("<h3>" + esc(sprintf(__("Loss on order #%s", "dox-pos"), d.number)) + '</h3><p class="mp">' + esc(__("What this order cost you beyond the goods: a shipment that cost more than what was charged, a freight you refunded, a repair. It comes off the profit of this sale.", "dox-pos")) + '</p><div class="field"><label for="m-lamt">' + esc(__("How much", "dox-pos")) + '</label><input id="m-lamt" inputmode="' + imDe(formatoDe(monActual())) + '" placeholder="0" value="' + (d.loss ? esc(miles(redondear(d.loss))) : "") + '"></div><div class="field mt"><label for="m-lnote">' + esc(__("Why", "dox-pos")) + '</label><input id="m-lnote" value="' + esc(d.loss_note || "") + '" placeholder="' + esc(__("The shipping cost more than what was charged", "dox-pos")) + '"></div><div class="mbtn"><button type="button" class="go" id="m-ok">' + esc(__("Save", "dox-pos")) + "</button>" + (d.loss ? '<button type="button" class="go alt" id="m-del">' + esc(__("Remove the loss", "dox-pos")) + "</button>" : "") + '<button type="button" class="go alt" id="m-no">' + esc(__("Cancel", "dox-pos")) + "</button></div>");
+	function modalPerdida(d) { return enMoneda((d && d.currency) || "", () => modalPerdida0(d)); }
+	function modalPerdida0(d) {
+		const fmt = formatoDe(monActual());
+		const nm = numF(fmt);
+		modal("<h3>" + esc(sprintf(__("Loss on order #%s", "dox-pos"), d.number)) + '</h3><p class="mp">' + esc(__("What this order cost you beyond the goods: a shipment that cost more than what was charged, a freight you refunded, a repair. It comes off the profit of this sale.", "dox-pos")) + '</p><div class="field"><label for="m-lamt">' + esc(__("How much", "dox-pos")) + '</label><input id="m-lamt" inputmode="' + imDe(fmt) + '" placeholder="0" value="' + (d.loss ? esc(miles(redondear(d.loss))) : "") + '"></div><div class="field mt"><label for="m-lnote">' + esc(__("Why", "dox-pos")) + '</label><input id="m-lnote" value="' + esc(d.loss_note || "") + '" placeholder="' + esc(__("The shipping cost more than what was charged", "dox-pos")) + '"></div><div class="mbtn"><button type="button" class="go" id="m-ok">' + esc(__("Save", "dox-pos")) + "</button>" + (d.loss ? '<button type="button" class="go alt" id="m-del">' + esc(__("Remove the loss", "dox-pos")) + "</button>" : "") + '<button type="button" class="go alt" id="m-no">' + esc(__("Cancel", "dox-pos")) + "</button></div>");
 		const amt = $("#m-lamt");
-		amt.addEventListener("input", () => formatearMiles(amt));
+		amt.addEventListener("input", () => formatearMiles(amt, false, fmt));
 		const guardar = async (amount, note) => {
 			cerrarModal();
 			await accion(d, "loss", { amount: amount, note: note });
 			verPedido(d.id); // De vuelta al detalle, ya con la pérdida.
 		};
 		$("#m-ok").onclick = () => {
-			const n = num(amt.value);
+			const n = nm(amt.value);
 			if (n <= 0) { toast(__("Write the amount.", "dox-pos")); amt.focus(); return; }
 			guardar(n, $("#m-lnote").value.trim());
 		};
@@ -3987,6 +4136,8 @@
 		f.contentDocument.write(html);
 		f.contentDocument.close();
 		setTimeout(() => {
+			if (!f.isConnected) return;
+			if (!f.contentWindow) { f.remove(); return; }
 			f.contentWindow.addEventListener("afterprint", () => setTimeout(() => f.remove(), 1000)); // Antes de print(): en Chrome print() espera y el aviso llega dentro.
 			try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { toast(__("The browser did not let the labels print.", "dox-pos")); }
 			window.focus();
@@ -4258,11 +4409,12 @@
 
 	// El importe con el separador de miles mientras se escribe (miles(), arriba).
 	// Con ceroVale un cero escrito se queda (el precio de un tramo de envío gratis); sin él se vacía, como siempre en el precio de un producto.
-	function formatearMiles(el, ceroVale, base) {
+	function formatearMiles(el, ceroVale, fmt) {
 		if (!el) return;
 		const raw = el.value;
-		// base: el precio normal y el costo del formulario van en la moneda base de la tienda.
-		const m = base ? MB : M, nm = base ? numB : num, ml = base ? milesB : miles;
+		// fmt: objeto de formato explícito (MB para moneda base, formatoDe(monActual()) para caja/pedido). Se acepta boolean true por compatibilidad.
+		const m = fmt === true ? MB : (fmt && typeof fmt === "object" ? fmt : formatoDe(monActual()));
+		const nm = numF(m), ml = milesF(m);
 		// Con decimales, mientras se escribe la parte decimal ("12," o "12,5") se deja como está: si no, la coma se iría al teclearla.
 		if (m.decimals > 0 && m.decimal && raw.indexOf(m.decimal) >= 0) {
 			const i = raw.indexOf(m.decimal);
@@ -4275,7 +4427,7 @@
 		const s = ml(nm(raw)) || ((ceroVale || m.decimals > 0) && /\d/.test(raw) ? "0" : "");
 		if (raw !== s) el.value = s;
 	}
-	function formatearPrecio() { formatearMiles($("#p-precio"), false, true); formatearMiles($("#p-oferta"), !!(pr.edit && pr.edit.sale_mixed), true); formatearMiles($("#p-costo"), false, true); }
+	function formatearPrecio() { formatearMiles($("#p-precio"), false, MB); formatearMiles($("#p-oferta"), !!(pr.edit && pr.edit.sale_mixed), MB); formatearMiles($("#p-costo"), false, MB); }
 	// El costo escrito en el formulario (0 si no hay campo o está vacío).
 	const costoForm = () => ($("#p-costo") ? numB($("#p-costo").value) : 0); // El costo es de la moneda base.
 	const ofertaForm = () => ($("#p-oferta") ? numB($("#p-oferta").value) : 0); // El precio rebajado en la moneda base.
@@ -5380,7 +5532,7 @@
 		if (multi && algunas && pr.legacy) partes.push(sprintf(__("These sizes used to share one total for every colour (%d). From now on each colour keeps its own: check the numbers before saving.", "dox-pos"), pr.legacyTotal));
 		hint.hidden = !partes.length;
 		hint.textContent = partes.join(" ");
-		box.querySelectorAll("input[inputmode]:not([data-pool])").forEach((inp) => {
+		box.querySelectorAll("input[data-c][data-s]").forEach((inp) => {
 			inp.addEventListener("input", () => {
 				pr.qty[qKey(inp.dataset.c, inp.dataset.s)] = uds(inp.value);
 				const o = inp.parentNode.querySelector('.qsel option[value="0"]');
@@ -5390,7 +5542,7 @@
 			inp.addEventListener("focus", () => inp.select());
 		});
 		box.querySelectorAll("input[data-pool]").forEach((inp) => {
-			inp.oninput = () => { pr.totales[inp.dataset.pool] = uds(inp.value); box.querySelectorAll('.qpool[data-pool="' + inp.dataset.pool + '"]').forEach((x) => { x.textContent = pool(inp.dataset.pool); }); box.querySelectorAll(".qrealbox").forEach(avisoReparto); pintarResumenProducto(); };
+			inp.oninput = () => { pr.totales[inp.dataset.pool] = uds(inp.value); box.querySelectorAll('.qpool[data-pool="' + cssEsc(inp.dataset.pool) + '"]').forEach((x) => { x.textContent = pool(inp.dataset.pool); }); box.querySelectorAll(".qrealbox").forEach(avisoReparto); pintarResumenProducto(); };
 			inp.onfocus = () => inp.select();
 		});
 		box.querySelectorAll(".qsel").forEach((sel) => {
@@ -5573,7 +5725,7 @@
 			if (!fotosOk.length) avisos.push(__("No photo: it will show a gray box in the store.", "dox-pos"));
 			if (!u) avisos.push(__("No units: it will show as out of stock.", "dox-pos"));
 			const pr0 = form.price_range || [0, 0];
-			if (pr0[0] > 0 && (precio < pr0[0] / 2 || precio > pr0[1] * 2)) avisos.push(sprintf(__("The price is outside what is usual: in the store it goes from %1$s to %2$s. Check the zeros.", "dox-pos"), dinero(pr0[0]), dinero(pr0[1])));
+			if (pr0[0] > 0 && (precio < pr0[0] / 2 || precio > pr0[1] * 2)) avisos.push(sprintf(__("The price is outside what is usual: in the store it goes from %1$s to %2$s. Check the zeros.", "dox-pos"), dineroBase(pr0[0]), dineroBase(pr0[1])));
 			if (pr.dup) avisos.push(sprintf(__("There is already a product called %s.", "dox-pos"), pr.dup.name + (pr.dup.sku ? " (" + pr.dup.sku + ")" : "")));
 			if (cfg.costs && costoForm() > precioEf) avisos.push(__("The cost is higher than the price: it would sell at a loss.", "dox-pos"));
 			const paq = paqueteForm();
@@ -6026,9 +6178,13 @@
 			return null;
 		}
 	}
+	let prodLoadSeq = 0;
 	async function cargarProducto(id) {
+		const seq = ++prodLoadSeq;
 		await abrirProducto();
+		if (seq !== prodLoadSeq) return null;
 		const d = await leerProductoParaFormulario(id);
+		if (seq !== prodLoadSeq) return null;
 		if (!d) return false;
 		if (pr.edit || pr.fotos.length) limpiarProducto();
 		pr.modo = "editar";
@@ -6230,8 +6386,8 @@
 		let u = (cfg.url || "/caja/") + "?descargar=" + que + "&desde=" + a + "&hasta=" + b + (que === "movimientos" ? "" : consultaHistorial());
 		if (que === "movimientos") {
 			if (hi.q) u += "&q=" + encodeURIComponent(hi.q);
-			if (hi.producto) u += "&producto=" + hi.producto;
-			if (hi.tipo) u += "&tipo=" + hi.tipo;
+			if (hi.producto) u += "&producto=" + encodeURIComponent(String(hi.producto));
+			if (hi.tipo) u += "&tipo=" + encodeURIComponent(String(hi.tipo));
 		}
 		return u;
 	}
@@ -6251,8 +6407,10 @@
 		const n = ++hi.req;
 		Object.keys(vistasHist).forEach((k) => { const el = $("#h-" + k); if (el) el.hidden = k !== hi.vista; });
 		$("#h-fil").hidden = hi.vista !== "mov";
-		// El saldo a favor no depende del periodo: sus botones no se ven (sin moverse lo demás).
+		// El saldo a favor no depende del periodo: sus botones no se ven (sin moverse lo demás en desktop; en móvil se colapsan para no dejar hueco).
 		["#h-periodo", "#h-fechas"].forEach((sel) => { const el = $(sel); if (el) el.style.visibility = hi.vista === "saldo" ? "hidden" : ""; });
+		const hb = document.querySelector(".histbar");
+		if (hb) hb.classList.toggle("sin-per", hi.vista === "saldo");
 		if (!box.dataset.listo) box.innerHTML = '<p class="empty">' + esc(__("Loading\u2026", "dox-pos")) + "</p>";
 		box.style.opacity = ".55";
 		try {
@@ -6274,9 +6432,10 @@
 	const kpi = (v, l, sub, go, k) => '<div class="kpi"' + (k ? ' data-k="' + k + '"' : "") + abre(go) + "><b>" + v + "</b><span>" + esc(l) + "</span>" + (sub ? "<i>" + esc(sub) + "</i>" : "") + "</div>";
 	const ks = (v, l, dif, sub, go) => '<div class="ks"' + abre(go) + "><span>" + esc(l) + "</span><b>" + v + (dif || "") + "</b>" + (sub ? "<i>" + esc(sub) + "</i>" : "") + "</div>";
 	// pago: las filas son formas de pago (true) o canales ("canal") y llevan su icono de color, como en Vender.
-	function listaHist(titulo, arr, conUnidades, pago) {
+	function listaHist(titulo, arr, conUnidades, pago, clase) {
 		if (!arr || !arr.length) return "";
-		return '<div class="grp"><h4>' + esc(titulo) + '</h4><ul class="bl">' + arr.map((x) =>
+		const cls = clase ? String(clase).replace(/[^\w -]/g, "").trim() : "";
+		return '<div class="grp"><h4>' + esc(titulo) + '</h4><ul class="bl' + (cls ? " " + cls : "") + '" role="list">' + arr.map((x) =>
 			"<li><span>" + (pago === "canal" ? canalIc(x.label || x.name) : pago ? '<span class="chan pago" data-k="' + clasePago(x.name) + '"><span class="ic">' + iconoChip(clasePago(x.name)) + "</span>" + esc(x.label || x.name) + "</span>" : esc(x.label || x.name)) + "</span><span>" + esc(sprintf(_n("%d sale", "%d sales", x.n, "dox-pos"), x.n)) + (conUnidades && x.units !== undefined ? " · " + esc(sprintf(_n("%d unit", "%d units", x.units, "dox-pos"), x.units)) : "") + " · <b>" + dinero(x.total) + "</b></span></li>"
 		).join("") + "</ul></div>";
 	}
@@ -6290,18 +6449,67 @@
 			'<td><div class="whoav">' + avatar(p.customer) + '<div><span class="who">' + esc(p.customer || __("No name", "dox-pos")) + '</span><br><span class="sub">' + esc(p.city) + "</span></div></div></td>" +
 			'<td class="items">' + esc(p.items) + "</td><td>" + canal + "</td>" +
 			"<td>" + esc(p.payment) + (p.cod && p.status !== "entregado" && p.status !== "anulado" ? '<br><span class="sub">' + esc(__("pays on delivery", "dox-pos")) + "</span>" : "") + "</td>" +
-			'<td class="num">' + dinero(vendido && p.net !== undefined ? p.net : p.total) + (vendido && p.refunded > 0 ? '<br><span class="sub">−' + dinero(p.refunded) + "</span>" : "") + (p.loss ? '<br><span class="tag r">' + esc(__("Loss", "dox-pos")) + " −" + dinero(p.loss) + "</span>" : "") + "</td>" +
+			'<td class="num">' + dinero(vendido && p.net !== undefined ? p.net : p.total) + (vendido && p.refunded > 0 ? '<br><span class="sub">−' + dinero(p.refunded) + "</span>" : "") + (vendido && p.shipping > 0 ? '<br><span class="sub">' + esc(sprintf(/* translators: %s: shipping amount included in the order total */ __("incl. shipping %s", "dox-pos"), dinero(p.shipping))) + "</span>" : "") + (p.loss ? '<br><span class="tag r">' + esc(__("Loss", "dox-pos")) + " −" + dinero(p.loss) + "</span>" : "") + "</td>" +
 			(conCosto ? '<td class="num">' + (vendido ? (p.profit !== null && p.profit !== undefined ? pildoraGanancia(p.profit, p.margin) : '<span class="sub">' + esc(__("no cost", "dox-pos")) + "</span>") : "") + "</td>" : "") +
 			'<td><span class="tag ' + cls + '">' + esc(p.label) + "</span></td></tr>";
+	}
+	// Tarjeta única de pérdidas (pedidos + bajas de inventario): siempre visible si hubo bajas, incluso cuando aún están en $0.
+	function kpiPerdidas(t, esCaja) {
+		const ped = t.loss || 0, pedN = t.loss_n || 0;
+		const baja = t.writeoff || 0, bajaN = t.writeoff_n || 0, bajaU = t.writeoff_units || 0, sinVal = t.writeoff_unknown || 0;
+		const tot = t.losses_total !== undefined ? t.losses_total : redondear(ped + baja);
+		if (tot <= 0 && !bajaN && !bajaU) return "";
+		const val = tot > 0 ? "−" + dinero(tot) : dinero(0);
+		if (ped > 0 && !bajaN && !bajaU) {
+			return kpi(val, esCaja ? __("Losses", "dox-pos") : sprintf(_n("Loss on %d sale", "Losses on %d sales", pedN, "dox-pos"), pedN), "", "", "bad");
+		}
+		if (!ped && (bajaN > 0 || bajaU > 0)) {
+			const sub = sinVal ? sprintf(_n("%d write-off with no value", "%d write-offs with no value", sinVal, "dox-pos"), sinVal) : "";
+			return kpi(val, sprintf(_n("Loss · %d unit written off", "Losses · %d units written off", bajaU, "dox-pos"), bajaU), sub, "", "bad");
+		}
+		const sub = sprintf(/* translators: 1: order losses amount, 2: write-off losses amount */ __("Sales: %1$s · Write-offs: %2$s", "dox-pos"), dinero(ped), dinero(baja)) +
+			(sinVal ? " · " + sprintf(/* translators: %d: count of write-offs without value */ __("%d with no value", "dox-pos"), sinVal) : "");
+		return kpi(val, __("Total losses", "dox-pos"), sub, "", "bad");
+	}
+	// Bloque visible de bajas de inventario para Ventas y Caja del día, con edición directa del valor de pérdida.
+	function bloqueBajas(bajas, sinVal) {
+		if (!bajas || !bajas.length) return "";
+		const uds = bajas.reduce((a, w) => a + (w.units || 0), 0);
+		let h = '<div class="grp bajas"><h4>' + esc(__("Inventory write-offs", "dox-pos")) + ' <span class="cnt">' + esc(sprintf(_n("%d unit", "%d units", uds, "dox-pos"), uds)) + "</span></h4>";
+		if (sinVal > 0) h += '<p class="hint">' + esc(__("Some write-offs have no loss value yet. Tap Set value so they add up to total losses.", "dox-pos")) + "</p>";
+		h += '<div class="wrapx2"><table class="ped hped hbajas"><thead><tr><th>' + esc(__("Date", "dox-pos")) + '</th><th>' + esc(__("Product", "dox-pos")) + '</th><th class="num">' + esc(__("Units", "dox-pos")) + '</th><th class="num">' + esc(__("Loss", "dox-pos")) + '</th><th>' + esc(__("Note", "dox-pos")) + '</th><th>' + esc(__("Who", "dox-pos")) + '</th><th></th></tr></thead><tbody>';
+		bajas.forEach((w) => {
+			const prod = w.product_id && cfg.products ? '<button type="button" class="linkp" data-prod="' + (+w.product_id) + '">' + esc(w.name) + "</button>" : esc(w.name);
+			const tieneVal = w.value !== null && w.value !== undefined;
+			const perd = tieneVal
+				? '<span class="tag r">−' + dineroB(w.value) + "</span>" + (w.units > 1 && w.unit_cost ? '<br><span class="sub">' + esc(sprintf(/* translators: %s: loss per unit */ __("%s each", "dox-pos"), dineroB(w.unit_cost))) + "</span>" : "")
+				: '<span class="sub">' + esc(__("no value", "dox-pos")) + "</span>";
+			const btnLbl = tieneVal ? sprintf(/* translators: %s: product name */ __("Edit loss for %s", "dox-pos"), w.name) : sprintf(/* translators: %s: product name */ __("Set loss for %s", "dox-pos"), w.name);
+			h += '<tr><td class="num"><span class="sub">' + esc(w.date) + "</span></td><td>" + prod + (w.sku ? '<br><span class="sub">' + esc(w.sku) + "</span>" : "") + '</td><td class="num">' + (+w.units || 0) + '</td><td class="num">' + perd + "</td><td>" + esc(w.note || "") + "</td><td>" + esc(w.user || "") + '</td><td class="num"><button type="button" class="mini" data-wo-edit="' + (+w.id) + '" aria-label="' + esc(btnLbl) + '">' + esc(tieneVal ? __("Edit", "dox-pos") : __("Set value", "dox-pos")) + "</button></td></tr>";
+		});
+		h += "</tbody></table></div></div>";
+		return h;
+	}
+	function enlazarEditarBajas(box, lista) {
+		if (!box || !lista || !lista.length) return;
+		const porId = new Map(lista.map((w) => [String(w.id), w]));
+		box.querySelectorAll("[data-wo-edit]").forEach((b) => {
+			b.onclick = () => { const w = porId.get(b.dataset.woEdit); if (w) modalEditarBaja(w); };
+		});
 	}
 	function pintarVentas(d) {
 		const t = d.totals;
 		const full = !!cfg.history_full;
 		let h = '<p class="hsub">' + esc(full ? __("Sales", "dox-pos") : __("Your sales", "dox-pos")) + " " + esc(textoPeriodo()) + "</p>";
 		const conCosto = !!d.costs; // Solo quien administra, con los costos encendidos.
-		h += '<div class="kpis">' + kpi(dinero(t.sold), __("Sold", "dox-pos"), "", "", "ok") + kpi(t.orders, _n("Sale", "Sales", t.orders, "dox-pos"), "", "", "info") + kpi(t.units, _n("Unit", "Units", t.units, "dox-pos"), "", "", "info") + kpi(dinero(t.avg), __("Per sale", "dox-pos"), "", "", "info") +
+		const conEnvio = t.shipping > 0;
+		const sinEnvio = t.net_sales !== undefined ? t.net_sales : redondear(t.sold - (t.shipping || 0));
+		const bajas = d.losses && Array.isArray(d.writeoffs) ? d.writeoffs : [];
+		h += '<div class="kpis">' + kpi(dinero(t.sold), __("Sold", "dox-pos"), "", "", "ok") +
+			(conEnvio ? kpi(dinero(sinEnvio), __("Sales · no shipping", "dox-pos"), sprintf(/* translators: %s: total shipping amount */ __("Shipping: %s", "dox-pos"), dinero(t.shipping)), "", "ok") : "") +
+			kpi(t.orders, _n("Sale", "Sales", t.orders, "dox-pos"), "", "", "info") + kpi(t.units, _n("Unit", "Units", t.units, "dox-pos"), "", "", "info") + kpi(dinero(t.avg), __("Per sale", "dox-pos"), "", "", "info") +
 			(conCosto ? kpi(dinero(t.profit), __("Profit", "dox-pos") + (t.margin !== null ? " · " + t.margin + " %" : ""), "", "", "vio") : "") +
-			(d.losses && t.loss > 0 ? kpi("−" + dinero(t.loss), sprintf(_n("Loss on %d sale", "Losses on %d sales", t.loss_n, "dox-pos"), t.loss_n), "", "", "bad") : "") +
+			(d.losses ? kpiPerdidas(t, false) : "") +
 			(t.pending_n ? kpi(dinero(t.pending), sprintf(__("Not paid yet (%d)", "dox-pos"), t.pending_n), "", "", "warn") : "") + "</div>";
 		if (t.refunded > 0 || t.deposits > 0 || t.credit_used > 0) {
 			const partes = [];
@@ -6313,42 +6521,59 @@
 			h += '<p class="hint">' + esc(partes.join(" ")) + "</p>";
 		}
 		if (conCosto && t.no_cost_n) h += '<p class="hint">' + esc(sprintf(_n("%d sale does not have the cost of all its products, so it does not count towards the profit.", "%d sales do not have the cost of all their products, so they do not count towards the profit.", t.no_cost_n, "dox-pos"), t.no_cost_n)) + " " + esc(__("The cost is set in Products, or loaded all at once from the inventory Excel in Inventory.", "dox-pos")) + "</p>";
-		if (full) h += '<div class="brk">' + listaHist(__("By channel", "dox-pos"), d.by_channel, false, "canal") + listaHist(__("By payment method", "dox-pos"), d.by_payment, false, true) + listaHist(__("By salesperson", "dox-pos"), d.by_seller) +
-			(d.by_day.length > 1 ? listaHist(__("By day", "dox-pos"), d.by_day.map((x) => Object.assign({}, x, { label: diaBonito(x.name) })), true) : "") + "</div>";
-		h += '<div class="grp"><h4>' + esc(__("Orders", "dox-pos")) + ' <span class="cnt">' + d.count + (d.count > d.items.length ? " · " + esc(sprintf(__("the latest %d", "dox-pos"), d.items.length)) : "") + (d.count ? " " + excelLink("ventas") : "") + "</span></h4>";
+		if (full) {
+			const brk = listaHist(__("By channel", "dox-pos"), d.by_channel, false, "canal") + listaHist(__("By payment method", "dox-pos"), d.by_payment, false, true) + listaHist(__("By salesperson", "dox-pos"), d.by_seller);
+			if (brk) h += '<div class="brk">' + brk + "</div>";
+			const dias = (d.by_day || []).filter((x) => x.n > 0 || x.total > 0);
+			if (dias.length > 1) h += listaHist(__("By day", "dox-pos"), dias.map((x) => Object.assign({}, x, { label: diaBonito(x.name) })), true, false, "dias");
+		}
+		if (bajas.length) h += bloqueBajas(bajas, t.writeoff_unknown || 0);
+		h += '<div class="grp"><h4>' + esc(__("Orders", "dox-pos")) + ' <span class="cnt">' + d.count + (d.count > d.items.length ? " · " + esc(sprintf(__("the latest %d", "dox-pos"), d.items.length)) : "") + (d.count || bajas.length ? " " + excelLink("ventas") : "") + "</span></h4>";
 		if (!d.items.length) h += '<p class="empty">' + esc(__("Nothing in this period.", "dox-pos")) + "</p>";
 		else h += '<div class="wrapx2"><table class="ped hped"><thead><tr><th>' + esc(__("Order", "dox-pos")) + '</th><th>' + esc(__("Customer", "dox-pos")) + '</th><th>' + esc(__("Products", "dox-pos")) + '</th><th>' + esc(__("Channel", "dox-pos")) + '</th><th>' + esc(__("Payment", "dox-pos")) + '</th><th class="num">' + esc(__("Total", "dox-pos")) + "</th>" + (conCosto ? '<th class="num">' + esc(__("Profit", "dox-pos")) + "</th>" : "") + "<th>" + esc(__("Status", "dox-pos")) + "</th></tr></thead><tbody>" + d.items.map((p) => filaPedidoHist(p, conCosto)).join("") + "</tbody></table></div>";
 		h += "</div>";
-		$("#h-ventas").innerHTML = h;
+		const box = $("#h-ventas");
+		box.innerHTML = h;
+		enlazarEditarBajas(box, bajas);
 	}
 	function pintarCaja(d) {
 		const t = d.totals;
 		let h = '<p class="hsub">' + esc(__("The cash", "dox-pos")) + " " + esc(textoPeriodo()) + "</p>";
 		const conCosto = !!d.costs;
-		const conPerdida = !!d.losses && t.loss > 0; // Hubo pérdidas anotadas en el periodo: salen como cifra y como columna.
-		h += '<div class="kpis">' + kpi(dinero(t.cashed), __("Collected", "dox-pos"), "", "", "ok") + kpi(dinero(t.sold), __("Sold", "dox-pos"), "", "", "info") + (conCosto ? kpi(dinero(t.profit), __("Profit", "dox-pos"), "", "", "vio") : "") + (conPerdida ? kpi("−" + dinero(t.loss), __("Losses", "dox-pos"), "", "", "bad") : "") + (d.losses && t.writeoff > 0 ? kpi("−" + dinero(t.writeoff), sprintf(_n("Written off · %d unit", "Written off · %d units", t.writeoff_units, "dox-pos"), t.writeoff_units), "", "", "bad") : "") + kpi(dinero(t.cod), __("To collect on delivery", "dox-pos") + (t.cod_n ? " (" + t.cod_n + ")" : ""), "", "", "warn") + kpi(dinero(t.holds), __("Unpaid layaway", "dox-pos") + (t.holds_n ? " (" + t.holds_n + ")" : ""), "", "", "warn") + "</div>";
+		const totPerd = t.losses_total !== undefined ? t.losses_total : redondear((t.loss || 0) + (t.writeoff || 0));
+		const conPerdida = !!d.losses && (totPerd > 0 || (t.writeoff_n || 0) > 0 || (t.writeoff_units || 0) > 0); // Pérdidas en ventas o bajas del periodo: salen como cifra y como columna.
+		const bajas = d.losses && Array.isArray(d.writeoffs) ? d.writeoffs : [];
+		h += '<div class="kpis">' + kpi(dinero(t.cashed), __("Collected", "dox-pos"), "", "", "ok") + kpi(dinero(t.sold), __("Sold", "dox-pos"), "", "", "info") + (conCosto ? kpi(dinero(t.profit), __("Profit", "dox-pos"), "", "", "vio") : "") + (d.losses ? kpiPerdidas(t, true) : "") + kpi(dinero(t.cod), __("To collect on delivery", "dox-pos") + (t.cod_n ? " (" + t.cod_n + ")" : ""), "", "", "warn") + kpi(dinero(t.holds), __("Unpaid layaway", "dox-pos") + (t.holds_n ? " (" + t.holds_n + ")" : ""), "", "", "warn") + "</div>";
 		if (t.refunded > 0) h += '<p class="hint">' + esc(sprintf(_n("%1$s went out in %2$d return, on the day it was given back and by the payment method it went out with.", "%1$s went out in %2$d returns, on the day they were given back and by the payment method they went out with.", t.refunds_n, "dox-pos"), dinero(t.refunded), t.refunds_n)) + "</p>";
 		if (t.refunded_no_out > 0) h += '<p class="hint">' + esc(sprintf(_n("%1$s was taken off in %2$d adjustment with no money going out (not included in the payment methods).", "%1$s was taken off in %2$d adjustments with no money going out (not included in the payment methods).", t.refunds_no_out_n, "dox-pos"), dinero(t.refunded_no_out), t.refunds_no_out_n)) + "</p>";
 		if (conCosto && t.no_cost_n) h += '<p class="hint">' + esc(sprintf(_n("%d sale without a complete cost does not count towards the profit.", "%d sales without a complete cost do not count towards the profit.", t.no_cost_n, "dox-pos"), t.no_cost_n)) + "</p>";
 		if (d.method_totals && d.method_totals.length) h += '<div class="brk">' + listaHist(__("Collected by payment method", "dox-pos"), d.method_totals, false, true) + "</div>";
-		h += '<div class="grp"><h4>' + esc(__("By day", "dox-pos")) + (d.days.length ? ' <span class="cnt">' + excelLink("caja") + "</span>" : "") + "</h4>";
+		h += '<div class="grp"><h4>' + esc(__("By day", "dox-pos")) + (d.days.length || bajas.length ? ' <span class="cnt">' + excelLink("caja") + "</span>" : "") + "</h4>";
 		if (!d.days.length) h += '<p class="empty">' + esc(__("Nothing in this period.", "dox-pos")) + "</p>";
 		else {
 			const tot = (m) => (d.method_totals.find((x) => x.name === m) || {}).total || 0;
 			h += '<div class="wrapx2"><table class="ped hped"><thead><tr><th>' + esc(__("Day", "dox-pos")) + '</th><th class="num">' + esc(__("Sales", "dox-pos")) + '</th><th class="num">' + esc(__("Sold", "dox-pos")) + "</th>" + (conCosto ? '<th class="num">' + esc(__("Cost", "dox-pos")) + '</th><th class="num">' + esc(__("Profit", "dox-pos")) + "</th>" : "") + (conPerdida ? '<th class="num">' + esc(__("Losses", "dox-pos")) + "</th>" : "") + d.methods.map((m) => '<th class="num">' + esc(m) + "</th>").join("") + '<th class="num">' + esc(__("To collect", "dox-pos")) + '</th><th class="num">' + esc(__("Layaway", "dox-pos")) + "</th></tr></thead><tbody>";
 			d.days.forEach((r) => {
-				h += "<tr><td>" + esc(diaBonito(r.day)) + '</td><td class="num">' + r.n + '</td><td class="num">' + dinero(r.sold) + "</td>" + (conCosto ? '<td class="num">' + (r.n ? dinero(r.cost) : "") + '</td><td class="num">' + (r.n ? dinero(r.profit) : "") + "</td>" : "") + (conPerdida ? '<td class="num">' + (r.loss ? "−" + dinero(r.loss) : "") + "</td>" : "") + d.methods.map((m) => '<td class="num">' + (r.methods[m] ? dinero(r.methods[m]) : "") + "</td>").join("") + '<td class="num">' + (r.cod ? dinero(r.cod) : "") + '</td><td class="num">' + (r.holds ? dinero(r.holds) : "") + "</td></tr>";
+				const dPerd = r.losses_total !== undefined ? r.losses_total : redondear((r.loss || 0) + (r.writeoff || 0));
+				const bajaSub = r.writeoff_units > 0
+					? '<br><span class="sub">' + esc(sprintf(_n("%d unit written off", "%d units written off", r.writeoff_units, "dox-pos"), r.writeoff_units) + (r.writeoff_unknown > 0 ? " · " + __("no value", "dox-pos") : "")) + "</span>"
+					: "";
+				const perdCelda = (dPerd > 0 ? "−" + dinero(dPerd) : (r.writeoff_units > 0 ? dinero(0) : "")) + bajaSub;
+				h += "<tr><td>" + esc(diaBonito(r.day)) + '</td><td class="num">' + r.n + '</td><td class="num">' + dinero(r.sold) + "</td>" + (conCosto ? '<td class="num">' + (r.n ? dinero(r.cost) : "") + '</td><td class="num">' + (r.n || r.profit ? dinero(r.profit) : "") + "</td>" : "") + (conPerdida ? '<td class="num">' + perdCelda + "</td>" : "") + d.methods.map((m) => '<td class="num">' + (r.methods[m] ? dinero(r.methods[m]) : "") + "</td>").join("") + '<td class="num">' + (r.cod ? dinero(r.cod) : "") + '</td><td class="num">' + (r.holds ? dinero(r.holds) : "") + "</td></tr>";
 			});
-			if (d.days.length > 1) h += '<tr class="tot"><td>' + esc(__("Total", "dox-pos")) + '</td><td class="num">' + t.orders + '</td><td class="num">' + dinero(t.sold) + "</td>" + (conCosto ? '<td class="num">' + dinero(t.cost) + '</td><td class="num">' + dinero(t.profit) + "</td>" : "") + (conPerdida ? '<td class="num">−' + dinero(t.loss) + "</td>" : "") + d.methods.map((m) => '<td class="num">' + dinero(tot(m)) + "</td>").join("") + '<td class="num">' + dinero(t.cod) + '</td><td class="num">' + dinero(t.holds) + "</td></tr>";
+			if (d.days.length > 1) h += '<tr class="tot"><td>' + esc(__("Total", "dox-pos")) + '</td><td class="num">' + t.orders + '</td><td class="num">' + dinero(t.sold) + "</td>" + (conCosto ? '<td class="num">' + dinero(t.cost) + '</td><td class="num">' + dinero(t.profit) + "</td>" : "") + (conPerdida ? '<td class="num">' + (totPerd > 0 ? "−" + dinero(totPerd) : dinero(0)) + "</td>" : "") + d.methods.map((m) => '<td class="num">' + dinero(tot(m)) + "</td>").join("") + '<td class="num">' + dinero(t.cod) + '</td><td class="num">' + dinero(t.holds) + "</td></tr>";
 			h += "</tbody></table></div>";
 		}
 		h += "</div>";
+		if (bajas.length) h += bloqueBajas(bajas, t.writeoff_unknown || 0);
 		if (d.pending && d.pending.length) {
 			h += '<div class="grp"><h4>' + esc(__("To collect", "dox-pos")) + ' <span class="cnt">' + d.pending.length + '</span></h4><ul class="bl">' + d.pending.map((p) =>
 				"<li><span>" + (p.id ? '<button type="button" class="lnk" data-ver="' + (+p.id) + '">#' + esc(p.number) + "</button>" : "#" + esc(p.number)) + " · " + esc(p.customer || __("No name", "dox-pos")) + " " + (p.kind === "cod" ? '<span class="tag s-warn">' + esc(__("cash on delivery", "dox-pos")) + "</span> " : "") + '<span class="tag ' + (p.status ? claseEstado(p.status) : "e") + '">' + esc(p.label) + "</span></span><span><b>" + dinero(p.total) + "</b></span></li>"
 			).join("") + "</ul></div>";
 		}
-		$("#h-caja").innerHTML = h;
+		const box = $("#h-caja");
+		box.innerHTML = h;
+		enlazarEditarBajas(box, bajas);
 	}
 	function pintarTipos() {
 		const tipos = [["", __("All", "dox-pos")], ["ventas", __("Sales", "dox-pos")], ["entradas", __("Stock entries", "dox-pos")], ["devueltos", __("Returned", "dox-pos")], ["ajustes", __("Adjustments", "dox-pos")]].concat(cfg.writeoff && Object.keys(cfg.writeoff).length ? [["bajas", __("Written off", "dox-pos")]] : []);
@@ -6358,13 +6583,23 @@
 		let h = '<p class="hsub">' + esc(__("Movements", "dox-pos")) + " " + esc(textoPeriodo()) + "</p>";
 		// El filtro por producto, bien visible: una franja de color con el nombre y el botón para quitarlo.
 		if (hi.producto) h += '<div class="hsolo" role="status"><span class="hsolo-l">' + esc(__("Only this product", "dox-pos")) + "</span><b>" + esc(hi.productoNombre) + '</b><button type="button" class="chip" id="h-solo-x">' + esc(__("See them all", "dox-pos")) + " \u2715</button></div>";
-		h += '<p class="hint">' + (d.total ? esc(sprintf(_n("%d movement", "%d movements", d.total, "dox-pos"), d.total)) + " · " + esc(__("in", "dox-pos")) + " <b>+" + d.in + "</b> · " + esc(__("out", "dox-pos")) + " <b>−" + d.out + "</b> · " + excelLink("movimientos") : esc(__("No movements in this period. Every sale, stock entry, cancellation and stock change is kept here, with its reason and who did it.", "dox-pos"))) + "</p>";
+		if (d.total) h += '<div class="rbar"><p class="hint">' + esc(sprintf(_n("%d movement", "%d movements", d.total, "dox-pos"), d.total)) + " · " + esc(__("in", "dox-pos")) + " <b>+" + d.in + "</b> · " + esc(__("out", "dox-pos")) + " <b>−" + d.out + "</b></p>" + excelLink("movimientos") + "</div>";
+		else h += '<p class="hint">' + esc(__("No movements in this period. Every sale, stock entry, cancellation and stock change is kept here, with its reason and who did it.", "dox-pos")) + "</p>";
+		const bajasMov = [];
 		if (d.items.length) {
-			const conCosto = !!d.costs; // El costo por unidad de cada movimiento (el de compra en una entrada), para quien administra.
-			h += '<div class="wrapx2"><table class="ped kdx"><thead><tr><th>' + esc(__("When", "dox-pos")) + '</th><th>' + esc(__("Product", "dox-pos")) + '</th><th class="num">' + esc(__("Before", "dox-pos")) + '</th><th class="num">' + esc(__("Change", "dox-pos")) + '</th><th class="num">' + esc(__("After", "dox-pos")) + "</th>" + (conCosto ? '<th class="num">' + esc(__("Unit cost", "dox-pos")) + "</th>" : "") + "<th>" + esc(__("Reason", "dox-pos")) + "</th><th>" + esc(__("Who", "dox-pos")) + "</th></tr></thead><tbody>";
+			const puedeEditarBaja = !!d.losses;
+			const hayBajas = d.items.some((r) => r.reason === "writeoff");
+			const conCosto = !!d.costs || (puedeEditarBaja && hayBajas); // Costo por unidad (o valor de pérdida en bajas, aun con costos apagados).
+			h += '<div class="wrapx2"><table class="ped kdx"><thead><tr><th>' + esc(__("When", "dox-pos")) + '</th><th>' + esc(__("Product", "dox-pos")) + '</th><th class="num">' + esc(__("Before", "dox-pos")) + '</th><th class="num">' + esc(__("Change", "dox-pos")) + '</th><th class="num">' + esc(__("After", "dox-pos")) + "</th>" + (conCosto ? '<th class="num">' + esc(d.costs ? __("Unit cost", "dox-pos") : __("Loss per unit", "dox-pos")) + "</th>" : "") + "<th>" + esc(__("Reason", "dox-pos")) + "</th><th>" + esc(__("Who", "dox-pos")) + "</th></tr></thead><tbody>";
 			const monCosto = d.cost_currency || cfg.base_currency || "";
 			d.items.forEach((r) => {
-				const costoCelda = r.unit_cost === null || r.unit_cost === undefined ? "" : enMoneda(monCosto, () => dinero(r.unit_cost));
+				const rawCosto = r.unit_cost === null || r.unit_cost === undefined ? "" : enMoneda(monCosto, () => dinero(r.unit_cost));
+				let costoCelda = rawCosto;
+				if (r.reason === "writeoff" && puedeEditarBaja) {
+					bajasMov.push(r);
+					const mLbl = rawCosto ? sprintf(/* translators: %s: product name */ __("Edit loss for %s", "dox-pos"), r.name) : sprintf(/* translators: %s: product name */ __("Set loss for %s", "dox-pos"), r.name);
+					costoCelda = '<button type="button" class="lnk" data-wo-edit="' + (+r.id) + '" aria-label="' + esc(mLbl) + '">' + (rawCosto || esc(__("Set value", "dox-pos"))) + "</button>";
+				}
 				h += '<tr><td class="num"><span class="sub">' + esc(r.date) + '</span></td><td><button type="button" class="linkp" data-pid="' + r.product_id + '" data-name="' + esc(r.name) + '">' + esc(r.name) + '</button><br><span class="sub">' + esc(r.sku) + '</span></td><td class="num">' + (r.before === null ? "" : r.before) + '</td><td class="num"><span class="delta ' + (r.delta > 0 ? "in" : r.delta < 0 ? "out" : "zero") + '">' + (r.delta > 0 ? "+" : r.delta < 0 ? "−" : "") + Math.abs(r.delta) + '</span></td><td class="num"><b>' + (r.after === null ? "" : r.after) + "</b></td>" + (conCosto ? '<td class="num">' + costoCelda + "</td>" : "") + "<td>" + esc(r.label) + (r.note ? '<br><span class="sub">' + esc(r.note) + "</span>" : "") + "</td><td>" + esc(r.user) + "</td></tr>";
 			});
 			h += "</tbody></table></div>";
@@ -6372,6 +6607,7 @@
 		}
 		const box = $("#h-mov");
 		box.innerHTML = h;
+		enlazarEditarBajas(box, bajasMov);
 		box.querySelectorAll(".linkp").forEach((b) => { b.onclick = () => { hi.producto = +b.dataset.pid; hi.productoNombre = b.dataset.name; hi.page = 1; cargarHistorial(); }; });
 		const x = $("#h-solo-x");
 		if (x) x.onclick = () => { hi.producto = 0; hi.productoNombre = ""; hi.page = 1; cargarHistorial(); };
@@ -6403,11 +6639,13 @@
 	}
 	async function verClienta(tel) {
 		enMoneda("", () => modal("<h3>" + esc(__("Store credit", "dox-pos")) + '</h3><p class="mp">' + esc(__("Loading\u2026", "dox-pos")) + "</p>", "wide"));
+		const req = modalReq;
 		let c;
 		try { c = await api("credit/customer?phone=" + encodeURIComponent("+" + String(tel).replace(/^\+/, ""))); } catch (e) {
-			if (e.message !== "sesion") { toast(e.message); cerrarModal(); }
+			if (e.message !== "sesion" && req === modalReq) { toast(e.message); cerrarModal(); }
 			return;
 		}
+		if (req !== modalReq || $("#modal").hidden) return;
 		// Siempre pintamos el saldo en su propia moneda (la de la caja si no viene otra), sin heredar la de un pedido abierto antes.
 		enMoneda(c.currency || "", () => {
 			// Dos columnas, para que quepa también en el teléfono: qué fue (con la fecha, el pedido y quién lo hizo) y el importe con el saldo que quedó.
@@ -6426,7 +6664,9 @@
 			'<div class="field mt"><label for="ma-v">' + esc(__("Amount", "dox-pos")) + '</label><input id="ma-v" inputmode="text" placeholder="0" autocomplete="off"></div><div class="field mt"><label for="ma-n">' + esc(__("Why", "dox-pos")) + '</label><input id="ma-n" placeholder="' + esc(c ? __("Correction", "dox-pos") : __("Balance carried over from the spreadsheet", "dox-pos")) + '"></div>' +
 			'<div class="mbtn"><button type="button" class="go" id="m-ok">' + esc(__("Save", "dox-pos")) + '</button><button type="button" class="go alt" id="m-no">' + esc(__("Cancel", "dox-pos")) + "</button></div>");
 		$("#m-no").onclick = () => (c ? verClienta(c.key) : cerrarModal());
+		let guardando = false;
 		$("#m-ok").onclick = async () => {
+			if (guardando) return;
 			const raw = $("#ma-v").value.trim();
 			const neg = /^[-−]/.test(raw);
 			const v = num(raw.replace(/^[-−]/, ""));
@@ -6434,14 +6674,17 @@
 			if (!$("#ma-n").value.trim()) { toast(__("Write why: it stays in the history.", "dox-pos")); $("#ma-n").focus(); return; }
 			const tel = c ? c.phone : $("#ma-tel").value.trim();
 			if (!c && tel.replace(/\D/g, "").length < 7) { toast(__("Write the customer’s phone number.", "dox-pos")); $("#ma-tel").focus(); return; }
-			$("#m-ok").disabled = true;
+			guardando = true;
+			const okBtn = $("#m-ok");
+			if (okBtn) okBtn.disabled = true;
 			try {
 				const r = await post("credit/adjust", { phone: tel, name: c ? c.name : $("#ma-nom").value.trim(), amount: (neg ? "-" : "") + v, note: $("#ma-n").value.trim() });
 				toast(sprintf(__("Saved. The balance is now %s.", "dox-pos"), dinero(r.balance)));
 				verClienta(r.key);
 				cargarHistorial();
 			} catch (e) {
-				$("#m-ok").disabled = false;
+				guardando = false;
+				if (okBtn && okBtn.isConnected) okBtn.disabled = false;
 				if (e.message !== "sesion") toast(e.message);
 			}
 		};
@@ -6515,7 +6758,7 @@
 		// Lo de hoy, en grande: lo que se vendió, lo que dejó y lo que falta por cobrar (separado por moneda).
 		h += '<div class="kpis big">' +
 			kpi(dinero(t.sold), __("Sold today", "dox-pos"), ventasN(t.orders) + " · " + unidadesN(t.units) + " · " + sprintf(__("yesterday %s", "dox-pos"), dinero(y.sold)), "historial/ventas/hoy") +
-			(conCosto ? kpi(dinero(t.profit || 0), __("Profit today", "dox-pos"), [t.margin !== null && t.margin !== undefined ? sprintf(__("%d %% margin", "dox-pos"), t.margin) : "", t.no_cost_n ? sprintf(_n("%d sale with no cost", "%d sales with no cost", t.no_cost_n, "dox-pos"), t.no_cost_n) : "", d.losses && t.loss > 0 ? sprintf(__("losses %s", "dox-pos"), dinero(t.loss)) : ""].filter(Boolean).join(" · "), "historial/caja") : "") +
+			(conCosto ? kpi(dinero(t.profit || 0), __("Profit today", "dox-pos"), [t.margin !== null && t.margin !== undefined ? sprintf(__("%d %% margin", "dox-pos"), t.margin) : "", t.no_cost_n ? sprintf(_n("%d sale with no cost", "%d sales with no cost", t.no_cost_n, "dox-pos"), t.no_cost_n) : "", d.losses && ((t.losses_total !== undefined ? t.losses_total : t.loss) > 0) ? sprintf(__("losses %s", "dox-pos"), dinero(t.losses_total !== undefined ? t.losses_total : t.loss)) : (d.losses && (t.writeoff_units || 0) > 0 ? sprintf(_n("%d unit written off", "%d units written off", t.writeoff_units, "dox-pos"), t.writeoff_units) : "")].filter(Boolean).join(" · "), "historial/caja") : "") +
 			kpi(cobrarVal, __("To collect", "dox-pos"), cobrarSub, "pedidos") +
 			"</div>";
 		// La semana, el mes y lo que añadan los módulos: una franja seguida, que no deja huecos aunque cambie el número de casillas.
@@ -6569,16 +6812,16 @@
 		const total = s.reduce((a, x) => a + x.total, 0);
 		const nv = s.reduce((a, x) => a + x.n, 0);
 		const max = Math.max(1, ...s.map((x) => x.total));
-		// Con muchas barras: más finas, más juntas y con el día debajo solo cada tantas, que si no se pisan.
-		const paso = n <= 14 ? 1 : (n <= 31 ? 3 : 7);
+		// Con muchas barras: más finas, más juntas y con el día debajo solo cada tantas, que si no se pisan en 320-390px.
+		const paso = n <= 14 ? 1 : (n <= 31 ? 5 : 15);
 		const ancho = n <= 7 ? 72 : (n <= 14 ? 34 : (n <= 31 ? 22 : 12));
-		const sep = n <= 14 ? 5 : (n <= 31 ? 4 : 2);
+		const sep = n <= 14 ? 5 : (n <= 31 ? 3 : 1);
 		const dia = (iso) => (n <= 31 ? parseInt(iso.slice(8), 10) : parseInt(iso.slice(8), 10) + "/" + parseInt(iso.slice(5, 7), 10));
 		// El botón marcado es el del tramo que se ve de verdad, no el que se pidió: si la tienda no contesta, no miente.
 		let h = '<div class="pch"><div class="pchn"><b>' + dinero(total) + "</b><span>" + esc(sprintf(__("sold in the last %d days", "dox-pos"), n)) + "</span><i>" +
 			esc(ventasN(nv) + " · " + sprintf(__("%s a day", "dox-pos"), dinero(total / n))) + "</i></div>" +
 			'<div class="seg pdays">' + PDIAS.map((x) => '<button type="button" data-d="' + x + '" aria-pressed="' + (x === n) + '" aria-label="' + esc(sprintf(_n("%d day", "%d days", x, "dox-pos"), x)) + '">' + x + "</button>").join("") + "</div></div>";
-		h += '<div class="pbars" style="--sep:' + sep + "px;--bw:" + ancho + 'px">' + s.map((x, i) => '<div class="pbar' + (i === n - 1 ? " now" : "") + '" title="' + esc(diaBonito(x.day) + ": " + dinero(x.total) + " · " + ventasN(x.n)) + '"><i style="--h:' + Math.round(x.total / max * 100) + '%"></i><span>' + ((n - 1 - i) % paso === 0 ? esc(String(dia(x.day))) : "") + "</span></div>").join("") + "</div>";
+		h += '<div class="pbars' + (n > 14 ? " dense" : "") + '" style="--sep:' + sep + "px;--bw:" + ancho + 'px">' + s.map((x, i) => '<div class="pbar' + (i === n - 1 ? " now" : "") + '" title="' + esc(diaBonito(x.day) + ": " + dinero(x.total) + " · " + ventasN(x.n)) + '"><i style="--h:' + Math.round(x.total / max * 100) + '%"></i><span>' + ((n - 1 - i) % paso === 0 ? esc(String(dia(x.day))) : "") + "</span></div>").join("") + "</div>";
 		return h;
 	}
 	function pintarGrafica() {
@@ -6588,21 +6831,27 @@
 		caja.querySelectorAll(".pdays button").forEach((b) => { b.onclick = () => verDias(parseInt(b.dataset.d, 10)); });
 	}
 	// Cambiar de tramo: los cortos ya vienen con el Panel; el largo se pide una vez y se guarda.
+	let diasSeq = 0;
 	async function verDias(n) {
 		if (!pa.data) return;
+		const seq = ++diasSeq;
+		const caja = $("#pnl-graf");
 		if (n > (pa.data.series || []).length && (!pa.largo || pa.largo.length < n)) {
-			const caja = $("#pnl-graf");
 			if (caja) caja.style.opacity = ".6";
 			try {
 				const r = await api("dashboard/series?days=" + n);
+				if (seq !== diasSeq) return;
 				pa.largo = r.series || [];
 			} catch (e) {
-				if (e.message !== "sesion") toast(e.red ? __("No signal: the dashboard reads from the shop.", "dox-pos") : e.message);
-				if (caja) caja.style.opacity = "";
+				if (seq === diasSeq && e.message !== "sesion") toast(e.red ? __("No signal: the dashboard reads from the shop.", "dox-pos") : e.message);
 				return;
+			} finally {
+				if (caja && seq === diasSeq) caja.style.opacity = "";
 			}
-			if (caja) caja.style.opacity = "";
+		} else if (caja) {
+			caja.style.opacity = "";
 		}
+		if (seq !== diasSeq) return;
 		pa.dias = n;
 		try { localStorage.setItem(PDIAS_MEM, String(n)); } catch (e) { /* sin memoria: no se recuerda el tramo */ }
 		pintarGrafica();
@@ -6673,12 +6922,14 @@
 	function abrirDesdeHash(inicial) {
 		const [tabH, vistaH, extraH] = location.hash.replace(/^#/, "").split("/");
 		if (!tabH && inicial === true && cfg.open_tab && cfg.open_tab !== "vender") { // Sin # al entrar: la pestaña que diga la configuración (el Panel para quien administra).
-			const t0 = document.querySelector('#tabs button[data-t="' + cfg.open_tab + '"]');
+			let t0 = null;
+			try { t0 = document.querySelector('#tabs button[data-t="' + cssEsc(cfg.open_tab) + '"]'); } catch (e) { return; }
 			if (t0) setTimeout(() => t0.click(), 0);
 			return;
 		}
 		if (!tabH || tabH === "vender") return;
-		const t = document.querySelector('#tabs button[data-t="' + tabH + '"]');
+		let t = null;
+		try { t = document.querySelector('#tabs button[data-t="' + cssEsc(tabH) + '"]'); } catch (e) { return; }
 		if (!t) return;
 		const idH = /^\d+$/.test(vistaH || "") ? +vistaH : 0;
 		const def = pestañas[tabH];
@@ -6971,7 +7222,7 @@
 			fijarHuella: () => { pr.huella = huellaProducto(); }, // ...y tomar la de ahora como la guardada.
 			borrador: programarBorrador,                    // Pedir que se guarde el borrador.
 		},
-		vistaHistorial, rangoHistorial, textoPeriodo, excelLink, diaBonito, listaHist,
+		vistaHistorial, rangoHistorial, textoPeriodo, excelLink, consultaHistorial, diaBonito, listaHist,
 		historial: { recargar: cargarHistorial }, // Para que un añadido pida volver a cargar la vista abierta.
 		dineroB, numB, milesB, redondearB, enMoneda, // La moneda base y la de un pedido, para los añadidos.
 		pestaña, on, emit, pestañaActual: () => st.tab, arrancar: init,

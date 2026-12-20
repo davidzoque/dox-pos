@@ -14,6 +14,19 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
+ * La moneda base de la tienda (sin filtros de selectores de moneda como WPML o CURCY).
+ *
+ * @return string Código ISO en mayúsculas.
+ */
+function dox_pos_base_currency() {
+	$raw = (string) get_option( 'woocommerce_currency', '' );
+	if ( '' === $raw && function_exists( 'get_woocommerce_currency' ) ) {
+		$raw = (string) get_woocommerce_currency();
+	}
+	return strtoupper( $raw );
+}
+
+/**
  * La moneda en que vende la caja. De fábrica, la de la tienda.
  *
  * @return string Código ISO (USD, COP...).

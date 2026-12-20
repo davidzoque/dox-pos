@@ -323,39 +323,162 @@ function dox_pos_rest_counter_quick( WP_REST_Request $request ) {
  * abierta por alguien con una base de efectivo hasta que se cierra contando lo que hay. El
  * gratuito usa una sola caja ("main"); la columna register queda para el Pro (varias cajas).
  */
-const DOX_POS_SHIFTS_DB = '2'; // 2: también el rol "Cajero de mostrador".
+const DOX_POS_SHIFTS_DB = '3'; // 2: rol "Cajero de mostrador"; 3: columna currency por turno.
 add_action( 'init', 'dox_pos_counter_maybe_install', 21 );
 function dox_pos_counter_maybe_install() {
 	if ( get_option( 'dox_pos_shifts_db' ) === DOX_POS_SHIFTS_DB ) {
 		return;
 	}
 	global $wpdb;
-	require_once ABSPATH . 'wp-admin/includes/upgrade.php';
-	$table   = $wpdb->prefix . 'dox_pos_shifts';
-	$charset = $wpdb->get_charset_collate();
-	dbDelta(
-		"CREATE TABLE {$table} (
-			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
-			register varchar(64) NOT NULL DEFAULT 'main',
-			status varchar(10) NOT NULL DEFAULT 'open',
-			opened_at datetime NOT NULL,
-			opened_by bigint(20) unsigned NOT NULL DEFAULT 0,
-			opened_name varchar(190) NOT NULL DEFAULT '',
-			float_cash decimal(15,2) NOT NULL DEFAULT 0,
-			closed_at datetime DEFAULT NULL,
-			closed_by bigint(20) unsigned NOT NULL DEFAULT 0,
-			closed_name varchar(190) NOT NULL DEFAULT '',
-			expected decimal(15,2) DEFAULT NULL,
-			counted decimal(15,2) DEFAULT NULL,
-			summary longtext,
-			note text,
-			PRIMARY KEY  (id),
-			KEY register_status (register,status),
-			KEY opened_at (opened_at)
-		) {$charset};"
-	);
-	dox_pos_install_counter_role(); // Por si el plugin se subió por archivo sin cambiar de versión.
-	update_option( 'dox_pos_shifts_db', DOX_POS_SHIFTS_DB, true );
+	$lock = 'dox_pos_shifts_migrate';
+	if ( ! (bool) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 0)', $lock ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return; // Otra petición concurrente ya está migrando la tabla.
+	}
+	try {
+		if ( get_option( 'dox_pos_shifts_db' ) === DOX_POS_SHIFTS_DB ) {
+			return;
+		}
+		require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+		$table   = $wpdb->prefix . 'dox_pos_shifts';
+		$charset = $wpdb->get_charset_collate();
+		dbDelta(
+			"CREATE TABLE {$table} (
+				id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+				register varchar(64) NOT NULL DEFAULT 'main',
+				status varchar(10) NOT NULL DEFAULT 'open',
+				currency varchar(3) NOT NULL DEFAULT '',
+				opened_at datetime NOT NULL,
+				opened_by bigint(20) unsigned NOT NULL DEFAULT 0,
+				opened_name varchar(190) NOT NULL DEFAULT '',
+				float_cash decimal(15,2) NOT NULL DEFAULT 0,
+				closed_at datetime DEFAULT NULL,
+				closed_by bigint(20) unsigned NOT NULL DEFAULT 0,
+				closed_name varchar(190) NOT NULL DEFAULT '',
+				expected decimal(15,2) DEFAULT NULL,
+				counted decimal(15,2) DEFAULT NULL,
+				summary longtext,
+				note text,
+				PRIMARY KEY  (id),
+				KEY register_status (register,status),
+				KEY opened_at (opened_at)
+			) {$charset};"
+		);
+		dox_pos_counter_backfill_shift_currencies();
+		dox_pos_install_counter_role(); // Por si el plugin se subió por archivo sin cambiar de versión.
+		update_option( 'dox_pos_shifts_db', DOX_POS_SHIFTS_DB, true );
+	} finally {
+		$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	}
+}
+
+/**
+ * Rellena la columna currency en turnos creados antes de la versión 3 de la tabla:
+ * 1) desde summary['currency'] si existe; 2) desde el primer pedido o reembolso del turno;
+ * 3) si el turno sigue abierto, moneda actual de la caja (dox_pos_currency); si está cerrado, moneda base.
+ */
+function dox_pos_counter_backfill_shift_currencies() {
+	global $wpdb;
+	$table = $wpdb->prefix . 'dox_pos_shifts';
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+	$rows = $wpdb->get_results( "SELECT id, status, summary FROM {$table} WHERE currency = '' OR currency IS NULL" );
+	if ( ! $rows ) {
+		return;
+	}
+	$base = function_exists( 'dox_pos_base_currency' ) ? dox_pos_base_currency() : strtoupper( (string) get_option( 'woocommerce_currency', '' ) );
+	$live = strtoupper( substr( (string) preg_replace( '/[^A-Za-z]/', '', (string) dox_pos_currency() ), 0, 3 ) );
+	foreach ( $rows as $row ) {
+		$cur = '';
+		if ( ! empty( $row->summary ) ) {
+			$sum = json_decode( (string) $row->summary, true );
+			if ( is_array( $sum ) && ! empty( $sum['currency'] ) && is_string( $sum['currency'] ) ) {
+				$cur = strtoupper( substr( (string) preg_replace( '/[^A-Za-z]/', '', $sum['currency'] ), 0, 3 ) );
+			}
+		}
+		if ( '' === $cur && function_exists( 'wc_get_orders' ) && function_exists( 'wc_get_order_statuses' ) ) {
+			$first = wc_get_orders(
+				array(
+					'type'       => 'shop_order',
+					'limit'      => 1,
+					'orderby'    => 'ID',
+					'order'      => 'ASC',
+					'status'     => array_keys( wc_get_order_statuses() ),
+					'meta_key'   => '_dox_pos_shift', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+					'meta_value' => (int) $row->id, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
+				)
+			);
+			if ( $first && $first[0] instanceof WC_Order ) {
+				$cur = strtoupper( substr( (string) preg_replace( '/[^A-Za-z]/', '', (string) $first[0]->get_currency() ), 0, 3 ) );
+			}
+			if ( '' === $cur ) {
+				$first_ref = wc_get_orders(
+					array(
+						'type'       => 'shop_order_refund',
+						'limit'      => 1,
+						'orderby'    => 'ID',
+						'order'      => 'ASC',
+						'meta_key'   => '_dox_pos_shift', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+						'meta_value' => (int) $row->id, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
+					)
+				);
+				if ( $first_ref && method_exists( $first_ref[0], 'get_currency' ) ) {
+					$cur = strtoupper( substr( (string) preg_replace( '/[^A-Za-z]/', '', (string) $first_ref[0]->get_currency() ), 0, 3 ) );
+				}
+			}
+		}
+		if ( '' === $cur ) {
+			$cur = ( isset( $row->status ) && 'open' === $row->status && '' !== $live ) ? $live : $base;
+		}
+		if ( '' !== $cur ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->update( $table, array( 'currency' => $cur ), array( 'id' => (int) $row->id ), array( '%s' ), array( '%d' ) );
+		}
+	}
+}
+
+/**
+ * La moneda propia de un turno: la guardada al abrirlo, si falta la del resumen guardado,
+ * y como respaldo la moneda base (turnos cerrados antiguos) o la moneda actual de la caja.
+ *
+ * @param object|null $shift Fila de dox_pos_shifts.
+ * @return string Código ISO en mayúsculas.
+ */
+function dox_pos_shift_currency( $shift ) {
+	if ( is_object( $shift ) ) {
+		$col = isset( $shift->currency ) ? strtoupper( substr( (string) preg_replace( '/[^A-Za-z]/', '', (string) $shift->currency ), 0, 3 ) ) : '';
+		if ( '' !== $col ) {
+			return $col;
+		}
+		if ( ! empty( $shift->summary ) ) {
+			$sum = json_decode( (string) $shift->summary, true );
+			if ( is_array( $sum ) && ! empty( $sum['currency'] ) && is_string( $sum['currency'] ) ) {
+				$sc = strtoupper( substr( (string) preg_replace( '/[^A-Za-z]/', '', $sum['currency'] ), 0, 3 ) );
+				if ( '' !== $sc ) {
+					return $sc;
+				}
+			}
+		}
+		if ( isset( $shift->status ) && 'closed' === $shift->status ) {
+			return function_exists( 'dox_pos_base_currency' ) ? dox_pos_base_currency() : strtoupper( (string) get_option( 'woocommerce_currency', '' ) );
+		}
+	}
+	return strtoupper( (string) dox_pos_currency() );
+}
+
+/**
+ * Devuelve un turno abierto (de una caja concreta o de cualquier caja si $register es null).
+ *
+ * @param string|null $register Caja concreta, o null para buscar en todas las cajas.
+ * @return object|null
+ */
+function dox_pos_counter_any_open_shift( $register = null ) {
+	global $wpdb;
+	$table = $wpdb->prefix . 'dox_pos_shifts';
+	if ( null !== $register && '' !== (string) $register ) {
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		return $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE register = %s AND status = 'open' ORDER BY id DESC LIMIT 1", (string) $register ) );
+	}
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+	return $wpdb->get_row( "SELECT * FROM {$table} WHERE status = 'open' ORDER BY id DESC LIMIT 1" );
 }
 
 /**
@@ -376,6 +499,11 @@ function dox_pos_counter_register() {
  * @return WP_User
  */
 function dox_pos_counter_actor() {
+	if ( get_current_user_id() > 0 && ! ( is_admin() && ! ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) && ! ( function_exists( 'dox_pos_is_wp_admin_rest' ) && dox_pos_is_wp_admin_rest() ) ) {
+		if ( apply_filters( 'dox_pos_counter_pin_active', false ) && ! apply_filters( 'dox_pos_counter_pin_unlocked', false ) ) {
+			return new WP_User( 0 ); // Falla cerrado mientras la pantalla espera el PIN.
+		}
+	}
 	$u = apply_filters( 'dox_pos_counter_actor', wp_get_current_user() );
 	return $u instanceof WP_User && $u->exists() ? $u : wp_get_current_user();
 }
@@ -436,11 +564,15 @@ function dox_pos_counter_open_locked( $float ) {
 		return $open;
 	}
 	$user = dox_pos_counter_actor();
+	if ( ! $user instanceof WP_User || ! $user->exists() ) {
+		return new WP_Error( 'dox_pos_pin', __( 'Enter your PIN to carry on.', 'dox-pos' ), array( 'status' => 423 ) );
+	}
 	$wpdb->insert( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$wpdb->prefix . 'dox_pos_shifts',
 		array(
 			'register'    => dox_pos_counter_register(),
 			'status'      => 'open',
+			'currency'    => strtoupper( (string) dox_pos_currency() ),
 			'opened_at'   => current_time( 'mysql', true ),
 			'opened_by'   => $user->ID,
 			'opened_name' => $user->display_name,
@@ -467,14 +599,15 @@ function dox_pos_counter_summary( $shift ) {
 	$total  = 0.0;
 	$titles = wp_list_pluck( dox_pos_counter_payments(), 'title' );
 	$orders = wc_get_orders( array( 'type' => 'shop_order', 'limit' => -1, 'status' => array_keys( wc_get_order_statuses() ), 'meta_key' => '_dox_pos_shift', 'meta_value' => (int) $shift->id ) ); // phpcs:ignore WordPress.DB.SlowDBQuery
-	$cur   = dox_pos_currency(); // El cajón es de una sola moneda: lo vendido en otra no se suma a su efectivo.
+	$cur   = dox_pos_shift_currency( $shift ); // El cajón es de la moneda con que se abrió el turno: lo vendido en otra no se suma a su efectivo.
 	$other = array();
 	foreach ( $orders as $o ) {
 		if ( in_array( $o->get_status(), array( 'cancelled', 'failed', 'pending' ), true ) ) {
 			continue; // Anulada después: no entró dinero.
 		}
-		if ( $o->get_currency() !== $cur ) {
-			$other[ $o->get_currency() ] = ( $other[ $o->get_currency() ] ?? 0 ) + 1;
+		$ocur = strtoupper( (string) $o->get_currency() );
+		if ( '' !== $ocur && $ocur !== $cur ) {
+			$other[ $ocur ] = ( $other[ $ocur ] ?? 0 ) + 1;
 			continue;
 		}
 		++$count;
@@ -490,7 +623,8 @@ function dox_pos_counter_summary( $shift ) {
 	$refund_other = 0.0;
 	$refunds      = wc_get_orders( array( 'type' => 'shop_order_refund', 'limit' => -1, 'meta_key' => '_dox_pos_shift', 'meta_value' => (int) $shift->id ) ); // phpcs:ignore WordPress.DB.SlowDBQuery
 	foreach ( $refunds as $r ) {
-		if ( $r->get_currency() !== $cur ) {
+		$rcur = strtoupper( (string) $r->get_currency() );
+		if ( '' !== $rcur && $rcur !== $cur ) {
 			continue; // Una devolución de otra moneda no sale de este cajón (la devolución lleva la moneda de su pedido).
 		}
 		$rm = (string) $r->get_meta( '_dox_pos_refund_method' );
@@ -501,7 +635,7 @@ function dox_pos_counter_summary( $shift ) {
 		}
 	}
 	$cash = isset( $by['efectivo'] ) ? $by['efectivo']['amount'] : 0.0;
-	$dec  = dox_pos_decimals();
+	$dec  = dox_pos_decimals( $cur );
 	$sum = array(
 		'currency'     => strtoupper( (string) $cur ),
 		'orders'       => $count,
@@ -539,8 +673,11 @@ function dox_pos_counter_close( $counted, $note = '' ) {
 		if ( ! $shift ) {
 			return new WP_Error( 'dox_pos_caja_cerrada', __( 'The till is not open.', 'dox-pos' ) );
 		}
-		$sum  = dox_pos_counter_summary( $shift );
 		$user = dox_pos_counter_actor();
+		if ( ! $user instanceof WP_User || ! $user->exists() ) {
+			return new WP_Error( 'dox_pos_pin', __( 'Enter your PIN to carry on.', 'dox-pos' ), array( 'status' => 423 ) );
+		}
+		$sum = dox_pos_counter_summary( $shift );
 		$wpdb->update( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			$wpdb->prefix . 'dox_pos_shifts',
 			array(
@@ -573,34 +710,38 @@ function dox_pos_counter_format_shift( $shift ) {
 	if ( ! $shift ) {
 		return null;
 	}
-	$open = 'open' === $shift->status;
-	$sum  = $open ? dox_pos_counter_summary( $shift ) : json_decode( (string) $shift->summary, true );
+	$open      = 'open' === $shift->status;
+	$sum       = $open ? dox_pos_counter_summary( $shift ) : json_decode( (string) $shift->summary, true );
+	$shift_cur = dox_pos_shift_currency( $shift );
 	// Cierre a ciegas: quien no administra cuenta el cajón sin saber cuánto debería haber (si lo viera,
 	// podría quedarse lo que sobra). Ve las ventas; el efectivo esperado, solo al cerrar.
 	if ( $open && is_array( $sum ) && ! dox_pos_counter_actor_can( 'manage_woocommerce' ) ) {
-		$sum = array( 'orders' => (int) ( $sum['orders'] ?? 0 ), 'total' => (float) ( $sum['total'] ?? 0 ), 'float' => (float) ( $sum['float'] ?? 0 ), 'blind' => true );
+		$sum = array( 'currency' => $shift_cur, 'orders' => (int) ( $sum['orders'] ?? 0 ), 'total' => (float) ( $sum['total'] ?? 0 ), 'float' => (float) ( $sum['float'] ?? 0 ), 'blind' => true );
+	} elseif ( is_array( $sum ) && empty( $sum['currency'] ) && '' !== $shift_cur ) {
+		$sum['currency'] = $shift_cur;
 	}
-	$fmt  = function ( $gmt ) {
+	$fmt = function ( $gmt ) {
 		return $gmt ? wp_date( get_option( 'time_format' ), strtotime( $gmt . ' UTC' ) ) : '';
 	};
-	$day  = function ( $gmt ) {
+	$day = function ( $gmt ) {
 		return $gmt ? wp_date( get_option( 'date_format' ), strtotime( $gmt . ' UTC' ) ) : '';
 	};
 	return array(
-		'id'          => (int) $shift->id,
-		'register'    => (string) $shift->register,
+		'id'            => (int) $shift->id,
+		'register'      => (string) $shift->register,
 		'register_name' => (string) apply_filters( 'dox_pos_counter_register_name', '', $shift->register ), // El nombre de la caja (el Pro, con varias).
-		'open'        => $open,
-		'opened_at'   => $fmt( $shift->opened_at ),
-		'opened_day'  => $day( $shift->opened_at ),
-		'opened_name' => $shift->opened_name,
-		'closed_at'   => $fmt( $shift->closed_at ),
-		'closed_day'  => $day( $shift->closed_at ),
-		'closed_name' => $shift->closed_name,
-		'counted'     => null === $shift->counted ? null : (float) $shift->counted,
-		'difference'  => null === $shift->counted ? null : round( (float) $shift->counted - (float) $shift->expected, dox_pos_decimals() ),
-		'note'        => (string) $shift->note,
-		'summary'     => is_array( $sum ) ? $sum : array(),
+		'currency'      => $shift_cur,
+		'open'          => $open,
+		'opened_at'     => $fmt( $shift->opened_at ),
+		'opened_day'    => $day( $shift->opened_at ),
+		'opened_name'   => $shift->opened_name,
+		'closed_at'     => $fmt( $shift->closed_at ),
+		'closed_day'    => $day( $shift->closed_at ),
+		'closed_name'   => $shift->closed_name,
+		'counted'       => null === $shift->counted ? null : (float) $shift->counted,
+		'difference'    => null === $shift->counted ? null : round( (float) $shift->counted - (float) $shift->expected, dox_pos_decimals( $shift_cur ) ),
+		'note'          => (string) $shift->note,
+		'summary'       => is_array( $sum ) ? $sum : array(),
 	);
 }
 
@@ -875,11 +1016,10 @@ function dox_pos_counter_refund( $order_id, $lines, $method, $reason = '', $extr
 			)
 		);
 	}
-	// Una devolución a la vez por pedido: dos peticiones iguales a la vez pasarían las dos la cuenta de
-	// lo que queda por devolver y sacarían el dinero dos veces.
-	$lock = 'dox_pos_refund_' . (int) $order_id;
+	// Mismo candado por pedido que dox_pos_order_action (orden global: pedido -> saldo -> bolsas).
+	$lock = 'dox_pos_order_' . (int) $order_id;
 	if ( ! $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $lock ) ) ) {
-		return new WP_Error( 'dox_pos_ocupado', __( 'That order is being returned on another device. Try again in a moment.', 'dox-pos' ) );
+		return new WP_Error( 'dox_pos_ocupado', __( 'This order is being updated on another device. Try again in a moment.', 'dox-pos' ) );
 	}
 	try {
 		return dox_pos_counter_refund_locked( $order_id, $lines, $method, $reason );
@@ -923,7 +1063,7 @@ function dox_pos_counter_refund_locked( $order_id, $lines, $method, $reason = ''
 	}
 	// No se puede sacar efectivo del cajón para devolver un pedido cobrado en otra moneda: descuadraría la gaveta.
 	$order_cur = strtoupper( (string) $order->get_currency() );
-	$till_cur  = strtoupper( (string) dox_pos_currency() );
+	$till_cur  = dox_pos_shift_currency( $shift );
 	if ( 'efectivo' === $method && '' !== $order_cur && $order_cur !== $till_cur ) {
 		return new WP_Error(
 			'dox_pos_moneda_caja',
@@ -997,6 +1137,10 @@ function dox_pos_counter_refund_locked( $order_id, $lines, $method, $reason = ''
 			if ( ! $dep instanceof WC_Order || $dep->has_status( array( 'cancelled', 'refunded', 'failed' ) ) || $dep->get_meta( '_dox_pos_deposit_reversed' ) ) {
 				continue;
 			}
+			$dep_cur = strtoupper( (string) $dep->get_currency() );
+			if ( '' !== $order_cur && '' !== $dep_cur && $dep_cur !== $order_cur ) {
+				continue;
+			}
 			$rem = round( (float) $dep->get_total() - (float) $dep->get_total_refunded(), $dec );
 			if ( $rem > 0 ) {
 				$dep_orders[] = array( 'order' => $dep, 'rem' => $rem );
@@ -1040,6 +1184,9 @@ function dox_pos_counter_refund_locked( $order_id, $lines, $method, $reason = ''
 		}
 	}
 	$user       = dox_pos_counter_actor();
+	if ( ! $user instanceof WP_User || ! $user->exists() ) {
+		return new WP_Error( 'dox_pos_pin', __( 'Enter your PIN to carry on.', 'dox-pos' ), array( 'status' => 423 ) );
+	}
 	// Si parte de la devolución toca el saldo (o abonos de apartado con _dox_pos_credit_key), tomamos su candado ANTES de reembolsar.
 	$credit_key = ( $to_saldo > 0 || $from_deps > 0 ) ? (string) $order->get_meta( '_dox_pos_credit_key' ) : '';
 	if ( '' !== $credit_key && ! dox_pos_credit_lock( $credit_key ) ) {
@@ -1094,6 +1241,7 @@ function dox_pos_counter_refund_locked( $order_id, $lines, $method, $reason = ''
 		if ( $from_deps > 0 && $dep_orders ) {
 			$need_dep = $from_deps;
 			add_filter( 'woocommerce_email_enabled_customer_refunded_order', '__return_false' );
+			add_filter( 'woocommerce_email_enabled_customer_partially_refunded_order', '__return_false' );
 			add_filter( 'woocommerce_order_fully_refunded_status', '__return_false' );
 			try {
 				foreach ( $dep_orders as $do ) {
@@ -1140,6 +1288,7 @@ function dox_pos_counter_refund_locked( $order_id, $lines, $method, $reason = ''
 				}
 			} finally {
 				remove_filter( 'woocommerce_email_enabled_customer_refunded_order', '__return_false' );
+				remove_filter( 'woocommerce_email_enabled_customer_partially_refunded_order', '__return_false' );
 				remove_filter( 'woocommerce_order_fully_refunded_status', '__return_false' );
 			}
 			// No sumamos $deps_refunded a _dox_pos_credit_restored porque dox_pos_order_layaway_deps_already_out()
@@ -1173,6 +1322,9 @@ function dox_pos_counter_refund_locked( $order_id, $lines, $method, $reason = ''
 		$refund->update_meta_data( '_dox_pos_shift', (int) $shift->id );
 	}
 	$refund->save();
+	if ( function_exists( 'dox_pos_bump_dash_ver' ) ) {
+		dox_pos_bump_dash_ver();
+	}
 	$order->add_order_note( sprintf( /* translators: 1: amount, 2: user, 3: how */ __( 'Returned at the counter: %1$s by %2$s (%3$s).', 'dox-pos' ), dox_pos_money( $amount, $order->get_currency() ), $user->display_name, 'efectivo' === $method ? __( 'cash from the drawer', 'dox-pos' ) : __( 'same payment method', 'dox-pos' ) ) );
 	return array(
 		'amount'  => $amount,

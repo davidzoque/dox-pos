@@ -62,9 +62,9 @@ function dox_pos_create_entry( $data ) {
 				);
 			}
 		}
-		$see   = dox_pos_can_see_costs(); // El costo de la compra solo lo manda quien administra; el rol Caja registra sin costos.
-		$lines = array();
-		$costs = array(); // Para el kardex: el costo de compra por unidad de cada producto o talla.
+		$see      = dox_pos_can_see_costs(); // El costo de la compra solo lo manda quien administra; el rol Caja registra sin costos.
+		$base_dec = max( 2, dox_pos_decimals( function_exists( 'dox_pos_base_currency' ) ? dox_pos_base_currency() : '' ) );
+		$lines    = array();
 		foreach ( (array) ( $data['lines'] ?? array() ) as $l ) {
 			if ( ! is_array( $l ) ) {
 				continue;
@@ -83,10 +83,7 @@ function dox_pos_create_entry( $data ) {
 				return new WP_Error( 'dox_pos_sin_control', sprintf( /* translators: %s: product */ __( '%s does not track stock: turn it on in the product first.', 'dox-pos' ), dox_pos_item_name( $p ) ) );
 			}
 			$cost = $see && isset( $l['cost'] ) && '' !== $l['cost'] ? dox_pos_parse_money( $l['cost'] ) : null;
-			$cost = null === $cost || $cost <= 0 ? null : round( $cost, 2 );
-			if ( null !== $cost ) {
-				$costs[ $p->get_id() ] = $cost;
-			}
+			$cost = null === $cost || $cost <= 0 ? null : round( $cost, $base_dec );
 			// Con qué etiqueta llegó, si la talla está en un grupo que lleva prendas por talla real (includes/real-sizes.php).
 			$lines[] = array( 'product' => $p, 'qty' => $qty, 'cost' => $cost, 'real' => dox_pos_real_entry_target( $p, (int) ( $l['real'] ?? 0 ) ) );
 		}
@@ -109,7 +106,7 @@ function dox_pos_create_entry( $data ) {
 		$saved = array();
 		$units = 0;
 		$total = 0.0; // Lo que costó la mercancía que trae costo.
-		$ctx   = dox_pos_stock_context( 'entry', 0, trim( sanitize_text_field( $data['supplier'] ?? '' ) . ' ' . $invoice ), $costs ); // El kardex: "Entrada #N" (el número se pone al guardarla).
+		$ctx   = dox_pos_stock_context( 'entry', 0, trim( sanitize_text_field( $data['supplier'] ?? '' ) . ' ' . $invoice ), array() ); // El kardex: "Entrada #N" (el costo se fija por línea justo antes de mover el stock).
 		// Las unidades y la fila de la entrada van en una sola transacción: si la fila no se guarda, las unidades vuelven.
 		wc_transaction_query( 'start' );
 		foreach ( $lines as $idx => $l ) {
@@ -121,14 +118,27 @@ function dox_pos_create_entry( $data ) {
 				clean_post_cache( (int) $l['product']->get_parent_id() );
 			}
 			dox_pos_pool_forget();
-			$p                  = wc_get_product( $pid ) ?: $l['product'];
+			$p                        = wc_get_product( $pid ) ?: $l['product'];
 			$lines[ $idx ]['product'] = $p;
-			$before             = $p->managing_stock() ? (int) $p->get_stock_quantity() : null;
-			$was                = dox_pos_product_cost( $p ); // El costo que tenía antes de promediar, para el registro.
-			$after              = wc_update_product_stock( $p, $l['qty'], 'increase' );
+			$before                   = $p->managing_stock() ? (int) $p->get_stock_quantity() : null;
+			$was                      = dox_pos_product_cost( $p ); // El costo que tenía antes de promediar, para el registro.
+			// Propagamos el costo de esta línea al id de la variación, al gestor de stock (padre compartido) y al id principal del idioma.
+			$managed = (int) $p->get_stock_managed_by_id();
+			$main_id = function_exists( 'dox_pos_lang_main_id' ) ? (int) dox_pos_lang_main_id( $managed ) : $managed;
+			if ( isset( $GLOBALS['dox_pos_stock_ctx'] ) && is_array( $GLOBALS['dox_pos_stock_ctx'] ) ) {
+				if ( null !== $l['cost'] ) {
+					$GLOBALS['dox_pos_stock_ctx']['costs'][ $pid ]     = $l['cost'];
+					$GLOBALS['dox_pos_stock_ctx']['costs'][ $managed ] = $l['cost'];
+					$GLOBALS['dox_pos_stock_ctx']['costs'][ $main_id ] = $l['cost'];
+				} else {
+					unset( $GLOBALS['dox_pos_stock_ctx']['costs'][ $pid ], $GLOBALS['dox_pos_stock_ctx']['costs'][ $managed ], $GLOBALS['dox_pos_stock_ctx']['costs'][ $main_id ] );
+				}
+			}
+			$after = wc_update_product_stock( $p, $l['qty'], 'increase' );
 			if ( $l['real'] && dox_pos_real_adjust( $l['real'], $l['qty'] ) ) {
+				$note_pid = function_exists( 'dox_pos_lang_main_id' ) ? (int) dox_pos_lang_main_id( (int) $p->get_id() ) : (int) $p->get_id();
 				/* translators: %s: actual size of the pieces that arrived */
-				dox_pos_stock_log_note_last( (int) $p->get_id(), sprintf( __( 'Piece: %s', 'dox-pos' ), dox_pos_real_size_label( wc_get_product( $l['real'] ) ) ) );
+				dox_pos_stock_log_note_last( $note_pid, sprintf( __( 'Piece: %s', 'dox-pos' ), dox_pos_real_size_label( wc_get_product( $l['real'] ) ) ) );
 			} else {
 				$l['real'] = 0; // Grupo sin repartir: no se apunta etiqueta (al anular no hay qué restar).
 			}
@@ -161,7 +171,7 @@ function dox_pos_create_entry( $data ) {
 				'note'       => sanitize_textarea_field( $data['note'] ?? '' ),
 				'items'      => wp_json_encode( $saved ),
 				'units'      => $units,
-				'cost'       => $total > 0 ? round( $total, 2 ) : null,
+				'cost'       => $total > 0 ? round( $total, $base_dec ) : null,
 				'status'     => 'ok',
 				'ref'        => '' !== $ref ? $ref : null,
 			),

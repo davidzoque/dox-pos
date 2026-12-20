@@ -448,6 +448,32 @@ function dox_pos_layaway_complete( $order, $payment ) {
 }
 
 /**
+ * Los pedidos hijos de abono de un apartado que todavía tienen importe reembolsable.
+ *
+ * @param WC_Order $order El apartado.
+ * @return array<int,array{order:WC_Order,amount:float,currency:string}>
+ */
+function dox_pos_layaway_refundable_deposits( $order ) {
+	$out = array();
+	if ( ! $order instanceof WC_Order ) {
+		return $out;
+	}
+	foreach ( dox_pos_layaway_deposits( $order ) as $d ) {
+		$dep = ! empty( $d['order'] ) ? wc_get_order( (int) $d['order'] ) : null;
+		// Un abono que ya se anuló o se devolvió por otro lado (desde WooCommerce) no se devuelve otra vez.
+		if ( ! $dep instanceof WC_Order || $dep->has_status( array( 'cancelled', 'refunded', 'failed' ) ) || $dep->get_meta( '_dox_pos_deposit_reversed' ) ) {
+			continue;
+		}
+		$cur    = strtoupper( (string) $dep->get_currency() );
+		$amount = round( (float) $dep->get_total() - (float) $dep->get_total_refunded(), dox_pos_decimals( $cur ) );
+		if ( $amount > 0 ) {
+			$out[] = array( 'order' => $dep, 'amount' => $amount, 'currency' => $cur );
+		}
+	}
+	return $out;
+}
+
+/**
  * Lo que se le devuelve en dinero a la clienta al cancelar un apartado: sus abonos (los pedidos de
  * abono, con un reembolso de WooCommerce que resta de las ventas el día que sale). Lo que pagó con el
  * saldo que ya tenía vuelve a su saldo, como siempre.
@@ -459,73 +485,117 @@ function dox_pos_layaway_complete( $order, $payment ) {
  *
  * @param WC_Order $order   El apartado, ya cancelado.
  * @param string   $payment Con qué se devuelve (una forma de pago de la tienda).
- * @return array {back: lo devuelto, failed: los números de los pedidos de abono que no se pudieron devolver}.
+ * @return array {back: lo devuelto, by_currency: array<string,float>, failed: los números de los pedidos de abono que no se pudieron devolver}.
  */
 function dox_pos_layaway_refund_deposits( $order, $payment ) {
 	$methods = dox_pos_payment_methods();
 	$key     = sanitize_key( (string) $payment );
 	$title   = $methods[ $key ]['title'] ?? '';
+	$shift   = ( function_exists( 'dox_pos_counter_on' ) && dox_pos_counter_on() && function_exists( 'dox_pos_counter_open_shift' ) ) ? dox_pos_counter_open_shift() : null;
+	$user    = function_exists( 'dox_pos_actor' ) ? dox_pos_actor() : wp_get_current_user();
 	$back    = 0.0;
+	$by_cur  = array();
 	$failed  = array();
-	// Al cliente no le sale el correo de "reembolsado" de WooCommerce (se lo dice la tienda) y el pedido de abono no cambia de estado.
+	// Al cliente no le sale el correo de "reembolsado" (total ni parcial) de WooCommerce y el pedido de abono no cambia de estado.
 	add_filter( 'woocommerce_email_enabled_customer_refunded_order', '__return_false' );
+	add_filter( 'woocommerce_email_enabled_customer_partially_refunded_order', '__return_false' );
 	add_filter( 'woocommerce_order_fully_refunded_status', '__return_false' );
-	foreach ( dox_pos_layaway_deposits( $order ) as $d ) {
-		$dep = $d['order'] ? wc_get_order( $d['order'] ) : null;
-		// Un abono que ya se anuló o se devolvió por otro lado (desde WooCommerce) no se devuelve otra vez.
-		if ( ! $dep instanceof WC_Order || $dep->has_status( array( 'cancelled', 'refunded', 'failed' ) ) || $dep->get_meta( '_dox_pos_deposit_reversed' ) ) {
-			continue;
+	try {
+		$order_cur = strtoupper( (string) $order->get_currency() );
+		foreach ( dox_pos_layaway_refundable_deposits( $order ) as $row ) {
+			$dep_id = (int) $row['order']->get_id();
+			$dep    = wc_get_order( $dep_id );
+			if ( ! $dep instanceof WC_Order || $dep->has_status( array( 'cancelled', 'refunded', 'failed' ) ) || $dep->get_meta( '_dox_pos_deposit_reversed' ) ) {
+				continue;
+			}
+			$dep_c  = strtoupper( (string) $dep->get_currency() );
+			$dep_c  = '' !== $dep_c ? $dep_c : $order_cur;
+			$amount = round( (float) $dep->get_total() - (float) $dep->get_total_refunded(), dox_pos_decimals( $dep_c ) );
+			if ( $amount <= 0 ) {
+				continue;
+			}
+			$refund = null;
+			try {
+				$refund = wc_create_refund(
+					array(
+						'order_id'       => $dep->get_id(),
+						'amount'         => $amount,
+						/* translators: %s: layaway order number */
+						'reason'         => sprintf( __( 'Layaway #%s cancelled: deposit given back', 'dox-pos' ), $order->get_order_number() ),
+						'refund_payment' => false, // El dinero lo da la tienda.
+					)
+				);
+				if ( is_wp_error( $refund ) || ! $refund instanceof WC_Order_Refund ) {
+					$failed[] = $dep->get_order_number();
+					continue;
+				}
+				$refund->update_meta_data( '_dox_pos_refund_method', '' !== $title ? $key : 'original' );
+				$refund->update_meta_data( '_dox_pos_seller_name', $user ? (string) $user->display_name : '' );
+				$refund->update_meta_data( '_dox_pos_refund_for_order', $order->get_id() );
+				if ( $shift ) {
+					$refund->update_meta_data( '_dox_pos_shift', (int) $shift->id );
+				}
+				$refund->save_meta_data();
+				// Ese abono sale del saldo: la plata se le devolvió.
+				$dep_fresh = wc_get_order( $dep->get_id() );
+				if ( $dep_fresh instanceof WC_Order && ! $dep_fresh->get_meta( '_dox_pos_deposit_reversed' ) ) {
+					/* translators: %s: layaway order number */
+					dox_pos_credit_insert( (string) $dep_fresh->get_meta( '_dox_pos_credit_key' ), trim( $dep_fresh->get_formatted_billing_full_name() ), -$amount, 'reversal', $dep_fresh->get_id(), sprintf( __( 'Layaway #%s cancelled: deposit given back', 'dox-pos' ), $order->get_order_number() ) );
+					$dep_fresh->update_meta_data( '_dox_pos_deposit_reversed', 1 );
+					$dep_fresh->save_meta_data();
+				}
+				$by_cur[ $dep_c ] = round( ( $by_cur[ $dep_c ] ?? 0.0 ) + $amount, dox_pos_decimals( $dep_c ) );
+				if ( '' === $dep_c || $order_cur === $dep_c ) {
+					$back = round( $back + $amount, dox_pos_decimals( $dep_c ) );
+				}
+			} catch ( Throwable $e ) {
+				// phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- Fallo al devolver un abono: debe quedar en el log.
+				error_log( sprintf( '[Dox POS] Failed to refund layaway deposit #%s (ID %d): %s', $dep->get_order_number(), $dep->get_id(), $e->getMessage() ) );
+				if ( $refund instanceof WC_Order_Refund && $refund->get_id() > 0 ) {
+					$refund->delete( true );
+					if ( function_exists( 'wc_delete_shop_order_transients' ) ) {
+						wc_delete_shop_order_transients( $dep->get_id() );
+					}
+					if ( function_exists( 'clean_post_cache' ) ) {
+						clean_post_cache( $dep->get_id() );
+					}
+				}
+				$failed[] = $dep->get_order_number();
+			}
 		}
-		$amount = round( (float) $dep->get_total() - (float) $dep->get_total_refunded(), dox_pos_decimals( $dep->get_currency() ) );
-		if ( $amount <= 0 ) {
-			continue;
-		}
-		$refund = wc_create_refund(
-			array(
-				'order_id'       => $dep->get_id(),
-				'amount'         => $amount,
-				/* translators: %s: layaway order number */
-				'reason'         => sprintf( __( 'Layaway #%s cancelled: deposit given back', 'dox-pos' ), $order->get_order_number() ),
-				'refund_payment' => false, // El dinero lo da la tienda.
-			)
-		);
-		if ( is_wp_error( $refund ) ) {
-			$failed[] = $dep->get_order_number();
-			continue;
-		}
-		$refund->update_meta_data( '_dox_pos_refund_method', '' !== $title ? $key : 'original' );
-		$refund->save_meta_data();
-		$back += $amount;
-		// Ese abono sale del saldo: la plata se le devolvió.
-		$dep = wc_get_order( $dep->get_id() );
-		if ( ! $dep->get_meta( '_dox_pos_deposit_reversed' ) ) {
-			/* translators: %s: layaway order number */
-			dox_pos_credit_insert( (string) $dep->get_meta( '_dox_pos_credit_key' ), trim( $dep->get_formatted_billing_full_name() ), -$amount, 'reversal', $dep->get_id(), sprintf( __( 'Layaway #%s cancelled: deposit given back', 'dox-pos' ), $order->get_order_number() ) );
-			$dep->update_meta_data( '_dox_pos_deposit_reversed', 1 );
-			$dep->save_meta_data();
-		}
+	} finally {
+		remove_filter( 'woocommerce_email_enabled_customer_refunded_order', '__return_false' );
+		remove_filter( 'woocommerce_email_enabled_customer_partially_refunded_order', '__return_false' );
+		remove_filter( 'woocommerce_order_fully_refunded_status', '__return_false' );
 	}
-	remove_filter( 'woocommerce_email_enabled_customer_refunded_order', '__return_false' );
-	remove_filter( 'woocommerce_order_fully_refunded_status', '__return_false' );
-	if ( $back > 0 ) {
+	if ( $by_cur ) {
+		$parts = array();
+		foreach ( $by_cur as $c => $amt ) {
+			$parts[] = dox_pos_money( $amt, $c );
+		}
 		/* translators: 1: amount, 2: payment method */
-		$order->add_order_note( sprintf( __( 'Deposits given back to the customer: %1$s (%2$s).', 'dox-pos' ), dox_pos_money( $back, $order->get_currency() ), '' !== $title ? $title : __( 'same payment method', 'dox-pos' ) ) );
+		$order->add_order_note( sprintf( __( 'Deposits given back to the customer: %1$s (%2$s).', 'dox-pos' ), implode( ' + ', $parts ), '' !== $title ? $title : __( 'same payment method', 'dox-pos' ) ) );
+		if ( function_exists( 'dox_pos_bump_dash_ver' ) ) {
+			dox_pos_bump_dash_ver();
+		}
 	}
 	if ( $failed ) {
 		/* translators: %s: deposit order numbers */
 		$order->add_order_note( sprintf( __( 'These deposits could not be given back and stay as the customer’s store credit: #%s.', 'dox-pos' ), implode( ', #', $failed ) ) );
 	}
-	return array( 'back' => $back, 'failed' => $failed );
+	return array( 'back' => $back, 'by_currency' => $by_cur, 'failed' => $failed );
 }
 
 /**
  * Antes de liberar o cancelar devolviendo el dinero: solo quien administra saca dinero de la caja (como
- * las devoluciones del Mostrador), y con una forma de pago de la tienda.
+ * las devoluciones del Mostrador), y con una forma de pago de la tienda. Si se devuelve en efectivo,
+ * exige turno abierto (con Mostrador activo) y que cada abono coincida con la moneda del cajón.
  *
- * @param array $extra Lo que mandó la caja (refund, refund_payment).
+ * @param array         $extra Lo que mandó la caja (refund, refund_payment).
+ * @param WC_Order|null $order El apartado (opcional para compatibilidad).
  * @return true|WP_Error
  */
-function dox_pos_layaway_refund_check( $extra ) {
+function dox_pos_layaway_refund_check( $extra, $order = null ) {
 	if ( empty( $extra['refund'] ) ) {
 		return true;
 	}
@@ -533,8 +603,35 @@ function dox_pos_layaway_refund_check( $extra ) {
 		return new WP_Error( 'dox_pos_permiso', __( 'Only administrators and shop managers can give the money back. Leave it as store credit.', 'dox-pos' ) );
 	}
 	$methods = dox_pos_payment_methods();
-	if ( empty( $methods[ sanitize_key( (string) ( $extra['refund_payment'] ?? '' ) ) ]['paid'] ) ) {
+	$key     = sanitize_key( (string) ( $extra['refund_payment'] ?? '' ) );
+	if ( empty( $methods[ $key ]['paid'] ) ) {
 		return new WP_Error( 'dox_pos_pago', __( 'Choose how the money is given back.', 'dox-pos' ) );
+	}
+	if ( 'efectivo' === $key ) {
+		$deps = $order instanceof WC_Order ? dox_pos_layaway_refundable_deposits( $order ) : null;
+		if ( null === $deps || ! empty( $deps ) ) {
+			$shift = null;
+			if ( function_exists( 'dox_pos_counter_on' ) && dox_pos_counter_on() ) {
+				$shift = function_exists( 'dox_pos_counter_open_shift' ) ? dox_pos_counter_open_shift() : null;
+				if ( ! $shift ) {
+					return new WP_Error( 'dox_pos_caja_cerrada', __( 'Open the till to give cash back.', 'dox-pos' ) );
+				}
+			}
+			$till_cur = $shift && function_exists( 'dox_pos_shift_currency' ) ? dox_pos_shift_currency( $shift ) : strtoupper( (string) dox_pos_currency() );
+			foreach ( (array) $deps as $row ) {
+				if ( '' !== $row['currency'] && '' !== $till_cur && $row['currency'] !== $till_cur ) {
+					return new WP_Error(
+						'dox_pos_moneda_caja',
+						sprintf(
+							/* translators: 1: deposit currency, 2: till currency */
+							__( 'A deposit on this layaway was paid in %1$s and the till is in %2$s: give it back by another payment method or leave it as store credit.', 'dox-pos' ),
+							$row['currency'],
+							$till_cur
+						)
+					);
+				}
+			}
+		}
 	}
 	return true;
 }

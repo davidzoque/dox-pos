@@ -16,8 +16,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-const DOX_POS_SOLD = array( 'processing', 'enviado', 'completed' ); // Vendido: pagado, o contraentrega en camino.
-const DOX_POS_OPEN = array( 'on-hold', 'pending', 'failed' );       // Sin pagar todavía: apartados y pagos por confirmar.
+if ( ! defined( 'DOX_POS_SOLD' ) ) {
+	define( 'DOX_POS_SOLD', array( 'processing', 'enviado', 'completed' ) ); // Vendido: pagado, o contraentrega en camino.
+}
+if ( ! defined( 'DOX_POS_OPEN' ) ) {
+	define( 'DOX_POS_OPEN', array( 'on-hold', 'pending', 'failed' ) ); // Sin pagar todavía: apartados y pagos por confirmar.
+}
 
 /**
  * ¿Ve todo el historial? Administradores y gerentes de tienda.
@@ -169,7 +173,7 @@ function dox_pos_history_order_ids( $range, $seller = 0, $statuses = null ) {
 			$join_args[] = DOX_POS_VIA;
 		}
 		if ( '' !== $currency ) {
-			$base_cur = strtoupper( (string) get_woocommerce_currency() );
+			$base_cur = function_exists( 'dox_pos_base_currency' ) ? dox_pos_base_currency() : strtoupper( (string) get_woocommerce_currency() );
 			if ( strtoupper( $currency ) === $base_cur ) {
 				// En pedidos clásicos sin fila _order_currency, WooCommerce asume la moneda base de la tienda.
 				$joins       .= " LEFT JOIN {$wpdb->postmeta} cur ON cur.post_id = p.ID AND cur.meta_key = '_order_currency'";
@@ -366,15 +370,17 @@ function dox_pos_order_sale_date( $o ) {
 	return $o->get_date_created();
 }
 
-/**
- * Las unidades que se llevó la clienta: las de cada línea menos las que devolvió (por dinero o al saldo).
- */
-function dox_pos_order_units( $order ) {
-	$u = 0;
-	foreach ( $order->get_items() as $id => $item ) {
-		$u += max( 0, (int) $item->get_quantity() - abs( (int) $order->get_qty_refunded_for_item( $id ) ) );
+if ( ! function_exists( 'dox_pos_order_units' ) ) {
+	/**
+	 * Las unidades que se llevó la clienta: las de cada línea menos las que devolvió (por dinero o al saldo).
+	 */
+	function dox_pos_order_units( $order ) {
+		$u = 0;
+		foreach ( $order->get_items() as $id => $item ) {
+			$u += max( 0, (int) $item->get_quantity() - abs( (int) $order->get_qty_refunded_for_item( $id ) ) );
+		}
+		return $u;
 	}
-	return $u;
 }
 
 /**
@@ -420,7 +426,7 @@ function dox_pos_history_refunds( $range ) {
 			$join_args[] = DOX_POS_VIA;
 		}
 		if ( '' !== $currency ) {
-			$base_cur = strtoupper( (string) get_woocommerce_currency() );
+			$base_cur = function_exists( 'dox_pos_base_currency' ) ? dox_pos_base_currency() : strtoupper( (string) get_woocommerce_currency() );
 			if ( strtoupper( $currency ) === $base_cur ) {
 				$joins       .= " LEFT JOIN {$wpdb->postmeta} cur ON cur.post_id = p.ID AND cur.meta_key = '_order_currency'";
 				$where       .= " AND ( cur.meta_id IS NULL OR cur.meta_value = '' OR cur.meta_value = %s )";
@@ -578,25 +584,29 @@ function dox_pos_history_sales( $from, $to, $seller = 0, $limit = 300, $include_
 	$order_ids = dox_pos_history_order_ids( $range, $seller );
 	$see       = dox_pos_can_see_costs(); // El costo y la ganancia: solo para quien administra.
 	$losses    = dox_pos_can_see_losses(); // Las pérdidas anotadas en los pedidos: también solo para quien administra.
-	// sold: lo vendido, ya sin lo devuelto en dinero. credit_used: lo que se pagó con saldo a favor (no
-	// suma: contó cuando entró como abono o cuando se pagó la venta devuelta). deposits: lo que entró como abono.
-	$t         = array( 'orders' => 0, 'units' => 0, 'sold' => 0.0, 'avg' => 0.0, 'pending_n' => 0, 'pending' => 0.0, 'cancelled_n' => 0, 'refunded' => 0.0, 'refunded_no_out' => 0.0, 'credit_used' => 0.0, 'deposits' => 0.0 );
+	// sold: lo vendido, ya sin lo devuelto en dinero (incluye envío). shipping: el envío que quedó en esas ventas
+	// (descontando envíos devueltos y acotado a lo que quedó de cada pedido). net_sales: sold - shipping.
+	// credit_used: lo que se pagó con saldo a favor (no suma: contó cuando entró como abono o cuando se pagó la
+	// venta devuelta). deposits: lo que entró como abono.
+	$t         = array( 'orders' => 0, 'units' => 0, 'sold' => 0.0, 'net_sales' => 0.0, 'shipping' => 0.0, 'avg' => 0.0, 'pending_n' => 0, 'pending' => 0.0, 'cancelled_n' => 0, 'refunded' => 0.0, 'refunded_no_out' => 0.0, 'credit_used' => 0.0, 'deposits' => 0.0 );
 	if ( $see ) {
 		// La ganancia suma solo las ventas con el costo de todas sus líneas; las que no lo tienen se cuentan aparte.
 		$t += array( 'cost' => 0.0, 'profit' => 0.0, 'revenue' => 0.0, 'margin' => null, 'profit_n' => 0, 'no_cost_n' => 0 );
 	}
 	if ( $losses ) {
-		$t += array( 'loss' => 0.0, 'loss_n' => 0 );
+		$t += array( 'loss' => 0.0, 'loss_n' => 0, 'writeoff' => 0.0, 'writeoff_n' => 0, 'writeoff_units' => 0, 'writeoff_unknown' => 0, 'losses_total' => 0.0 );
 	}
 	$by  = array( 'channel' => array(), 'payment' => array(), 'seller' => array(), 'day' => array() );
-	$add = function ( &$arr, $key, $total, $units, $profit = null ) {
+	$add = function ( &$arr, $key, $total, $units, $profit = null, $shipping = 0.0, $net_sales = 0.0 ) {
 		$key = '' === (string) $key ? __( 'No data', 'dox-pos' ) : (string) $key;
 		if ( ! isset( $arr[ $key ] ) ) {
-			$arr[ $key ] = array( 'name' => $key, 'n' => 0, 'units' => 0, 'total' => 0.0, 'profit' => 0.0 );
+			$arr[ $key ] = array( 'name' => $key, 'n' => 0, 'units' => 0, 'total' => 0.0, 'net_sales' => 0.0, 'shipping' => 0.0, 'profit' => 0.0 );
 		}
 		$arr[ $key ]['n']++;
-		$arr[ $key ]['units'] += $units;
-		$arr[ $key ]['total'] += $total;
+		$arr[ $key ]['units']     += $units;
+		$arr[ $key ]['total']     += $total;
+		$arr[ $key ]['net_sales'] += $net_sales;
+		$arr[ $key ]['shipping']  += $shipping;
 		if ( null !== $profit ) {
 			$arr[ $key ]['profit'] += $profit;
 		}
@@ -666,22 +676,41 @@ function dox_pos_history_sales( $from, $to, $seller = 0, $limit = 300, $include_
 					$f['loss_note'] = (string) $o->get_meta( '_dox_pos_loss_note' );
 				}
 			}
-			$net = round( $total - $refunded, 2 ); // Lo que quedó de la venta después de lo devuelto en dinero.
-			if ( $need_item ) {
-				$f['net'] = $net;
-			}
+			$net        = round( $total - $refunded, 2 ); // Lo que quedó de la venta después de lo devuelto en dinero.
+			$ship_gross = (float) $o->get_shipping_total() + (float) $o->get_shipping_tax();
+			$shipping   = null;
+			$net_sales  = null;
 			if ( $is_sold ) {
-				$t['orders']++;
-				$t['units']       += $units;
-				$t['sold']        += $net;
-				$t['refunded']    += $refunded;
+				$ship_ref = 0.0;
 				if ( $refunded > 0 ) {
 					foreach ( $o->get_refunds() as $ref ) {
-						if ( 'none' === (string) $ref->get_meta( '_dox_pos_refund_method' ) ) {
+						$rm = (string) $ref->get_meta( '_dox_pos_refund_method' );
+						if ( 'none' === $rm ) {
 							$t['refunded_no_out'] += abs( (float) $ref->get_amount() );
+						}
+						// Mismo criterio que $refunded: solo devoluciones con importe en dinero (nunca a saldo).
+						if ( $ship_gross > 0 && 'saldo' !== $rm && abs( (float) $ref->get_amount() ) > 0 ) {
+							$ship_ref += abs( (float) $ref->get_shipping_total() ) + abs( (float) $ref->get_shipping_tax() );
 						}
 					}
 				}
+				// El envío dentro de lo vendido ($net): acotado a $net para que net_sales + shipping === net
+				// incluso si el pedido se pagó en parte con saldo a favor o un reembolso manual no marcó la línea de envío.
+				$shipping  = min( max( 0.0, $net ), max( 0.0, round( $ship_gross - $ship_ref, 2 ) ) );
+				$net_sales = round( $net - $shipping, 2 );
+			}
+			if ( $need_item ) {
+				$f['net']       = $net;
+				$f['shipping']  = $shipping;
+				$f['net_sales'] = $net_sales;
+			}
+			if ( $is_sold ) {
+				$t['orders']++;
+				$t['units']     += $units;
+				$t['sold']      += $net;
+				$t['shipping']  += $shipping;
+				$t['net_sales'] += $net_sales;
+				$t['refunded']  += $refunded;
 				$t['credit_used'] += $credit;
 				$t['deposits']    += $deposit;
 				if ( $losses && $loss > 0 ) {
@@ -700,10 +729,10 @@ function dox_pos_history_sales( $from, $to, $seller = 0, $limit = 300, $include_
 						$t['no_cost_n']++;
 					}
 				}
-				$add( $by['channel'], $channel, $net, $units, $profit );
-				$add( $by['payment'], $payment, $net, $units, $profit );
-				$add( $by['seller'], $seller_key, $net, $units, $profit );
-				$add( $by['day'], $day, $net, $units, $profit );
+				$add( $by['channel'], $channel, $net, $units, $profit, $shipping, $net_sales );
+				$add( $by['payment'], $payment, $net, $units, $profit, $shipping, $net_sales );
+				$add( $by['seller'], $seller_key, $net, $units, $profit, $shipping, $net_sales );
+				$add( $by['day'], $day, $net, $units, $profit, $shipping, $net_sales );
 			} elseif ( $is_open ) {
 				$t['pending_n']++;
 				$t['pending'] += $total;
@@ -716,7 +745,7 @@ function dox_pos_history_sales( $from, $to, $seller = 0, $limit = 300, $include_
 					if ( $see ) {
 						$t['profit'] -= $loss;
 						if ( ! isset( $by['day'][ $day ] ) ) {
-							$by['day'][ $day ] = array( 'name' => $day, 'n' => 0, 'units' => 0, 'total' => 0.0, 'profit' => 0.0 );
+							$by['day'][ $day ] = array( 'name' => $day, 'n' => 0, 'units' => 0, 'total' => 0.0, 'net_sales' => 0.0, 'shipping' => 0.0, 'profit' => 0.0 );
 						}
 						$by['day'][ $day ]['profit'] -= $loss;
 					}
@@ -729,10 +758,57 @@ function dox_pos_history_sales( $from, $to, $seller = 0, $limit = 300, $include_
 			}
 		}
 	);
-	$t['avg'] = $t['orders'] ? $t['sold'] / $t['orders'] : 0.0;
-	if ( $see ) {
-		$t['margin'] = dox_pos_margin( $t['profit'], $t['revenue'] );
+	$t['sold']            = round( $t['sold'], 2 );
+	$t['shipping']        = round( $t['shipping'], 2 );
+	$t['net_sales']       = round( $t['net_sales'], 2 );
+	$t['refunded']        = round( $t['refunded'], 2 );
+	$t['refunded_no_out'] = round( $t['refunded_no_out'], 2 );
+	$t['credit_used']     = round( $t['credit_used'], 2 );
+	$t['deposits']        = round( $t['deposits'], 2 );
+	$t['pending']         = round( $t['pending'], 2 );
+	$t['avg']             = $t['orders'] ? round( $t['sold'] / $t['orders'], 2 ) : 0.0;
+	$writeoffs = array();
+	if ( $losses ) {
+		$t['loss'] = round( $t['loss'], 2 );
+		if ( ! $seller && function_exists( 'dox_pos_writeoffs_report' ) ) {
+			$wo                    = dox_pos_writeoffs_report( $range['from'], $range['to'], $include_items, $limit );
+			$t['writeoff']         = $wo['totals']['value'];
+			$t['writeoff_n']       = $wo['totals']['count'];
+			$t['writeoff_units']   = $wo['totals']['units'];
+			$t['writeoff_unknown'] = $wo['totals']['unknown'];
+			if ( $include_items ) {
+				$writeoffs = $wo['items'];
+			}
+			// Las bajas con valor restan de la ganancia del periodo y de su día, igual que las pérdidas de pedidos.
+			if ( $see ) {
+				foreach ( $wo['by_day'] as $day => $w ) {
+					if ( $w['value'] > 0 ) {
+						$t['profit'] -= $w['value'];
+						if ( ! isset( $by['day'][ $day ] ) ) {
+							$by['day'][ $day ] = array( 'name' => $day, 'n' => 0, 'units' => 0, 'total' => 0.0, 'net_sales' => 0.0, 'shipping' => 0.0, 'profit' => 0.0 );
+						}
+						$by['day'][ $day ]['profit'] -= $w['value'];
+					}
+				}
+			}
+		}
+		$t['losses_total'] = round( $t['loss'] + $t['writeoff'], 2 );
 	}
+	if ( $see ) {
+		$t['cost']    = round( $t['cost'], 2 );
+		$t['profit']  = round( $t['profit'], 2 );
+		$t['revenue'] = round( $t['revenue'], 2 );
+		$t['margin']  = dox_pos_margin( $t['profit'], $t['revenue'] );
+	}
+	foreach ( $by as &$group ) {
+		foreach ( $group as &$row ) {
+			$row['total']     = round( $row['total'], 2 );
+			$row['shipping']  = round( $row['shipping'], 2 );
+			$row['net_sales'] = round( $row['net_sales'], 2 );
+			$row['profit']    = round( $row['profit'], 2 );
+		}
+	}
+	unset( $group, $row );
 	$desc = fn( $a, $b ) => $b['total'] <=> $a['total'];
 	usort( $by['channel'], $desc );
 	usort( $by['payment'], $desc );
@@ -748,6 +824,7 @@ function dox_pos_history_sales( $from, $to, $seller = 0, $limit = 300, $include_
 		'by_day'     => array_values( $by['day'] ),
 		'items'      => $items,
 		'count'      => $count,
+		'writeoffs'  => $writeoffs,
 		'costs'      => $see,
 		'losses'     => $losses,
 	);
@@ -757,12 +834,17 @@ function dox_pos_history_sales( $from, $to, $seller = 0, $limit = 300, $include_
  * La caja: cuánto entró cada día y por qué forma de pago, lo que está por cobrar (contraentregas
  * en camino) y lo apartado sin pagar. Un contraentrega cuenta como cobrado al marcarlo entregado.
  *
- * @param string $from            AAAA-MM-DD.
- * @param string $to              AAAA-MM-DD.
- * @param bool   $include_pending False cuando solo se necesitan totales (Panel): evita formatear pedidos pendientes.
+ * @param string    $from              AAAA-MM-DD.
+ * @param string    $to                AAAA-MM-DD.
+ * @param bool      $include_pending   False cuando solo se necesitan totales (Panel): evita formatear pedidos pendientes.
+ * @param bool|null $include_writeoffs Si incluye el listado de bajas (por defecto igual a $include_pending).
+ * @param int       $writeoff_limit    Tope de bajas individuales (0 = todas, para Excel).
  * @return array
  */
-function dox_pos_history_cash( $from, $to, $include_pending = true ) {
+function dox_pos_history_cash( $from, $to, $include_pending = true, $include_writeoffs = null, $writeoff_limit = 300 ) {
+	if ( null === $include_writeoffs ) {
+		$include_writeoffs = $include_pending;
+	}
 	$range     = dox_pos_history_range( $from, $to );
 	$order_ids = dox_pos_history_order_ids( $range );
 	$see       = dox_pos_can_see_costs();
@@ -774,7 +856,7 @@ function dox_pos_history_cash( $from, $to, $include_pending = true ) {
 		$t += array( 'cost' => 0.0, 'profit' => 0.0, 'no_cost_n' => 0 ); // La ganancia del día, con las ventas que tienen costo completo.
 	}
 	if ( $losses ) {
-		$t += array( 'loss' => 0.0, 'writeoff' => 0.0, 'writeoff_units' => 0, 'writeoff_unknown' => 0 ); // Las pérdidas anotadas en las ventas del periodo, y lo dado de baja del inventario.
+		$t += array( 'loss' => 0.0, 'writeoff' => 0.0, 'writeoff_n' => 0, 'writeoff_units' => 0, 'writeoff_unknown' => 0, 'losses_total' => 0.0 ); // Las pérdidas anotadas en las ventas del periodo, y lo dado de baja del inventario.
 	}
 	$pending = array();
 	$titles  = function_exists( 'dox_pos_counter_payments' ) ? wp_list_pluck( dox_pos_counter_payments(), 'title' ) : array();
@@ -786,7 +868,7 @@ function dox_pos_history_cash( $from, $to, $include_pending = true ) {
 			$status  = $o->get_status();
 			$total   = (float) $o->get_total();
 			if ( ! isset( $days[ $day ] ) ) {
-				$days[ $day ] = array( 'day' => $day, 'n' => 0, 'sold' => 0.0, 'cashed' => 0.0, 'methods' => array(), 'cod' => 0.0, 'holds' => 0.0, 'cost' => 0.0, 'profit' => 0.0, 'loss' => 0.0, 'writeoff' => 0.0, 'refunded' => 0.0 );
+				$days[ $day ] = array( 'day' => $day, 'n' => 0, 'sold' => 0.0, 'cashed' => 0.0, 'methods' => array(), 'cod' => 0.0, 'holds' => 0.0, 'cost' => 0.0, 'profit' => 0.0, 'loss' => 0.0, 'writeoff' => 0.0, 'writeoff_units' => 0, 'writeoff_unknown' => 0, 'losses_total' => 0.0, 'refunded' => 0.0 );
 			}
 			if ( in_array( $status, DOX_POS_SOLD, true ) ) {
 				$days[ $day ]['n']++;
@@ -862,7 +944,7 @@ function dox_pos_history_cash( $from, $to, $include_pending = true ) {
 		}
 		$day = $r['day'];
 		if ( ! isset( $days[ $day ] ) ) {
-			$days[ $day ] = array( 'day' => $day, 'n' => 0, 'sold' => 0.0, 'cashed' => 0.0, 'methods' => array(), 'cod' => 0.0, 'holds' => 0.0, 'cost' => 0.0, 'profit' => 0.0, 'loss' => 0.0, 'writeoff' => 0.0, 'refunded' => 0.0 );
+			$days[ $day ] = array( 'day' => $day, 'n' => 0, 'sold' => 0.0, 'cashed' => 0.0, 'methods' => array(), 'cod' => 0.0, 'holds' => 0.0, 'cost' => 0.0, 'profit' => 0.0, 'loss' => 0.0, 'writeoff' => 0.0, 'writeoff_units' => 0, 'writeoff_unknown' => 0, 'losses_total' => 0.0, 'refunded' => 0.0 );
 		}
 		$m                              = '' !== $r['method'] ? $r['method'] : __( 'No payment method', 'dox-pos' );
 		$days[ $day ]['refunded']      += $r['amount'];
@@ -876,19 +958,46 @@ function dox_pos_history_cash( $from, $to, $include_pending = true ) {
 		}
 		$methods[ $m ]['total'] -= $r['amount'];
 	}
-	// Lo dado de baja (dañado, perdido): sale del kardex, al costo que tenía cada unidad ese día.
-	if ( $losses ) {
-		foreach ( dox_pos_writeoffs_by_day( $range['from'], $range['to'] ) as $day => $w ) {
+	// Lo dado de baja (dañado, perdido): sale del kardex, al costo/valor registrado en cada unidad.
+	$writeoffs = array();
+	if ( $losses && function_exists( 'dox_pos_writeoffs_report' ) ) {
+		$wo_rep    = dox_pos_writeoffs_report( $range['from'], $range['to'], (bool) $include_writeoffs, $include_writeoffs ? (int) $writeoff_limit : 0 );
+		$writeoffs = $include_writeoffs ? $wo_rep['items'] : array();
+		foreach ( $wo_rep['by_day'] as $day => $w ) {
 			if ( ! isset( $days[ $day ] ) ) {
-				$days[ $day ] = array( 'day' => $day, 'n' => 0, 'sold' => 0.0, 'cashed' => 0.0, 'methods' => array(), 'cod' => 0.0, 'holds' => 0.0, 'cost' => 0.0, 'profit' => 0.0, 'loss' => 0.0, 'writeoff' => 0.0, 'refunded' => 0.0 );
+				$days[ $day ] = array( 'day' => $day, 'n' => 0, 'sold' => 0.0, 'cashed' => 0.0, 'methods' => array(), 'cod' => 0.0, 'holds' => 0.0, 'cost' => 0.0, 'profit' => 0.0, 'loss' => 0.0, 'writeoff' => 0.0, 'writeoff_units' => 0, 'writeoff_unknown' => 0, 'losses_total' => 0.0, 'refunded' => 0.0 );
 			}
-			$days[ $day ]['writeoff']  += $w['value'];
-			$t['writeoff']             += $w['value'];
-			$t['writeoff_units']       += $w['units'];
-			$t['writeoff_unknown']     += $w['unknown'];
+			$days[ $day ]['writeoff']         += $w['value'];
+			$days[ $day ]['writeoff_units']   += $w['units'];
+			$days[ $day ]['writeoff_unknown'] += $w['unknown'];
+			$t['writeoff']                    += $w['value'];
+			$t['writeoff_n']                  += $w['count'];
+			$t['writeoff_units']              += $w['units'];
+			$t['writeoff_unknown']            += $w['unknown'];
+			if ( $see && $w['value'] > 0 ) {
+				$days[ $day ]['profit'] -= $w['value'];
+				$t['profit']            -= $w['value'];
+			}
 		}
 	}
-	$days = array_filter( $days, fn( $d ) => $d['n'] || abs( $d['cashed'] ) > 0.00001 || $d['holds'] > 0 || $d['refunded'] > 0 || $d['loss'] > 0 || $d['writeoff'] > 0 );
+	foreach ( $days as &$drow ) {
+		$drow['cost']         = round( $drow['cost'], 2 );
+		$drow['profit']       = round( $drow['profit'], 2 );
+		$drow['loss']         = round( $drow['loss'], 2 );
+		$drow['writeoff']     = round( $drow['writeoff'], 2 );
+		$drow['losses_total'] = round( $drow['loss'] + $drow['writeoff'], 2 );
+	}
+	unset( $drow );
+	if ( $see ) {
+		$t['cost']   = round( $t['cost'], 2 );
+		$t['profit'] = round( $t['profit'], 2 );
+	}
+	if ( $losses ) {
+		$t['loss']         = round( $t['loss'], 2 );
+		$t['writeoff']     = round( $t['writeoff'], 2 );
+		$t['losses_total'] = round( $t['loss'] + $t['writeoff'], 2 );
+	}
+	$days = array_filter( $days, fn( $d ) => $d['n'] || abs( $d['cashed'] ) > 0.00001 || $d['holds'] > 0 || $d['refunded'] > 0 || $d['loss'] > 0 || $d['writeoff'] > 0 || $d['writeoff_units'] > 0 );
 	ksort( $days );
 	usort( $methods, fn( $a, $b ) => $b['total'] <=> $a['total'] );
 	return array(
@@ -899,6 +1008,7 @@ function dox_pos_history_cash( $from, $to, $include_pending = true ) {
 		'method_totals' => array_values( $methods ),
 		'days'          => array_values( $days ),
 		'pending'       => array_slice( $pending, 0, 200 ),
+		'writeoffs'     => $writeoffs,
 		'costs'         => $see,
 		'losses'        => $losses,
 	);
@@ -961,13 +1071,17 @@ function dox_pos_history_stock( $a ) {
 		'out'           => $out,
 		'by_reason'     => $by,
 		'costs'         => dox_pos_can_see_costs(),
+		'losses'        => dox_pos_can_see_losses(),
 		'cost_currency' => strtoupper( (string) get_woocommerce_currency() ), // Los costos del kardex se guardan siempre en la moneda base.
 	);
 }
 
 function dox_pos_format_stock_row( $r ) {
-	// El costo por unidad en ese momento (el de compra si fue una entrada), solo para quien administra.
-	$unit = dox_pos_can_see_costs() && isset( $r['unit_cost'] ) && null !== $r['unit_cost'] && '' !== $r['unit_cost'] ? (float) $r['unit_cost'] : null;
+	// El costo por unidad en ese momento (el de compra si fue una entrada; o la pérdida anotada si es una baja, visible para quien ve pérdidas aunque los costos estén apagados).
+	$is_wo    = 'writeoff' === (string) $r['reason'];
+	$can_unit = $is_wo ? dox_pos_can_see_losses() : dox_pos_can_see_costs();
+	$unit     = $can_unit && isset( $r['unit_cost'] ) && null !== $r['unit_cost'] && '' !== $r['unit_cost'] ? (float) $r['unit_cost'] : null;
+	$split    = $is_wo && function_exists( 'dox_pos_writeoff_split_note' ) ? dox_pos_writeoff_split_note( (string) $r['note'] ) : null;
 	return array(
 		'id'           => (int) $r['id'],
 		'date'         => mysql2date( 'd/m H:i', $r['created_at'] ),
@@ -984,6 +1098,9 @@ function dox_pos_format_stock_row( $r ) {
 		'ref'          => (int) $r['ref_id'],
 		'user'         => '' !== (string) $r['user_name'] ? (string) $r['user_name'] : ( (int) $r['user_id'] ? '' : __( 'Automatic', 'dox-pos' ) ),
 		'note'         => (string) $r['note'],
+		'reason_label' => $split ? $split['reason'] : '',
+		'note_body'    => $split ? $split['body'] : '',
+		'piece_label'  => $split ? $split['piece'] : '',
 		'unit_cost'    => $unit,
 		'value'        => null === $unit ? null : round( (int) $r['delta'] * $unit, 2 ), // Lo que vale el movimiento al costo.
 	);
@@ -1014,7 +1131,7 @@ function dox_pos_send_history( $what, $from, $to, $q = '', $product = 0, $kind =
 		$d    = $full ? dox_pos_history_sales( $from, $to, 0, 0 ) : dox_pos_history_sales( '', '', dox_pos_actor_id(), 0 );
 		$file = dox_pos_sales_xlsx( $d );
 	} elseif ( 'caja' === $what ) {
-		$d    = dox_pos_history_cash( $from, $to );
+		$d    = dox_pos_history_cash( $from, $to, true, true, 0 );
 		$file = dox_pos_cash_xlsx( $d );
 	} else {
 		$d    = dox_pos_history_stock( array( 'from' => $from, 'to' => $to, 'q' => $q, 'product' => $product, 'kind' => $kind, 'page' => 1, 'per' => 5000 ) );
@@ -1039,6 +1156,8 @@ function dox_pos_sales_xlsx( $d ) {
 		array( __( 'Channel', 'dox-pos' ), 'channel', 'text', 14 ),
 		array( __( 'Salesperson', 'dox-pos' ), 'seller', 'text', 18 ),
 		array( __( 'Payment', 'dox-pos' ), 'payment', 'text', 16 ),
+		array( __( 'Sales (no shipping)', 'dox-pos' ), 'net_sales', 'money', 18 ),
+		array( __( 'Shipping', 'dox-pos' ), 'shipping', 'money', 13 ),
 		array( __( 'Total', 'dox-pos' ), 'total', 'money', 13 ),
 	);
 	if ( ! empty( $d['losses'] ) ) { // La pérdida anotada en el pedido, si la hay.
@@ -1059,10 +1178,17 @@ function dox_pos_sales_xlsx( $d ) {
 		if ( $sold && isset( $p['net'] ) ) {
 			$p['total'] = $p['net'];
 		}
-		if ( $see && ! $sold ) {
-			$p['cost']   = null; // Una venta anulada o sin pagar no cuenta.
-			$p['profit'] = null;
-			$p['margin'] = null;
+		if ( ! $sold ) {
+			$p['net_sales'] = null; // Una venta anulada o sin pagar no cuenta.
+			$p['shipping']  = null;
+			if ( $see ) {
+				$p['cost']   = null;
+				$p['profit'] = null;
+				$p['margin'] = null;
+			}
+		} else {
+			$p['net_sales'] = $p['net_sales'] ?? null;
+			$p['shipping']  = $p['shipping'] ?? null;
 		}
 		$rows[] = $p;
 	}
@@ -1075,9 +1201,11 @@ function dox_pos_sales_xlsx( $d ) {
 		array( __( 'Day', 'dox-pos' ), 'name', 'text', 26 ),
 		array( __( 'Sales', 'dox-pos' ), 'n', 'int', 10 ),
 		array( __( 'Units', 'dox-pos' ), 'units', 'int', 10 ),
+		array( __( 'Sales (no shipping)', 'dox-pos' ), 'net_sales', 'money', 18 ),
+		array( __( 'Shipping', 'dox-pos' ), 'shipping', 'money', 14 ),
 		array( __( 'Total', 'dox-pos' ), 'total', 'money', 14 ),
 	);
-	$sum = array( 'n', 'units', 'total' );
+	$sum = array( 'n', 'units', 'net_sales', 'shipping', 'total' );
 	if ( $see ) {
 		$cols2[] = array( __( 'Profit', 'dox-pos' ), 'profit', 'money', 14 );
 		$sum[]   = 'profit';
@@ -1085,7 +1213,7 @@ function dox_pos_sales_xlsx( $d ) {
 	$n     = 1;
 	$lines = array();
 	$t     = $d['totals'];
-	$lines[] = dox_pos_xlsx_rows( $cols2, array_map( fn( $x ) => array( 'name' => mysql2date( 'D d/m/Y', $x['name'] . ' 12:00:00' ), 'n' => $x['n'], 'units' => $x['units'], 'total' => $x['total'], 'profit' => $x['profit'] ?? null ), $d['by_day'] ), $n, $sum );
+	$lines[] = dox_pos_xlsx_rows( $cols2, array_map( fn( $x ) => array( 'name' => mysql2date( 'D d/m/Y', $x['name'] . ' 12:00:00' ), 'n' => $x['n'], 'units' => $x['units'], 'net_sales' => $x['net_sales'] ?? 0.0, 'shipping' => $x['shipping'] ?? 0.0, 'total' => $x['total'], 'profit' => $x['profit'] ?? null ), $d['by_day'] ), $n, $sum );
 	foreach ( array( 'by_channel' => __( 'Channel', 'dox-pos' ), 'by_payment' => __( 'Payment method', 'dox-pos' ), 'by_seller' => __( 'Salesperson', 'dox-pos' ) ) as $key => $title ) {
 		if ( ! $d[ $key ] ) {
 			continue;
@@ -1098,31 +1226,68 @@ function dox_pos_sales_xlsx( $d ) {
 	}
 	$n      += 2;
 	$extra   = array(
-		array( 'name' => __( 'Not paid yet (layaways and payments to confirm)', 'dox-pos' ), 'n' => $t['pending_n'], 'units' => null, 'total' => $t['pending'], 'profit' => null ),
-		array( 'name' => __( 'Cancelled orders', 'dox-pos' ), 'n' => $t['cancelled_n'], 'units' => null, 'total' => null, 'profit' => null ),
+		array( 'name' => __( 'Not paid yet (layaways and payments to confirm)', 'dox-pos' ), 'n' => $t['pending_n'], 'units' => null, 'net_sales' => null, 'shipping' => null, 'total' => $t['pending'], 'profit' => null ),
+		array( 'name' => __( 'Cancelled orders', 'dox-pos' ), 'n' => $t['cancelled_n'], 'units' => null, 'net_sales' => null, 'shipping' => null, 'total' => null, 'profit' => null ),
 	);
 	if ( $see ) {
-		$extra[] = array( 'name' => __( 'Sales without a complete cost (not counted in the profit)', 'dox-pos' ), 'n' => $t['no_cost_n'], 'units' => null, 'total' => null, 'profit' => null );
-		$extra[] = array( 'name' => __( 'Margin on sales with a cost', 'dox-pos' ), 'n' => null, 'units' => null, 'total' => null, 'profit' => null === $t['margin'] ? null : $t['margin'] . ' %' );
+		$extra[] = array( 'name' => __( 'Sales without a complete cost (not counted in the profit)', 'dox-pos' ), 'n' => $t['no_cost_n'], 'units' => null, 'net_sales' => null, 'shipping' => null, 'total' => null, 'profit' => null );
+		$extra[] = array( 'name' => __( 'Margin on sales with a cost', 'dox-pos' ), 'n' => null, 'units' => null, 'net_sales' => null, 'shipping' => null, 'total' => null, 'profit' => null === $t['margin'] ? null : $t['margin'] . ' %' );
 	}
-	if ( ! empty( $d['losses'] ) && $t['loss'] > 0 ) {
-		$extra[] = array( 'name' => __( 'Losses noted on the sales', 'dox-pos' ), 'n' => $t['loss_n'], 'units' => null, 'total' => $t['loss'], 'profit' => null );
+	if ( ! empty( $d['losses'] ) ) {
+		if ( $t['loss'] > 0 ) {
+			$extra[] = array( 'name' => __( 'Losses noted on the sales', 'dox-pos' ), 'n' => $t['loss_n'], 'units' => null, 'net_sales' => null, 'shipping' => null, 'total' => $t['loss'], 'profit' => null );
+		}
+		if ( ( $t['writeoff_n'] ?? 0 ) > 0 ) {
+			$extra[] = array( 'name' => __( 'Inventory write-offs (losses)', 'dox-pos' ), 'n' => $t['writeoff_n'], 'units' => $t['writeoff_units'] ?? null, 'net_sales' => null, 'shipping' => null, 'total' => $t['writeoff'] ?? 0.0, 'profit' => null );
+		}
+		if ( $t['loss'] > 0 && ( $t['writeoff_n'] ?? 0 ) > 0 ) {
+			$extra[] = array( 'name' => __( 'Total losses (sales + write-offs)', 'dox-pos' ), 'n' => $t['loss_n'] + $t['writeoff_n'], 'units' => null, 'net_sales' => null, 'shipping' => null, 'total' => $t['losses_total'] ?? round( $t['loss'] + ( $t['writeoff'] ?? 0.0 ), 2 ), 'profit' => null );
+		}
 	}
 	$c       = $cols2;
 	$c[0][0] = __( 'Aside', 'dox-pos' );
 	if ( $see ) {
-		$c[4][2] = 'text'; // El margen va como texto ("43 %").
+		foreach ( $c as &$col ) {
+			if ( 'profit' === $col[1] ) {
+				$col[2] = 'text'; // El margen va como texto ("43 %").
+			}
+		}
+		unset( $col );
 	}
 	$lines[] = dox_pos_xlsx_header( $c, $n );
 	$lines[] = dox_pos_xlsx_rows( $c, $extra, $n );
 	$sheet2  = dox_pos_xlsx_sheet( $cols2, $lines, 1, false, false );
 
-	return dox_pos_xlsx_workbook(
-		array(
-			array( 'name' => __( 'Sales', 'dox-pos' ), 'xml' => $sheet1 ),
-			array( 'name' => __( 'Summary', 'dox-pos' ), 'xml' => $sheet2 ),
-		)
+	$sheets = array(
+		array( 'name' => __( 'Sales', 'dox-pos' ), 'xml' => $sheet1 ),
+		array( 'name' => __( 'Summary', 'dox-pos' ), 'xml' => $sheet2 ),
 	);
+	if ( ! empty( $d['losses'] ) && ! empty( $d['writeoffs'] ) ) {
+		$sheets[] = array( 'name' => __( 'Write-offs', 'dox-pos' ), 'xml' => dox_pos_writeoffs_xlsx_sheet( $d['writeoffs'] ) );
+	}
+	return dox_pos_xlsx_workbook( $sheets );
+}
+
+/**
+ * Hoja de bajas de inventario para los Excel de Ventas y Caja del día.
+ *
+ * @param array $writeoffs Filas de dox_pos_writeoffs_report()['items'].
+ * @return string XML de la hoja.
+ */
+function dox_pos_writeoffs_xlsx_sheet( $writeoffs ) {
+	$cols = array(
+		array( __( 'Date', 'dox-pos' ), 'datetime', 'text', 18 ),
+		array( __( 'Product', 'dox-pos' ), 'name', 'text', 36 ),
+		array( __( 'SKU', 'dox-pos' ), 'sku', 'text', 14 ),
+		array( __( 'Units', 'dox-pos' ), 'units', 'int', 10 ),
+		array( __( 'Loss per unit', 'dox-pos' ), 'unit_cost', 'money', 14 ),
+		array( __( 'Total loss', 'dox-pos' ), 'value', 'money', 14 ),
+		array( __( 'Note', 'dox-pos' ), 'note', 'text', 34 ),
+		array( __( 'Who', 'dox-pos' ), 'user', 'text', 18 ),
+	);
+	$n   = 1;
+	$xml = dox_pos_xlsx_rows( $cols, $writeoffs, $n, array( 'units', 'value' ) );
+	return dox_pos_xlsx_sheet( $cols, array( $xml ), max( 1, $writeoffs ? $n - 1 : $n ) );
 }
 
 /**
@@ -1159,7 +1324,8 @@ function dox_pos_cash_xlsx( $d ) {
 	$sum[]  = 'holds';
 	$rows   = array();
 	foreach ( $d['days'] as $r ) {
-		$row = array( 'day' => mysql2date( 'D d/m/Y', $r['day'] . ' 12:00:00' ), 'n' => $r['n'], 'sold' => $r['sold'], 'cashed' => $r['cashed'], 'cod' => $r['cod'] ? $r['cod'] : null, 'holds' => $r['holds'] ? $r['holds'] : null, 'cost' => $r['cost'] ?? null, 'profit' => $r['profit'] ?? null, 'loss' => ! empty( $r['loss'] ) ? $r['loss'] : null );
+		$day_loss = $r['losses_total'] ?? ( $r['loss'] ?? 0.0 );
+		$row      = array( 'day' => mysql2date( 'D d/m/Y', $r['day'] . ' 12:00:00' ), 'n' => $r['n'], 'sold' => $r['sold'], 'cashed' => $r['cashed'], 'cod' => $r['cod'] ? $r['cod'] : null, 'holds' => $r['holds'] ? $r['holds'] : null, 'cost' => $r['cost'] ?? null, 'profit' => $r['profit'] ?? null, 'loss' => $day_loss > 0 ? $day_loss : null );
 		foreach ( $d['methods'] as $i => $m ) {
 			$row[ 'm' . $i ] = isset( $r['methods'][ $m ] ) ? $r['methods'][ $m ] : null;
 		}
@@ -1188,19 +1354,21 @@ function dox_pos_cash_xlsx( $d ) {
 	$xml2   = dox_pos_xlsx_rows( $cols2, $rows2, $n, array( 'total' ) );
 	$sheet2 = dox_pos_xlsx_sheet( $cols2, array( $xml2 ), max( 1, $rows2 ? $n - 1 : $n ) );
 
-	return dox_pos_xlsx_workbook(
-		array(
-			array( 'name' => __( 'Cash', 'dox-pos' ), 'xml' => $sheet1 ),
-			array( 'name' => __( 'To collect', 'dox-pos' ), 'xml' => $sheet2 ),
-		)
+	$sheets = array(
+		array( 'name' => __( 'Cash', 'dox-pos' ), 'xml' => $sheet1 ),
+		array( 'name' => __( 'To collect', 'dox-pos' ), 'xml' => $sheet2 ),
 	);
+	if ( ! empty( $d['losses'] ) && ! empty( $d['writeoffs'] ) ) {
+		$sheets[] = array( 'name' => __( 'Write-offs', 'dox-pos' ), 'xml' => dox_pos_writeoffs_xlsx_sheet( $d['writeoffs'] ) );
+	}
+	return dox_pos_xlsx_workbook( $sheets );
 }
 
 /**
  * Los movimientos: cada fila del kardex, y el resumen por motivo.
  */
 function dox_pos_stock_xlsx( $d ) {
-	$see  = dox_pos_can_see_costs();
+	$see  = dox_pos_can_see_costs() || ( dox_pos_can_see_losses() && ! empty( array_filter( (array) ( $d['items'] ?? array() ), fn( $r ) => null !== ( $r['unit_cost'] ?? null ) ) ) );
 	$cols = array(
 		array( __( 'When', 'dox-pos' ), 'datetime', 'text', 16 ),
 		array( __( 'SKU', 'dox-pos' ), 'sku', 'text', 13 ),
@@ -1209,8 +1377,8 @@ function dox_pos_stock_xlsx( $d ) {
 		array( __( 'Change', 'dox-pos' ), 'delta', 'int', 9 ),
 		array( __( 'After', 'dox-pos' ), 'after', 'int', 9 ),
 	);
-	if ( $see ) { // El costo por unidad en ese momento y lo que vale el movimiento.
-		$cols[] = array( __( 'Unit cost', 'dox-pos' ), 'unit_cost', 'money', 13 );
+	if ( $see ) { // El costo por unidad en ese momento (o la pérdida por unidad en bajas si costos está apagado).
+		$cols[] = array( dox_pos_can_see_costs() ? __( 'Unit cost', 'dox-pos' ) : __( 'Loss per unit', 'dox-pos' ), 'unit_cost', 'money', 14 );
 		$cols[] = array( __( 'Value', 'dox-pos' ), 'value', 'money', 14 );
 	}
 	$cols[] = array( __( 'Reason', 'dox-pos' ), 'label', 'text', 24 );

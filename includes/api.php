@@ -123,6 +123,29 @@ function dox_pos_register_routes() {
 		)
 	);
 	register_rest_route( $ns, '/writeoffs', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_write_off', 'permission_callback' => $perm ) ); // Dar de baja lo dañado o perdido (solo quien ve pérdidas).
+	register_rest_route(
+		$ns,
+		'/writeoffs/(?P<id>\d+)',
+		array(
+			'methods'             => WP_REST_Server::CREATABLE,
+			'callback'            => 'dox_pos_rest_write_off_update',
+			'permission_callback' => $perm,
+			'args'                => array(
+				'id'   => array(
+					'required'          => true,
+					'validate_callback' => fn( $v ) => is_numeric( $v ) && (int) $v > 0,
+				),
+				'cost' => array(
+					'required'          => false,
+					'validate_callback' => fn( $v ) => null === $v || is_scalar( $v ),
+				),
+				'note' => array(
+					'required'          => false,
+					'validate_callback' => fn( $v ) => null === $v || is_scalar( $v ),
+				),
+			),
+		)
+	); // Poner o corregir el valor de pérdida de una baja ya registrada.
 	register_rest_route( $ns, '/entries/(?P<id>\d+)/cancel', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_cancel_entry', 'permission_callback' => $perm ) );
 	register_rest_route( $ns, '/entries/(?P<id>\d+)/labels', array( 'methods' => WP_REST_Server::READABLE, 'callback' => 'dox_pos_rest_entry_labels', 'permission_callback' => $perm ) );
 

@@ -268,8 +268,14 @@ function dox_pos_stock_changed( $product ) {
 		$GLOBALS['dox_pos_stock_last'][ $id ] = $key;
 		$ctx  = dox_pos_stock_guess_context( $creating );
 		$user = dox_pos_actor();
-		// El costo por unidad en este momento: el de compra si es una entrada que lo trae; si no, el del producto.
-		$unit = isset( $ctx['costs'][ $id ] ) ? (float) $ctx['costs'][ $id ] : dox_pos_product_cost( $product );
+		// El costo por unidad en este momento: si el contexto trajo un valor explícito (incluyendo 0/null para "sin valor" en una baja), se respeta sin caer al costo del producto.
+		$ctx_costs = is_array( $ctx['costs'] ?? null ) ? $ctx['costs'] : array();
+		if ( array_key_exists( $id, $ctx_costs ) ) {
+			$raw_u = $ctx_costs[ $id ];
+			$unit  = null !== $raw_u && (float) $raw_u > 0 ? (float) $raw_u : null;
+		} else {
+			$unit = dox_pos_product_cost( $product );
+		}
 		global $wpdb;
 		$wpdb->insert(
 			dox_pos_stock_log_table(),

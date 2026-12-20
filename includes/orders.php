@@ -233,7 +233,11 @@ function dox_pos_apply_backdate( $order, $backdate, $user ) {
 	$order->update_meta_data( '_dox_pos_backdated', array( 'entered' => $now->getTimestamp(), 'user' => (int) $user->ID, 'reason' => $backdate['reason'] ) );
 	$order->save();
 	// Las cifras de días pasados y lo más vendido se guardan una hora: esta venta cae en un día ya cerrado, así que se rehacen.
-	update_option( 'dox_pos_dash_ver', (int) get_option( 'dox_pos_dash_ver', 0 ) + 1, false );
+	if ( function_exists( 'dox_pos_bump_dash_ver' ) ) {
+		dox_pos_bump_dash_ver();
+	} else {
+		update_option( 'dox_pos_dash_ver', (int) get_option( 'dox_pos_dash_ver', 0 ) + 1, false );
+	}
 	// Y Pedidos la sigue enseñando aunque por su fecha ya no esté entre las más recientes (ver dox_pos_list_orders).
 	$recent = array_filter( (array) get_option( 'dox_pos_recent_backdated', array() ), fn( $t ) => (int) $t > $now->getTimestamp() - 7 * DAY_IN_SECONDS );
 	$recent[ $order->get_id() ] = $now->getTimestamp();
@@ -249,6 +253,49 @@ function dox_pos_apply_backdate( $order, $backdate, $user ) {
 			esc_html( $backdate['reason'] ) // La nota se pinta como HTML; la caja la lee con html_entity_decode.
 		)
 	);
+}
+
+add_action( 'woocommerce_order_status_changed', 'dox_pos_dash_ver_on_order_status', 20, 4 );
+/**
+ * Sube dox_pos_dash_ver cuando cambia el estado de un pedido del POS o de un día anterior
+ * (no en pedidos web de hoy, para no escribir en wp_options con alto tráfico de checkout).
+ *
+ * @param int           $order_id Pedido.
+ * @param string        $from     Estado anterior.
+ * @param string        $to       Estado nuevo.
+ * @param WC_Order|null $order    Objeto pedido si WooCommerce lo pasó.
+ */
+function dox_pos_dash_ver_on_order_status( $order_id, $from, $to, $order = null ) {
+	if ( $from === $to || ! function_exists( 'dox_pos_bump_dash_ver' ) ) {
+		return;
+	}
+	$order = $order instanceof WC_Order ? $order : wc_get_order( (int) $order_id );
+	if ( ! $order instanceof WC_Order ) {
+		return;
+	}
+	$today  = wp_date( 'Y-m-d' );
+	$dt     = $order->get_date_created();
+	$day    = $dt ? $dt->date_i18n( 'Y-m-d' ) : $today;
+	$is_pos = DOX_POS_VIA === $order->get_created_via();
+	if ( $day < $today || $is_pos ) {
+		dox_pos_bump_dash_ver();
+	}
+}
+
+add_action( 'woocommerce_order_refunded', 'dox_pos_dash_ver_on_refund', 20, 1 );
+/**
+ * Sube dox_pos_dash_ver cuando un pedido recibe un reembolso (incluye devoluciones desde WooCommerce Admin).
+ *
+ * @param int $order_id Pedido.
+ */
+function dox_pos_dash_ver_on_refund( $order_id ) {
+	if ( ! function_exists( 'dox_pos_bump_dash_ver' ) ) {
+		return;
+	}
+	$order = wc_get_order( (int) $order_id );
+	if ( $order instanceof WC_Order ) {
+		dox_pos_bump_dash_ver();
+	}
 }
 
 /**
@@ -309,7 +356,8 @@ function dox_pos_create_order( $data, $hold ) {
 			if ( is_wp_error( $dep ) ) {
 				$out['deposit_error'] = $dep->get_error_message();
 			} else {
-				$out = dox_pos_order_response( wc_get_order( (int) $out['order']['id'] ), true );
+				$fresh_ord = wc_get_order( (int) $out['order']['id'] );
+				$out       = dox_pos_order_response( $fresh_ord, $fresh_ord instanceof WC_Order ? dox_pos_layaway_open( $fresh_ord ) : true );
 			}
 		}
 		return $out;
@@ -763,6 +811,13 @@ function dox_pos_create_order_locked( $data, $hold ) {
 				$order->update_status( 'completed', __( 'Handed over at the counter.', 'dox-pos' ) ); // Se lo llevó puesto: no queda "por enviar".
 			} finally {
 				remove_filter( 'woocommerce_email_enabled_customer_processing_order', '__return_false' );
+			}
+			// Aviso propio para ventas terminadas en el Mostrador (el Pro lo usa para abrir el cajón de efectivo).
+			// Nunca debe abortar la respuesta de una venta ya completada si un añadido falla.
+			try {
+				do_action( 'dox_pos_counter_sale_done', $order );
+			} catch ( Throwable $e ) {
+				error_log( 'Dox POS counter_sale_done: ' . $e->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
 			}
 		} else {
 			$order->payment_complete();
@@ -1252,7 +1307,7 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 				if ( ! $caja || ! $order->has_status( array( 'on-hold', 'pending', 'failed' ) ) || ( dox_pos_is_layaway( $order ) && ! dox_pos_layaway_open( $order ) ) ) {
 					return new WP_Error( 'dox_pos_estado', __( 'That order is no longer on layaway.', 'dox-pos' ) );
 				}
-				$ok = dox_pos_layaway_refund_check( $extra );
+				$ok = dox_pos_layaway_refund_check( $extra, $order );
 				if ( is_wp_error( $ok ) ) {
 					return $ok;
 				}
@@ -1299,6 +1354,9 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 				if ( $order->has_status( array( 'cancelled', 'refunded' ) ) ) {
 					return new WP_Error( 'dox_pos_estado', __( 'That order was already cancelled.', 'dox-pos' ) );
 				}
+				if ( (float) $order->get_total_refunded() > 0 || ! empty( $order->get_refunds() ) || (bool) $order->get_meta( '_dox_pos_return_reversed' ) || ( function_exists( 'dox_pos_order_layaway_deposits_refunded' ) && dox_pos_order_layaway_deposits_refunded( $order ) > 0 ) ) {
+					return new WP_Error( 'dox_pos_reembolsado', __( 'This order already has a refund and cannot be cancelled. Process a return for the remaining items instead.', 'dox-pos' ) );
+				}
 				// El rol Caja anula lo abierto de la caja; lo enviado/entregado y los pedidos web ya pagados, solo quien administra.
 				if ( ! $boss && ( ! $order->has_status( array( 'pending', 'on-hold', 'failed', 'processing' ) ) || ( ! $caja && $order->has_status( 'processing' ) && 'cod' !== $order->get_payment_method() ) ) ) {
 					return new WP_Error( 'dox_pos_permiso', __( 'Only administrators and shop managers can cancel an order that was already shipped or delivered.', 'dox-pos' ) );
@@ -1315,7 +1373,7 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 				}
 				$layaway = $caja && dox_pos_is_layaway( $order );
 				if ( $layaway ) {
-					$ok = dox_pos_layaway_refund_check( $extra );
+					$ok = dox_pos_layaway_refund_check( $extra, $order );
 					if ( is_wp_error( $ok ) ) {
 						return $ok;
 					}
@@ -1353,6 +1411,9 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 					}
 				}
 				$order->save();
+				if ( function_exists( 'dox_pos_bump_dash_ver' ) ) {
+					dox_pos_bump_dash_ver();
+				}
 				break;
 			case 'photo':
 				// Poner o cambiar la foto de lo que se vendió sin producto (un personalizado) después de la venta.
@@ -1636,6 +1697,23 @@ function dox_pos_order_line_name( $item ) {
 		}
 	}
 	return $name;
+}
+
+if ( ! function_exists( 'dox_pos_order_units' ) ) {
+	/**
+	 * Las unidades que se llevó la clienta: las de cada línea menos las que devolvió (por dinero o al saldo).
+	 * Vive en un archivo siempre cargado porque lo usan también format_order() y credit.php.
+	 *
+	 * @param WC_Order $order El pedido.
+	 * @return int
+	 */
+	function dox_pos_order_units( $order ) {
+		$u = 0;
+		foreach ( $order->get_items() as $id => $item ) {
+			$u += max( 0, (int) $item->get_quantity() - abs( (int) $order->get_qty_refunded_for_item( $id ) ) );
+		}
+		return $u;
+	}
 }
 
 /**
@@ -2155,7 +2233,18 @@ function dox_pos_order_detail( $id ) {
 		&& in_array( $order->get_status(), array( 'processing', 'enviado', 'completed' ), true )
 		&& ! ( 'cod' === $order->get_payment_method() && ! $order->has_status( 'completed' ) )
 		&& ! $order->get_meta( '_dox_pos_return_reversed' );
-	$rem_refund     = $can_move_order ? round( (float) $order->get_remaining_refund_amount(), $dec ) : 0.0;
+	$rem_refund = 0.0;
+	if ( $can_move_order ) {
+		$rem_refund = max( 0.0, round( (float) $order->get_remaining_refund_amount(), $dec ) );
+		if ( function_exists( 'dox_pos_order_layaway_deposits' ) && dox_pos_order_layaway_deposits( $order ) > 0 && function_exists( 'dox_pos_layaway_refundable_deposits' ) ) {
+			$ord_cur = strtoupper( (string) $order->get_currency() );
+			foreach ( dox_pos_layaway_refundable_deposits( $order ) as $ld ) {
+				if ( '' === $ord_cur || '' === $ld['currency'] || $ld['currency'] === $ord_cur ) {
+					$rem_refund = round( $rem_refund + $ld['amount'], $dec );
+				}
+			}
+		}
+	}
 	$order_cur      = $can_move_order && function_exists( 'dox_pos_credit_currency' ) ? dox_pos_credit_currency( $order->get_id() ) : '';
 	$bal_cache      = array();
 	// Lo devuelto: en dinero (el Mostrador o saldo pasado a dinero) o al saldo a favor.
@@ -2194,7 +2283,7 @@ function dox_pos_order_detail( $id ) {
 		$returns[] = array(
 			'id'           => (int) $r->get_id(),
 			'date'         => $r->get_date_created() ? $r->get_date_created()->date_i18n( 'd/m H:i' ) : '',
-			'amount'       => (float) $r->get_amount(),
+			'amount'       => round( (float) $r->get_amount() + (float) $r->get_meta( '_dox_pos_deps_refunded' ), $dec ),
 			'credit'       => $credit_val,
 			'fee'          => '' !== (string) $r->get_meta( '_dox_pos_credit_fee' ) ? (float) $r->get_meta( '_dox_pos_credit_fee' ) : null,
 			'units'        => array_sum( array_map( fn( $i ) => abs( (int) $i->get_quantity() ), $r->get_items() ) ),

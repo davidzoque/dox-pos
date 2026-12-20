@@ -225,6 +225,11 @@ function dox_pos_counter_only_allows( $request ) {
 	if ( ! dox_pos_counter_on() ) {
 		return false; // Con el Mostrador apagado, quien solo cobra en él no tiene nada que hacer en la caja.
 	}
+	// Con el bloqueo de PIN activo y sin desbloquear, fallar cerrado (solo /ping; el Pro abre sus rutas de desbloqueo).
+	if ( apply_filters( 'dox_pos_counter_pin_active', false ) && ! apply_filters( 'dox_pos_counter_pin_unlocked', false ) ) {
+		$ok = 'GET' === $method && '/ping' === $route;
+		return (bool) apply_filters( 'dox_pos_counter_only_allows', $ok, $route, $method, $request );
+	}
 	if ( 'GET' === $method ) {
 		$ok = (bool) preg_match( '#^/(search|top|orders|credit|ping|counter/(scan|shift|order))$#', $route ); // credit: el saldo de la clienta, para cobrar con él.
 	} elseif ( '/orders' === $route ) {

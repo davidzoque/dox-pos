@@ -11,6 +11,7 @@
 	if (!app || !form || !prev) return;
 	const $ = (s, el) => (el || app).querySelector(s);
 	const $$ = (s, el) => Array.from((el || app).querySelectorAll(s));
+	const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
 
 	const ICON = {
 		check: '<path d="M20 6 9 17l-5-5"/>',
@@ -671,9 +672,9 @@
 		const key = "c" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 		const row = document.createElement("div");
 		row.className = "dp-carrier dp-row is-new";
-		row.innerHTML = '<input type="text" class="dp-input" data-k="name" name="dox_pos_sales[carriers][' + key + '][name]" placeholder="' + (i18n.carrierName || "Transportadora") + '" aria-label="' + (i18n.carrierName || "Transportadora") + '">' +
-			'<input type="text" class="dp-input" data-k="url" name="dox_pos_sales[carriers][' + key + '][url]" placeholder="https://… {tracking}" aria-label="' + (i18n.carrierUrl || "Enlace de rastreo") + '" inputmode="url" autocomplete="off">' +
-			'<button type="button" class="dp-carrier-x" aria-label="' + (i18n.remove || "Quitar") + '">' + icon("x") + "</button>";
+		row.innerHTML = '<input type="text" class="dp-input" data-k="name" name="dox_pos_sales[carriers][' + key + '][name]" placeholder="' + esc(i18n.carrierName || "Transportadora") + '" aria-label="' + esc(i18n.carrierName || "Transportadora") + '">' +
+			'<input type="text" class="dp-input" data-k="url" name="dox_pos_sales[carriers][' + key + '][url]" placeholder="https://… {tracking}" aria-label="' + esc(i18n.carrierUrl || "Enlace de rastreo") + '" inputmode="url" autocomplete="off">' +
+			'<button type="button" class="dp-carrier-x" aria-label="' + esc(i18n.remove || "Quitar") + '">' + icon("x") + "</button>";
 		row.querySelector("[data-k='name']").value = name || "";
 		row.querySelector("[data-k='url']").value = url || "";
 		carriersBox.appendChild(row);

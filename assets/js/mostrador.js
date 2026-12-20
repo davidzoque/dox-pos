@@ -41,6 +41,7 @@
 		quote: null,     // el total que dio la tienda (con impuestos), y para qué venta
 		quoteKey: "",
 		ocupado: false,
+		cobrando: false, // candado de cobro activo: evita doble cobro y mutar líneas mientras se cobra
 		rapidos: C.quick || [],
 		saldo: null,     // el saldo a favor de la clienta del teléfono escrito: {key, name, balance}
 		usar: 0,         // cuánto de ese saldo paga esta venta
@@ -81,6 +82,7 @@
 
 	// ---------- la venta ----------
 	function añadir(vid) {
+		if (m.cobrando || m.ocupado) return false;
 		const d = m.vars[vid];
 		if (!d) return false;
 		if (libres(d.v) < 1) {
@@ -126,6 +128,7 @@
 				'<span class="v">' + dinero(l.n * d.v.price) + "</span>";
 			li.querySelectorAll(".qty button").forEach((b) => {
 				b.onclick = () => {
+					if (m.cobrando || m.ocupado) return;
 					const delta = +b.dataset.d;
 					if (delta > 0 && libres(d.v) < 1) { pitar(false); toast(__("There are no more units of this one.", "dox-pos")); return; }
 					l.n += delta;
@@ -149,12 +152,14 @@
 	function totalLocal() { const s = sub(), d = descMonto(); return { subtotal: s, discount: d, tax: 0, total: Math.max(0, s - d) }; }
 	async function cotizar() {
 		if (!C.taxes || !m.lineas.length) return totalLocal();
-		const k = claveVenta();
-		if (m.quote && m.quoteKey === k) return m.quote;
-		const q = await post("counter/quote", { lines: lineasPayload(), discount: descMonto() });
-		const out = { subtotal: +q.subtotal, discount: +q.discount, tax: +q.tax, total: +q.total };
-		if (k === claveVenta()) { m.quote = out; m.quoteKey = k; }
-		return out;
+		for (let intento = 0; intento < 3; intento++) {
+			const k = claveVenta();
+			if (m.quote && m.quoteKey === k) return m.quote;
+			const q = await post("counter/quote", { lines: lineasPayload(), discount: descMonto() });
+			const out = { subtotal: +q.subtotal, discount: +q.discount, tax: +q.tax, total: +q.total };
+			if (k === claveVenta()) { m.quote = out; m.quoteKey = k; return out; }
+		}
+		return null;
 	}
 	// ---------- el saldo a favor: se mira al escribir el teléfono y se usa como parte del pago ----------
 	let saldoTimer = 0, saldoPedido = "", docAuto = "";
@@ -233,11 +238,12 @@
 		if (cr) h += "<div><span>" + esc(__("Paid with store credit", "dox-pos")) + "</span><span>−" + dinero(cr) + "</span></div>";
 		h += '<div class="tot"><span>' + esc(cr ? __("To pay", "dox-pos") : __("Total", "dox-pos")) + "</span><span>" + (t ? dinero(t.total - cr) : "…") + "</span></div>";
 		$("#m-sum").innerHTML = h;
-		const vacio = !m.lineas.length || m.ocupado;
+		const vacio = !m.lineas.length || m.ocupado || m.cobrando;
 		["#m-efectivo", "#m-tarjeta", "#m-otro"].forEach((s2) => { $(s2).disabled = vacio; });
-		$("#m-desc").disabled = !m.lineas.length;
-		$("#m-vaciar").disabled = !m.lineas.length;
-		if ($("#m-vaciar2")) $("#m-vaciar2").disabled = !m.lineas.length;
+		$("#m-desc").disabled = vacio;
+		$("#m-vaciar").disabled = vacio;
+		if ($("#m-vaciar2")) $("#m-vaciar2").disabled = vacio;
+		if ($("#m-espera")) $("#m-espera").disabled = m.ocupado || m.cobrando;
 		// Barra inferior flotante del Mostrador en celular: igual que en Vender (y si está vacía pero hay ventas en espera, permite retomarlas).
 		const cesta = $("#m-cesta");
 		if (cesta) {
@@ -262,7 +268,7 @@
 		}
 		if (C.taxes && m.lineas.length && !t) {
 			clearTimeout(cotTimer);
-			cotTimer = setTimeout(() => { cotizar().then(pintarSum).catch((e) => { if (e.message !== "sesion") $("#m-sum").querySelector(".tot span:last-child").textContent = "?"; }); }, 200);
+			cotTimer = setTimeout(() => { cotizar().then((res) => { if (res) pintarSum(); }).catch((e) => { if (e.message !== "sesion") $("#m-sum").querySelector(".tot span:last-child").textContent = "?"; }); }, 200);
 		}
 		// La venta tal como va, para la pantalla del cliente del Pro (ya con el formato de la moneda).
 		D.emit("mostrador:carrito", {
@@ -292,7 +298,12 @@
 	function estadoListo() {
 		estado('<span><span class="ok">● ' + esc(__("Scanner ready:", "dox-pos")) + "</span> " + esc(__("scan the barcode, there is no need to tap anything", "dox-pos")) + "</span><span class=\"tecla\"><kbd>F2</kbd> " + esc(__("search", "dox-pos")) + "</span>");
 	}
+	const modalAbierto = () => !$("#modal").hidden && !$("#modal").classList.contains("out");
 	async function escanear(code) {
+		if (m.cobrando || m.ocupado || modalAbierto()) {
+			if (m.cobrando || m.ocupado) { $("#m-q").value = ""; pitar(false); }
+			return;
+		}
 		code = String(code || "").trim();
 		if (!code) return;
 		$("#m-q").value = "";
@@ -300,6 +311,7 @@
 		if (/^DOXPOS-\d+$/i.test(code)) { devolucion(code); return; } // El código de un ticket: su devolución.
 		try {
 			const r = await api("counter/scan?code=" + encodeURIComponent(code));
+			if (m.cobrando || m.ocupado || modalAbierto()) return;
 			if (!r.item) throw new Error("codigo");
 			recordar(r.item);
 			if (r.vid) { añadir(r.vid); estadoListo(); return; }
@@ -424,12 +436,16 @@
 			const b = document.createElement("button");
 			b.type = "button";
 			b.className = "rap";
-			const precios = p.variations.map((v) => v.price);
-			const min = Math.min.apply(null, precios), max = Math.max.apply(null, precios);
+			const vars = Array.isArray(p.variations) ? p.variations : [];
+			const precios = vars.map((v) => v.price).filter((x) => Number.isFinite(+x));
+			const min = precios.length ? Math.min.apply(null, precios) : (+p.price || 0);
+			const max = precios.length ? Math.max.apply(null, precios) : min;
 			b.innerHTML = '<span class="n">' + esc(p.name) + '</span><span class="p">' + (min === max ? dinero(min) : dinero(min) + " – " + dinero(max)) + "</span>";
+			b.disabled = !vars.length;
 			b.prepend(miniatura(p));
 			b.onclick = () => {
-				if (p.variations.length === 1) { añadir(p.variations[0].id); enfocar(); return; }
+				if (m.cobrando || m.ocupado || !vars.length) return;
+				if (vars.length === 1) { añadir(vars[0].id); enfocar(); return; }
 				m.res = [p];
 				m.abierto = p.id;
 				pintarResultados();
@@ -455,15 +471,19 @@
 			lista.forEach((p, i) => ul.appendChild(fila(p, () => { lista.splice(i, 1); pintarSel(); }, __("Remove", "dox-pos"))));
 		};
 		pintarSel();
-		let t = 0;
+		let t = 0, cerrado = false, busSeq = 0, guardando = false;
+		alCerrarModal(() => { cerrado = true; clearTimeout(t); });
 		$("#mr-q").addEventListener("input", () => {
 			clearTimeout(t);
 			t = setTimeout(async () => {
-				const q = $("#mr-q").value.trim();
-				const ul = $("#mr-res");
+				const inp = $("#mr-q"), ul = $("#mr-res");
+				if (cerrado || !inp || !ul) return;
+				const q = inp.value.trim();
 				if (q.length < 2) { ul.innerHTML = ""; return; }
+				const seq = ++busSeq;
 				try {
 					const d = await api("search?q=" + encodeURIComponent(q));
+					if (cerrado || seq !== busSeq || !ul.isConnected) return;
 					ul.innerHTML = "";
 					d.items.slice(0, 8).forEach((p) => ul.appendChild(fila(p, () => {
 						if (lista.some((x) => x.id === p.id)) return;
@@ -476,6 +496,10 @@
 		});
 		$("#m-no").onclick = () => cerrarModal(false);
 		$("#mr-ok").onclick = async () => {
+			if (guardando) return;
+			guardando = true;
+			const okBtn = $("#mr-ok");
+			if (okBtn) okBtn.disabled = true;
 			try {
 				const d = await post("counter/quick", { ids: lista.map((p) => p.id) });
 				m.rapidos = d.items || [];
@@ -484,6 +508,8 @@
 				cerrarModal(true);
 				toast(__("Buttons saved.", "dox-pos"));
 			} catch (e) {
+				guardando = false;
+				if (okBtn && okBtn.isConnected) okBtn.disabled = false;
 				if (e.message !== "sesion") toast(e.message);
 			}
 		};
@@ -501,11 +527,19 @@
 		toast(__("Sale on hold. Tap “On hold” to pick it up again.", "dox-pos"));
 	}
 	function retomar(id) {
+		if (m.cobrando || m.ocupado) return;
 		const lista = leer(MEM_ESPERA, []);
 		const i = lista.findIndex((x) => x.id === id);
 		if (i < 0) return;
 		const v = lista.splice(i, 1)[0];
 		guardar(MEM_ESPERA, lista);
+		clearTimeout(saldoTimer);
+		saldoSeq++;
+		saldoPedido = "";
+		m.saldo = null;
+		m.usar = 0;
+		m.credito = 0;
+		soltarDocAuto();
 		Object.keys(v.vars || {}).forEach((k) => { if (v.vars[k]) m.vars[k] = v.vars[k]; });
 		m.lineas = (v.lineas || []).filter((l) => m.vars[l.vid]);
 		m.desc = v.desc || { tipo: "$", valor: 0 };
@@ -513,9 +547,12 @@
 		$("#m-tel").value = v.tel || "";
 		if ($("#m-doc")) $("#m-doc").value = v.doc || "";
 		m.quote = null;
+		m.quoteKey = "";
 		pintar();
+		if (v.tel) buscarSaldo();
 	}
 	function verEspera() {
+		if (m.cobrando || m.ocupado) return;
 		if (m.lineas.length) { aparcar(); return; }
 		const lista = leer(MEM_ESPERA, []);
 		if (!lista.length) { toast(__("There are no sales on hold.", "dox-pos")); return; }
@@ -530,7 +567,7 @@
 
 	// ---------- descuento ----------
 	function descuento() {
-		if (!m.lineas.length) return;
+		if (m.cobrando || m.ocupado || !m.lineas.length) return;
 		const tope = cfg.discount_max; // null: sin tope; 0: sin descuentos.
 		if (tope === 0) { toast(__("Your user cannot give discounts.", "dox-pos")); return; }
 		const t = m.desc.tipo;
@@ -605,7 +642,12 @@
 			$("#m-no").onclick = () => cerrarModal(false);
 			$("#ma-f").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("#ma-ok").click(); } });
 			$("#ma-f").select();
+			let abriendo = false;
 			$("#ma-ok").onclick = async () => {
+				if (abriendo) return;
+				abriendo = true;
+				const okBtn = $("#ma-ok");
+				if (okBtn) okBtn.disabled = true;
 				try {
 					const d = await post("counter/shift/open", { float: num($("#ma-f").value) });
 					m.shift = d.shift;
@@ -615,6 +657,8 @@
 					toast(__("Till open. You can charge now.", "dox-pos"));
 					resolve(true);
 				} catch (e) {
+					abriendo = false;
+					if (okBtn && okBtn.isConnected) okBtn.disabled = false;
 					if (e.message !== "sesion") toast(e.message);
 				}
 			};
@@ -645,11 +689,12 @@
 		const ciego = !!r.blind;
 		const arriba = ciego ? '<p class="mp">' + esc(__("Count all the cash in the drawer, float included, and write the total. You will see whether it matches when you close.", "dox-pos")) + "</p>" : resumenHtml(r);
 		modal("<h3>" + esc(__("Close the till", "dox-pos")) + "</h3>" + arriba + '<div class="field recibe"><label for="mz-c">' + esc(__("Cash counted in the drawer", "dox-pos")) + '</label><input id="mz-c" inputmode="' + IM + '" autocomplete="off" placeholder="0"></div><div class="cambio falta" id="mz-dif"></div><input id="mz-n" autocomplete="off" placeholder="' + esc(__("Note (optional): why it is short or over", "dox-pos")) + '"><div class="fila" style="margin-top:14px"><button type="button" class="go alt" id="m-no">' + esc(__("Back", "dox-pos")) + '</button><button type="button" class="go" id="mz-ok" disabled>' + esc(__("Close the till", "dox-pos")) + "</button></div>", "cobro");
+		let cerrando = false;
 		const repintar = () => {
-			const v = $("#mz-c").value.trim(), box = $("#mz-dif");
-			$("#mz-ok").disabled = !v;
+			const v = $("#mz-c").value.trim(), box = $("#mz-dif"), okNum = /^[\d\s.,]+$/.test(v) && /\d/.test(v);
+			$("#mz-ok").disabled = cerrando || !okNum;
 			if (ciego) { box.hidden = true; return; }
-			if (!v) { box.className = "cambio falta"; box.innerHTML = "<span>" + esc(__("Count the drawer", "dox-pos")) + "</span><b></b>"; return; }
+			if (!okNum) { box.className = "cambio falta"; box.innerHTML = "<span>" + esc(__("Count the drawer", "dox-pos")) + "</span><b></b>"; return; }
 			const d = redondear(num(v) - (r.expected || 0));
 			box.className = "cambio" + (d ? " falta" : "");
 			box.innerHTML = "<span>" + esc(d === 0 ? __("It matches", "dox-pos") : d > 0 ? __("Over", "dox-pos") : __("Short", "dox-pos")) + "</span><b>" + dinero(Math.abs(d)) + "</b>";
@@ -659,6 +704,10 @@
 		$("#m-no").onclick = () => cerrarModal(false);
 		repintar();
 		$("#mz-ok").onclick = async () => {
+			if (cerrando) return;
+			cerrando = true;
+			const okBtn = $("#mz-ok");
+			if (okBtn) okBtn.disabled = true;
 			try {
 				const d = await post("counter/shift/close", { counted: num($("#mz-c").value), note: $("#mz-n").value.trim() });
 				m.shift = null;
@@ -668,6 +717,8 @@
 				$("#m-no").onclick = () => cerrarModal(true);
 				$("#mt-print").onclick = async () => { if (!(await aImpresora({ tipo: "cierre", shift: z.id }))) imprimir(cierreHtml(z, d.store || {}), d.store); };
 			} catch (e) {
+				cerrando = false;
+				if ($("#mz-c") && $("#mz-ok")) repintar();
 				if (e.message !== "sesion") toast(e.message);
 			}
 		};
@@ -695,6 +746,7 @@
 		const imgs = Array.prototype.slice.call(doc.images);
 		Promise.all(imgs.map((i) => (i.complete ? 0 : new Promise((ok) => { i.onload = i.onerror = ok; })))).then(() => {
 			setTimeout(() => {
+				if (!f.isConnected || !f.contentWindow) return;
 				f.contentWindow.addEventListener("afterprint", () => setTimeout(() => f.remove(), 1000)); // Antes de print(): en Chrome print() espera y el aviso llega dentro.
 				try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { toast(__("The browser did not let the receipt print.", "dox-pos")); }
 				// El foco vuelve a la caja: si se queda en el marco, el lector y las teclas no llegan.
@@ -738,10 +790,12 @@
 	async function totalParaCobrar() {
 		if (!m.lineas.length || m.ocupado) return null;
 		if (faltaDocumento()) return null; // Antes de abrir el cobro o pasar la tarjeta por el lector.
-		if (!(await permitido())) return null;
-		if (!(await asegurarCaja())) return null;
 		try {
+			if (!(await permitido())) return null;
+			if (!(await asegurarCaja())) return null;
+			if (!m.lineas.length) return null;
 			const t = await cotizar();
+			if (!t || !m.lineas.length) { if (!t) toast(__("The sale changed while calculating the total. Try charging again.", "dox-pos")); return null; }
 			const telActual = $("#m-tel") ? $("#m-tel").value.trim() : "";
 			const cr = m.saldo && telActual === saldoPedido ? credito(t.total) : 0;
 			// Sin mirar navigator.onLine (miente en algunos Chrome de Windows): cotizar acaba de responder, así que hay red.
@@ -753,11 +807,15 @@
 		}
 	}
 	async function efectivo() {
+		if (m.cobrando || m.ocupado || !m.lineas.length) return;
+		m.cobrando = true;
+		pintarSum();
 		const t = await totalParaCobrar();
-		if (!t) return;
+		if (!t || !m.lineas.length) { m.cobrando = false; pintarSum(); return; }
 		if (t.credit && t.total <= 0) return todoConSaldo(t);
 		const sug = sugerencias(t.total);
 		modal('<div class="total"><span>' + esc(__("Total to charge", "dox-pos")) + "</span><b>" + dinero(t.total) + '</b></div><div class="field recibe"><label for="mc-r">' + esc(__("Received", "dox-pos")) + '</label><input id="mc-r" inputmode="' + IM + '" autocomplete="off" placeholder="' + esc(dinero(t.total)) + '"></div><div class="billetes"><button type="button" class="chip" data-v="' + t.total + '" data-exact="1" aria-pressed="true">' + esc(__("Exact", "dox-pos")) + "</button>" + sug.map((v) => '<button type="button" class="chip" data-v="' + v + '" aria-pressed="false">' + dinero(v) + "</button>").join("") + '</div><div class="cambio" id="mc-cambio"></div><div class="fila"><button type="button" class="go alt" id="m-no">' + esc(__("Back", "dox-pos")) + '</button><button type="button" class="go" id="mc-ok">' + esc(__("Charge", "dox-pos")) + "<kbd>Enter</kbd></button></div>", "cobro");
+		alCerrarModal(() => { m.cobrando = false; pintarSum(); });
 		const inp = $("#mc-r");
 		const recibido = () => (inp.value.trim() ? num(inp.value) : t.total); // Vacío es "justo".
 		const repintar = () => {
@@ -772,36 +830,53 @@
 		inp.addEventListener("input", repintar);
 		inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("#mc-ok").click(); } });
 		$("#m-no").onclick = () => cerrarModal(false);
-		$("#mc-ok").onclick = () => { if (recibido() + 1e-9 < t.total) return; cerrarModal(true); registrar("efectivo", recibido(), t.total); };
+		$("#mc-ok").onclick = () => { if (recibido() + 1e-9 < t.total) return; $("#mc-ok").disabled = true; cerrarModal(true); registrar("efectivo", recibido(), t.total); };
 		repintar();
 	}
 	// El saldo cubre toda la venta: no hay nada que cobrar con otra forma de pago.
 	function todoConSaldo(t) {
 		modal('<div class="total"><span>' + esc(__("Paid with store credit", "dox-pos")) + "</span><b>" + dinero(t.credit) + '</b></div><p class="mp">' + esc(__("The store credit covers the whole sale: there is nothing else to charge.", "dox-pos")) + '</p><div class="fila"><button type="button" class="go alt" id="m-no">' + esc(__("Back", "dox-pos")) + '</button><button type="button" class="go" id="mc-ok">' + esc(__("Record the sale", "dox-pos")) + "<kbd>Enter</kbd></button></div>", "cobro");
+		alCerrarModal(() => { m.cobrando = false; pintarSum(); });
 		$("#m-no").onclick = () => cerrarModal(false);
-		$("#mc-ok").onclick = () => { cerrarModal(true); registrar("saldo", null, 0); };
+		$("#mc-ok").onclick = () => { $("#mc-ok").disabled = true; cerrarModal(true); registrar("saldo", null, 0); };
 		$("#mc-ok").focus();
 	}
 	let cobroTarjeta = null; // El Pro cobra aquí con el lector de tarjetas (Stripe Terminal).
 	async function tarjeta() {
+		if (m.cobrando || m.ocupado || !m.lineas.length) return;
+		m.cobrando = true;
+		pintarSum();
 		const t = await totalParaCobrar();
-		if (!t) return;
+		if (!t || !m.lineas.length) { m.cobrando = false; pintarSum(); return; }
 		if (t.credit && t.total <= 0) return todoConSaldo(t);
 		if (cobroTarjeta) {
 			const ref = uuid();
-			return cobroTarjeta({ total: t.total, credit: t.credit || 0, quote: t, ref: ref, lines: lineasPayload(), discount: descMonto(), lineas: m.lineas, registrar: (extra) => registrar("tarjeta", null, t.total, null, Object.assign({ ref: ref }, extra)) });
+			try {
+				await cobroTarjeta({ total: t.total, credit: t.credit || 0, quote: t, ref: ref, lines: lineasPayload(), discount: descMonto(), lineas: m.lineas, registrar: (extra) => registrar("tarjeta", null, t.total, null, Object.assign({ ref: ref }, extra)) });
+			} catch (e) {
+				if (e && e.message !== "sesion") toast(e.message || __("Could not charge the card.", "dox-pos"));
+			} finally {
+				m.cobrando = false;
+				pintarSum();
+			}
+			return;
 		}
 		modal('<div class="total"><span>' + esc(PAGOS.tarjeta || __("Card", "dox-pos")) + "</span><b>" + dinero(t.total) + '</b></div><p class="mp">' + esc(__("Charge it on the shop’s card machine. When the payment goes through, record the sale.", "dox-pos")) + '</p><div class="fila"><button type="button" class="go alt" id="m-no">' + esc(__("Back", "dox-pos")) + '</button><button type="button" class="go" id="mc-ok">' + esc(__("Paid: record the sale", "dox-pos")) + "<kbd>Enter</kbd></button></div>", "cobro");
+		alCerrarModal(() => { m.cobrando = false; pintarSum(); });
 		$("#m-no").onclick = () => cerrarModal(false);
-		$("#mc-ok").onclick = () => { cerrarModal(true); registrar("tarjeta", null, t.total); };
+		$("#mc-ok").onclick = () => { $("#mc-ok").disabled = true; cerrarModal(true); registrar("tarjeta", null, t.total); };
 		$("#mc-ok").focus();
 	}
 	// Otra forma de pago, o varias: cuánto va en cada una. Lo de más solo puede ser efectivo (el cambio).
 	async function otro() {
+		if (m.cobrando || m.ocupado || !m.lineas.length) return;
+		m.cobrando = true;
+		pintarSum();
 		const t = await totalParaCobrar();
-		if (!t) return;
+		if (!t || !m.lineas.length) { m.cobrando = false; pintarSum(); return; }
 		if (t.credit && t.total <= 0) return todoConSaldo(t);
 		modal('<div class="total"><span>' + esc(__("Charge", "dox-pos")) + "</span><b>" + dinero(t.total) + '</b></div><p class="mp">' + esc(__("One payment method or several: write how much goes on each. “The rest” fills in what is missing.", "dox-pos")) + '</p><div class="partes">' + (C.payments || []).map((p) => '<div class="parte"><label for="mp-' + esc(p.key) + '">' + esc(p.title) + '</label><button type="button" class="mini" data-resto="' + esc(p.key) + '">' + esc(__("The rest", "dox-pos")) + '</button><input id="mp-' + esc(p.key) + '" data-k="' + esc(p.key) + '" inputmode="' + IM + '" autocomplete="off" placeholder="0"></div>').join("") + '</div><div class="cambio falta" id="mp-falta"></div><div class="fila"><button type="button" class="go alt" id="m-no">' + esc(__("Back", "dox-pos")) + '</button><button type="button" class="go" id="mp-ok" disabled>' + esc(__("Charge", "dox-pos")) + "<kbd>Enter</kbd></button></div>", "cobro");
+		alCerrarModal(() => { m.cobrando = false; pintarSum(); });
 		const card = $("#modal-card");
 		const ins = Array.prototype.slice.call(card.querySelectorAll("input[data-k]"));
 		const partes = () => ins.map((i) => ({ key: i.dataset.k, amount: num(i.value) })).filter((p) => p.amount > 0);
@@ -835,6 +910,7 @@
 		$("#m-no").onclick = () => cerrarModal(false);
 		$("#mp-ok").onclick = () => {
 			const e = estadoPago();
+			$("#mp-ok").disabled = true;
 			cerrarModal(true);
 			registrar(e.ps[0].key, null, t.total, e.ps.length > 1 || e.ps[0].key === "efectivo" ? e.ps : null);
 		};
@@ -847,6 +923,7 @@
 		if (!(extra && extra.terminal) && faltaDocumento()) return false;
 		let ok = false;
 		m.ocupado = true;
+		m.cobrando = false;
 		pintarSum();
 		const payload = {
 			ref: uuid(),
@@ -1008,6 +1085,7 @@
 		pintar();
 	}
 	function vaciar(forzar) {
+		if (m.cobrando || m.ocupado) return;
 		if ($("#m-q").value) { $("#m-q").value = ""; cerrarResultados(); estadoListo(); if (!forzar) return; }
 		if (!m.lineas.length) return;
 		preguntar(__("Empty this sale? Nothing is recorded.", "dox-pos"), __("Empty", "dox-pos"), __("Cancel", "dox-pos")).then((ok) => { if (ok) limpiar(); enfocar(); });
@@ -1048,7 +1126,8 @@
 			v.srcObject = stream;
 			v.play().catch(() => {});
 			let vivo = true;
-			const parar = () => { vivo = false; stream.getTracks().forEach((tr) => tr.stop()); };
+			const parar = () => { if (!vivo) return; vivo = false; stream.getTracks().forEach((tr) => tr.stop()); };
+			alCerrarModal(parar);
 			const mirar = async () => {
 				if (!vivo) return;
 				if ($("#modal").hidden || !document.contains(v)) { parar(); return; } // Se cerró la ventana.
@@ -1067,21 +1146,24 @@
 		hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.UPC_E, Z.BarcodeFormat.CODE_128, Z.BarcodeFormat.CODE_39, Z.BarcodeFormat.ITF, Z.BarcodeFormat.QR_CODE]);
 		const lector = new Z.BrowserMultiFormatReader(hints);
 		const v = ventanaCamara();
-		let hecho = false;
-		const parar = () => { try { lector.reset(); } catch (e) { /* ya parado */ } };
-		alCerrarModal(() => { if (!hecho) parar(); });
+		let hecho = false, cerrado = false;
+		const parar = () => {
+			try { lector.reset(); } catch (e) { /* ya parado */ }
+			if (v && v.srcObject && v.srcObject.getTracks) { v.srcObject.getTracks().forEach((tr) => tr.stop()); v.srcObject = null; }
+		};
+		alCerrarModal(() => { cerrado = true; if (!hecho) parar(); });
 		try {
 			await lector.decodeFromConstraints({ video: { facingMode: "environment" }, audio: false }, v, (r) => {
-				if (!r || hecho) return;
+				if (!r || hecho || cerrado) return;
 				hecho = true;
 				parar();
 				cerrarModal(true);
 				escanear(r.getText());
 			});
+			if (cerrado) parar();
 		} catch (e) {
 			parar();
-			cerrarModal(false);
-			sinCamara();
+			if (!cerrado) { cerrarModal(false); sinCamara(); }
 		}
 	}
 

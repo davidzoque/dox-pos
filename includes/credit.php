@@ -1181,9 +1181,9 @@ function dox_pos_unit_value( $order, $item ) {
  */
 function dox_pos_credit_return( $order_id, $lines, $args = array() ) {
 	global $wpdb;
-	$lock = 'dox_pos_refund_' . (int) $order_id; // El mismo candado de las devoluciones del Mostrador.
+	$lock = 'dox_pos_order_' . (int) $order_id; // Mismo candado por pedido (orden global: pedido -> saldo -> bolsas).
 	if ( ! $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $lock ) ) ) {
-		return new WP_Error( 'dox_pos_ocupado', __( 'That order is being returned on another device. Try again in a moment.', 'dox-pos' ) );
+		return new WP_Error( 'dox_pos_ocupado', __( 'This order is being updated on another device. Try again in a moment.', 'dox-pos' ) );
 	}
 	try {
 		return dox_pos_credit_return_locked( $order_id, $lines, $args );
@@ -1266,6 +1266,7 @@ function dox_pos_credit_return_locked( $order_id, $lines, $args ) {
 			return false;
 		};
 		add_filter( 'woocommerce_email_enabled_customer_refunded_order', $quiet );
+		add_filter( 'woocommerce_email_enabled_customer_partially_refunded_order', $quiet );
 		add_filter( 'woocommerce_order_fully_refunded_status', $quiet );
 		$ctx = dox_pos_stock_context( 'refund', $order->get_id() );
 		try {
@@ -1283,6 +1284,7 @@ function dox_pos_credit_return_locked( $order_id, $lines, $args ) {
 		} finally {
 			dox_pos_stock_context_end( $ctx );
 			remove_filter( 'woocommerce_email_enabled_customer_refunded_order', $quiet );
+			remove_filter( 'woocommerce_email_enabled_customer_partially_refunded_order', $quiet );
 			remove_filter( 'woocommerce_order_fully_refunded_status', $quiet );
 		}
 		if ( is_wp_error( $refund ) ) {
@@ -1343,6 +1345,9 @@ function dox_pos_credit_return_locked( $order_id, $lines, $args ) {
 	}
 	/* translators: 1: amount, 2: user, 3: detail */
 	$order->add_order_note( sprintf( __( 'Returned to store credit: %1$s by %2$s. %3$s', 'dox-pos' ), dox_pos_money( $credit, $order->get_currency() ), $user->display_name, $detail ) );
+	if ( function_exists( 'dox_pos_bump_dash_ver' ) ) {
+		dox_pos_bump_dash_ver();
+	}
 	return array(
 		'value'   => $value,
 		'fee'     => $fee,
@@ -1376,9 +1381,9 @@ function dox_pos_credit_to_money( $order_id, $refund_id, $method ) {
 	if ( $order_id <= 0 || $refund_id <= 0 ) {
 		return new WP_Error( 'dox_pos_no_devolucion', __( 'That return does not exist.', 'dox-pos' ) );
 	}
-	$lock = 'dox_pos_refund_' . $order_id; // El mismo candado de las devoluciones.
+	$lock = 'dox_pos_order_' . $order_id; // Mismo candado por pedido (orden global: pedido -> saldo -> bolsas).
 	if ( ! $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $lock ) ) ) {
-		return new WP_Error( 'dox_pos_ocupado', __( 'That order is being returned on another device. Try again in a moment.', 'dox-pos' ) );
+		return new WP_Error( 'dox_pos_ocupado', __( 'This order is being updated on another device. Try again in a moment.', 'dox-pos' ) );
 	}
 	try {
 		return dox_pos_credit_to_money_locked( $order_id, $refund_id, $method );
@@ -1489,9 +1494,9 @@ function dox_pos_credit_to_money_locked( $order_id, $refund_id, $method ) {
 			}
 		}
 		// No se puede sacar efectivo del cajón para un pedido cobrado en otra moneda: descuadraría la gaveta.
+		$order_cur_up = strtoupper( (string) $order->get_currency() );
 		if ( 'efectivo' === $method ) {
-			$order_cur_up = strtoupper( (string) $order->get_currency() );
-			$till_cur     = strtoupper( (string) dox_pos_currency() );
+			$till_cur = $shift && function_exists( 'dox_pos_shift_currency' ) ? dox_pos_shift_currency( $shift ) : strtoupper( (string) dox_pos_currency() );
 			if ( '' !== $order_cur_up && $order_cur_up !== $till_cur ) {
 				return new WP_Error(
 					'dox_pos_moneda_caja',
@@ -1509,11 +1514,27 @@ function dox_pos_credit_to_money_locked( $order_id, $refund_id, $method ) {
 		if ( $credit <= 0 ) {
 			return new WP_Error( 'dox_pos_sin_monto', __( 'That return did not add store credit.', 'dox-pos' ) );
 		}
-		$rem = round( (float) $order->get_remaining_refund_amount(), $dec );
-		if ( $credit > $rem + 0.00001 ) {
-			/* translators: 1: amount of the credit return, 2: remaining refundable amount on the order */
-			return new WP_Error( 'dox_pos_supera_pedido', sprintf( __( 'This return is for %1$s, but only %2$s can still be refunded on this order.', 'dox-pos' ), dox_pos_money( $credit, $order->get_currency() ), dox_pos_money( max( 0.0, $rem ), $order->get_currency() ) ) );
+		// En apartados pagados parcial o totalmente con abonos hijos, el saldo reembolsable sale del padre más sus pedidos de abono activos.
+		$parent_rem   = max( 0.0, round( (float) $order->get_remaining_refund_amount(), $dec ) );
+		$layaway_deps = function_exists( 'dox_pos_order_layaway_deposits' ) ? dox_pos_order_layaway_deposits( $order ) : 0.0;
+		$dep_orders   = array();
+		$deps_rem     = 0.0;
+		if ( $layaway_deps > 0 && function_exists( 'dox_pos_layaway_refundable_deposits' ) ) {
+			foreach ( dox_pos_layaway_refundable_deposits( $order ) as $ld ) {
+				if ( '' !== $order_cur_up && '' !== $ld['currency'] && $ld['currency'] !== $order_cur_up ) {
+					continue;
+				}
+				$dep_orders[] = array( 'order' => $ld['order'], 'rem' => $ld['amount'] );
+				$deps_rem     = round( $deps_rem + $ld['amount'], $dec );
+			}
 		}
+		$total_rem = round( $parent_rem + $deps_rem, $dec );
+		if ( $credit > $total_rem + 0.00001 ) {
+			/* translators: 1: amount of the credit return, 2: remaining refundable amount on the order */
+			return new WP_Error( 'dox_pos_supera_pedido', sprintf( __( 'This return is for %1$s, but only %2$s can still be refunded on this order.', 'dox-pos' ), dox_pos_money( $credit, $order->get_currency() ), dox_pos_money( max( 0.0, $total_rem ), $order->get_currency() ) ) );
+		}
+		$on_parent = round( min( $credit, $parent_rem ), $dec );
+		$from_deps = round( max( 0.0, $credit - $on_parent ), $dec );
 		$order_cur = dox_pos_credit_currency( $order->get_id() );
 		$balance   = dox_pos_credit_balance( $key, $order_cur );
 		if ( $balance + 0.00001 < $credit ) {
@@ -1549,18 +1570,82 @@ function dox_pos_credit_to_money_locked( $order_id, $refund_id, $method ) {
 			}
 		};
 
-		$new_refund = null;
-		$quiet      = function () {
+		$new_refund          = null;
+		$deps_refunded       = 0.0;
+		$created_dep_refunds = array();
+		$quiet               = function () {
 			return false;
 		};
 		try {
 			add_filter( 'woocommerce_email_enabled_customer_refunded_order', $quiet );
+			add_filter( 'woocommerce_email_enabled_customer_partially_refunded_order', $quiet );
 			add_filter( 'woocommerce_order_fully_refunded_status', $quiet );
 			try {
+				if ( $from_deps > 0 && $dep_orders ) {
+					$need_dep = $from_deps;
+					foreach ( $dep_orders as $do ) {
+						if ( $need_dep <= 0.00001 ) {
+							break;
+						}
+						// Releemos el abono hijo fresco justo antes de reembolsar para evitar carreras con WooCommerce Admin.
+						$dep_id = (int) $do['order']->get_id();
+						$dep_f  = wc_get_order( $dep_id );
+						if ( ! $dep_f instanceof WC_Order || $dep_f->has_status( array( 'cancelled', 'refunded', 'failed' ) ) || $dep_f->get_meta( '_dox_pos_deposit_reversed' ) ) {
+							continue;
+						}
+						$fresh_rem = max( 0.0, round( (float) $dep_f->get_total() - (float) $dep_f->get_total_refunded(), $dec ) );
+						$take      = round( min( $need_dep, $fresh_rem ), $dec );
+						if ( $take <= 0 ) {
+							continue;
+						}
+						$dref = wc_create_refund(
+							array(
+								'order_id'       => $dep_id,
+								'amount'         => $take,
+								/* translators: %s: layaway order number */
+								'reason'         => sprintf( __( 'Store credit from layaway #%s given back in money', 'dox-pos' ), $num ),
+								'refund_payment' => false,
+							)
+						);
+						if ( is_wp_error( $dref ) || ! $dref instanceof WC_Order_Refund ) {
+							throw new Exception( is_wp_error( $dref ) ? $dref->get_error_message() : __( 'Could not create the money refund. Try again.', 'dox-pos' ) );
+						}
+						$dref->update_meta_data( '_dox_pos_refund_method', $method );
+						$dref->update_meta_data( '_dox_pos_seller_name', $user ? (string) $user->display_name : '' );
+						$dref->update_meta_data( '_dox_pos_refund_for_order', $order->get_id() );
+						$dref->update_meta_data( '_dox_pos_from_credit', (int) $refund->get_id() );
+						if ( $shift ) {
+							$dref->update_meta_data( '_dox_pos_shift', (int) $shift->id );
+						}
+						$dref->save();
+						$child_o               = wc_get_order( $dep_id );
+						$prev_raw              = $child_o instanceof WC_Order ? (string) $child_o->get_meta( '_dox_pos_counter_dep_refunded' ) : '';
+						$had_reversed          = $child_o instanceof WC_Order && (bool) $child_o->get_meta( '_dox_pos_deposit_reversed' );
+						$created_dep_refunds[] = array(
+							'refund'       => $dref,
+							'child_id'     => $dep_id,
+							'prev_raw'     => $prev_raw,
+							'had_reversed' => $had_reversed,
+						);
+						if ( $child_o instanceof WC_Order ) {
+							$c_new = round( (float) $prev_raw + $take, $dec );
+							$child_o->update_meta_data( '_dox_pos_counter_dep_refunded', wc_format_decimal( $c_new, $dec ) );
+							if ( $c_new + 0.00001 >= (float) $child_o->get_total() ) {
+								$child_o->update_meta_data( '_dox_pos_deposit_reversed', 1 );
+							}
+							$child_o->save_meta_data();
+						}
+						$deps_refunded = round( $deps_refunded + $take, $dec );
+						$need_dep      = round( $need_dep - $take, $dec );
+					}
+					if ( $deps_refunded + 0.00001 < $from_deps ) {
+						throw new Exception( __( 'Could not create the money refund. Try again.', 'dox-pos' ) );
+					}
+				}
 				$new_refund = wc_create_refund(
 					array(
 						'order_id'       => $order->get_id(),
-						'amount'         => $credit,
+						'amount'         => $on_parent,
 						'reason'         => __( 'Store credit given back in money', 'dox-pos' ),
 						'line_items'     => array(),
 						'restock_items'  => false,
@@ -1569,16 +1654,18 @@ function dox_pos_credit_to_money_locked( $order_id, $refund_id, $method ) {
 				);
 			} finally {
 				remove_filter( 'woocommerce_email_enabled_customer_refunded_order', $quiet );
+				remove_filter( 'woocommerce_email_enabled_customer_partially_refunded_order', $quiet );
 				remove_filter( 'woocommerce_order_fully_refunded_status', $quiet );
 			}
 			if ( is_wp_error( $new_refund ) || ! $new_refund instanceof WC_Order_Refund ) {
-				$err = is_wp_error( $new_refund ) ? $new_refund : new WP_Error( 'dox_pos_reembolso_error', __( 'Could not create the money refund. Try again.', 'dox-pos' ) );
-				$rollback();
-				return $err;
+				throw new Exception( is_wp_error( $new_refund ) ? $new_refund->get_error_message() : __( 'Could not create the money refund. Try again.', 'dox-pos' ) );
 			}
 			$new_refund->update_meta_data( '_dox_pos_refund_method', $method );
 			$new_refund->update_meta_data( '_dox_pos_seller_name', $user ? (string) $user->display_name : '' );
 			$new_refund->update_meta_data( '_dox_pos_from_credit', (int) $refund->get_id() );
+			if ( $deps_refunded > 0 ) {
+				$new_refund->update_meta_data( '_dox_pos_deps_refunded', wc_format_decimal( $deps_refunded, $dec ) );
+			}
 			if ( $shift ) {
 				$new_refund->update_meta_data( '_dox_pos_shift', (int) $shift->id );
 			}
@@ -1589,9 +1676,38 @@ function dox_pos_credit_to_money_locked( $order_id, $refund_id, $method ) {
 				throw new Exception( esc_html__( 'Could not link the original return.', 'dox-pos' ) );
 			}
 		} catch ( Throwable $e ) {
-			// Si algo falló tras descontar el saldo, deshacemos el reembolso nuevo y devolvemos el saldo.
+			// Si algo falló tras descontar el saldo, deshacemos el reembolso nuevo, los de los abonos hijos y devolvemos el saldo.
 			if ( $new_refund instanceof WC_Order_Refund && $new_refund->get_id() > 0 ) {
 				$new_refund->delete( true );
+				if ( function_exists( 'wc_delete_shop_order_transients' ) ) {
+					wc_delete_shop_order_transients( $order->get_id() );
+				}
+				if ( function_exists( 'clean_post_cache' ) ) {
+					clean_post_cache( $order->get_id() );
+				}
+			}
+			foreach ( $created_dep_refunds as $dr ) {
+				if ( $dr['refund'] instanceof WC_Order_Refund && $dr['refund']->get_id() > 0 ) {
+					$dr['refund']->delete( true );
+				}
+				$child_o = wc_get_order( $dr['child_id'] );
+				if ( $child_o instanceof WC_Order ) {
+					if ( '' === $dr['prev_raw'] ) {
+						$child_o->delete_meta_data( '_dox_pos_counter_dep_refunded' );
+					} else {
+						$child_o->update_meta_data( '_dox_pos_counter_dep_refunded', $dr['prev_raw'] );
+					}
+					if ( ! $dr['had_reversed'] ) {
+						$child_o->delete_meta_data( '_dox_pos_deposit_reversed' );
+					}
+					$child_o->save_meta_data();
+				}
+				if ( function_exists( 'wc_delete_shop_order_transients' ) ) {
+					wc_delete_shop_order_transients( $dr['child_id'] );
+				}
+				if ( function_exists( 'clean_post_cache' ) ) {
+					clean_post_cache( $dr['child_id'] );
+				}
 			}
 			$rollback();
 			return new WP_Error( 'dox_pos_reembolso_error', $e->getMessage() ? $e->getMessage() : __( 'Could not create the money refund. Try again.', 'dox-pos' ) );
@@ -1623,7 +1739,11 @@ function dox_pos_credit_to_money_locked( $order_id, $refund_id, $method ) {
 		}
 
 		// Invalidamos el resumen cacheado del Panel para que los días pasados reflejen la nueva venta neta.
-		update_option( 'dox_pos_dash_ver', (int) get_option( 'dox_pos_dash_ver', 0 ) + 1, false );
+		if ( function_exists( 'dox_pos_bump_dash_ver' ) ) {
+			dox_pos_bump_dash_ver();
+		} else {
+			update_option( 'dox_pos_dash_ver', (int) get_option( 'dox_pos_dash_ver', 0 ) + 1, false );
+		}
 		$new_balance = dox_pos_credit_balance( $key, $order_cur );
 	} finally {
 		dox_pos_credit_unlock( $key );
