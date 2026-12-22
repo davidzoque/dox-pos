@@ -24,6 +24,81 @@ function dox_pos_products_cap() {
 }
 
 /**
+ * Con qué estado se oculta un producto: borrador, porque Meta for WooCommerce solo lo quita de su catálogo así.
+ * Un Dox POS Pro anterior copia el estado a las traducciones sin marcarlas y en borrador no volverían nunca:
+ * en una tienda en varios idiomas con ese Pro se sigue ocultando como privado.
+ *
+ * @return string draft o private.
+ */
+function dox_pos_hidden_status() {
+	$old_pro = function_exists( 'dox_pos_lang_languages' ) && ! defined( 'DOX_POS_LANG_HIDES_AS_DRAFT' ) && dox_pos_lang_languages();
+	return $old_pro ? 'private' : 'draft';
+}
+
+/**
+ * Deja el producto oculto (sin guardar). El borrador va marcado para no confundirlo con uno hecho a mano.
+ *
+ * @param WC_Product $p El producto.
+ */
+function dox_pos_set_hidden( $p ) {
+	$status = dox_pos_hidden_status();
+	$p->set_status( $status );
+	if ( 'draft' === $status ) {
+		$p->update_meta_data( '_dox_pos_hidden', 1 );
+	}
+}
+
+/**
+ * ¿Está oculto desde la caja? Privado, o borrador con la marca; los demás borradores son de quien los hizo.
+ *
+ * @param int    $id     Producto.
+ * @param string $status Su estado (o el que tenía antes de la papelera).
+ * @return bool
+ */
+function dox_pos_is_hidden( $id, $status ) {
+	return 'private' === $status || ( 'draft' === $status && get_post_meta( (int) $id, '_dox_pos_hidden', true ) );
+}
+
+/**
+ * La condición SQL de los productos de la tienda: publicados y ocultos, sin los borradores hechos a mano.
+ *
+ * @param string $alias Alias de la tabla de entradas.
+ * @return string
+ */
+function dox_pos_live_where( $alias ) {
+	global $wpdb;
+	// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- El alias es fijo y las tablas son de WordPress.
+	return "( {$alias}.post_status IN ( 'publish', 'private' ) OR ( {$alias}.post_status = 'draft' AND EXISTS ( SELECT 1 FROM {$wpdb->postmeta} h WHERE h.post_id = {$alias}.ID AND h.meta_key = '_dox_pos_hidden' ) ) )";
+}
+
+// Publicado por donde sea (la caja, WooCommerce, una importación), deja de estar marcado como oculto.
+add_action( 'transition_post_status', 'dox_pos_unmark_hidden', 10, 3 );
+/**
+ * Quita la marca de oculto al publicar.
+ *
+ * @param string  $new_status Estado nuevo.
+ * @param string  $old_status Estado anterior.
+ * @param WP_Post $post       La entrada.
+ */
+function dox_pos_unmark_hidden( $new_status, $old_status, $post ) {
+	if ( 'publish' === $new_status && 'product' === $post->post_type ) {
+		delete_post_meta( $post->ID, '_dox_pos_hidden' );
+	}
+}
+
+// La copia que hace "Duplicar" de WooCommerce es un borrador nuevo, no un producto oculto.
+add_filter( 'woocommerce_duplicate_product_exclude_meta', 'dox_pos_duplicate_without_hidden' );
+/**
+ * La marca de oculto no se copia al duplicar.
+ *
+ * @param array $keys Metas que no se copian.
+ * @return array
+ */
+function dox_pos_duplicate_without_hidden( $keys ) {
+	return array_merge( (array) $keys, array( '_dox_pos_hidden' ) );
+}
+
+/**
  * Los ajustes de productos (WooCommerce > Dox POS > Productos), ya validados.
  *
  * Los size_attrs son los atributos de talla (una tienda puede tener Talla en la ropa y Talla calzado en
@@ -1289,7 +1364,8 @@ function dox_pos_product_package( $p ) {
 function dox_pos_common_packages() {
 	global $wpdb;
 	$lang = dox_pos_lang_where( 'p' );
-	// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $lang lo arma dox_pos_lang_where().
+	$live = dox_pos_live_where( 'p' );
+	// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $lang y $live los arman dox_pos_lang_where() y dox_pos_live_where().
 	$rows = $wpdb->get_results(
 		"SELECT w.meta_value weight, l.meta_value length, a.meta_value width, h.meta_value height, COUNT(*) n
 		FROM {$wpdb->posts} p
@@ -1297,7 +1373,7 @@ function dox_pos_common_packages() {
 		LEFT JOIN {$wpdb->postmeta} l ON l.post_id = p.ID AND l.meta_key = '_length'
 		LEFT JOIN {$wpdb->postmeta} a ON a.post_id = p.ID AND a.meta_key = '_width'
 		LEFT JOIN {$wpdb->postmeta} h ON h.post_id = p.ID AND h.meta_key = '_height'
-		WHERE p.post_type = 'product' AND p.post_status IN ( 'publish', 'private', 'draft' ){$lang}
+		WHERE p.post_type = 'product' AND {$live}{$lang}
 		AND ( w.meta_value > '' OR l.meta_value > '' OR a.meta_value > '' OR h.meta_value > '' )
 		GROUP BY w.meta_value, l.meta_value, a.meta_value, h.meta_value
 		ORDER BY n DESC LIMIT 12",
@@ -1670,7 +1746,7 @@ function dox_pos_product_categories( $sizes = array() ) { // phpcs:ignore Generi
  */
 function dox_pos_category_prefixes() {
 	global $wpdb;
-	$rows  = $wpdb->get_results( "SELECT x.term_id, pm.meta_value sku FROM {$wpdb->posts} p JOIN {$wpdb->postmeta} pm ON pm.post_id = p.ID AND pm.meta_key = '_sku' AND pm.meta_value <> '' JOIN {$wpdb->term_relationships} tr ON tr.object_id = p.ID JOIN {$wpdb->term_taxonomy} x ON x.term_taxonomy_id = tr.term_taxonomy_id AND x.taxonomy = 'product_cat' WHERE p.post_type = 'product' AND p.post_status IN ('publish','private','draft')" . dox_pos_lang_where( 'p' ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery -- Sin datos de fuera; el idioma lo arma dox_pos_lang_where().
+	$rows  = $wpdb->get_results( "SELECT x.term_id, pm.meta_value sku FROM {$wpdb->posts} p JOIN {$wpdb->postmeta} pm ON pm.post_id = p.ID AND pm.meta_key = '_sku' AND pm.meta_value <> '' JOIN {$wpdb->term_relationships} tr ON tr.object_id = p.ID JOIN {$wpdb->term_taxonomy} x ON x.term_taxonomy_id = tr.term_taxonomy_id AND x.taxonomy = 'product_cat' WHERE p.post_type = 'product' AND " . dox_pos_live_where( 'p' ) . dox_pos_lang_where( 'p' ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery -- Sin datos de fuera; el idioma lo arma dox_pos_lang_where().
 	$count = array();
 	foreach ( (array) $rows as $r ) {
 		if ( preg_match( '/^([A-Za-z]{1,4})\d/', $r['sku'], $m ) ) {
@@ -2392,7 +2468,11 @@ function dox_pos_create_product( $data ) {
 	$ctx      = dox_pos_stock_context( 'create' ); // El kardex: las unidades iniciales quedan como "Creado en la caja".
 	$product  = $variable ? new WC_Product_Variable() : new WC_Product_Simple();
 	$product->set_name( $name );
-	$product->set_status( empty( $data['publish'] ) ? 'draft' : 'publish' ); // Oculto es borrador: Meta solo lo quita de su catálogo así.
+	if ( empty( $data['publish'] ) ) {
+		dox_pos_set_hidden( $product );
+	} else {
+		$product->set_status( 'publish' );
+	}
 	$product->set_catalog_visibility( 'visible' );
 	$product->set_category_ids( $cats );
 	$product->set_description( wp_kses_post( (string) ( $data['description'] ?? '' ) ) );
@@ -3093,6 +3173,7 @@ function dox_pos_find_products( $q, $page = 1, $per = 20 ) {
 			'name'       => $p->get_name(),
 			'sku'        => $p->get_sku( 'edit' ),
 			'status'     => $p->get_status(),
+			'hidden'     => dox_pos_is_hidden( $pid, $p->get_status() ),
 			'type'       => $p->get_type(),
 			'price'      => dox_pos_product_price( $p, 'list' ),
 			'image'      => $p->get_image_id() ? wp_get_attachment_image_url( $p->get_image_id(), 'woocommerce_thumbnail' ) : '',
@@ -3424,7 +3505,7 @@ function dox_pos_product_card( $id ) {
 			$cats[] = html_entity_decode( $t->name, ENT_QUOTES, 'UTF-8' );
 		}
 	}
-	$labels = array( 'publish' => __( 'Published', 'dox-pos' ), 'private' => __( 'Hidden', 'dox-pos' ), 'draft' => __( 'Hidden', 'dox-pos' ), 'pending' => __( 'Draft', 'dox-pos' ) );
+	$labels = array( 'publish' => __( 'Published', 'dox-pos' ), 'private' => __( 'Hidden', 'dox-pos' ), 'draft' => __( 'Draft', 'dox-pos' ), 'pending' => __( 'Draft', 'dox-pos' ) );
 	$status = $p->get_status();
 	// Las unidades: las de cada talla, más el total del producto una sola vez si las tallas lo comparten.
 	$units  = null;
@@ -3452,7 +3533,7 @@ function dox_pos_product_card( $id ) {
 	$out    = $card + array(
 		'image_large'  => $p->get_image_id() ? (string) wp_get_attachment_image_url( $p->get_image_id(), 'woocommerce_single' ) : '',
 		'status'       => $status,
-		'status_label' => $labels[ $status ] ?? $status,
+		'status_label' => dox_pos_is_hidden( $p->get_id(), $status ) ? $labels['private'] : ( $labels[ $status ] ?? $status ),
 		'url'          => 'publish' === $status ? get_permalink( $p->get_id() ) : '',
 		'categories'   => $cats,
 		'units'        => $units,
@@ -3674,12 +3755,11 @@ function dox_pos_update_product( $id, $data ) {
 	// Los datos.
 	$p->set_name( $name );
 	$p->set_category_ids( $cats );
-	// Oculto es borrador (Meta for WooCommerce solo lo quita con publish_to_draft). El que ya no estaba
-	// publicado y sigue apagado conserva su estado (private, pending, future).
+	// El que ya no estaba publicado y sigue apagado conserva su estado (private, draft, pending, future).
 	if ( ! empty( $data['publish'] ) ) {
 		$p->set_status( 'publish' );
 	} elseif ( 'publish' === $p->get_status( 'edit' ) ) {
-		$p->set_status( 'draft' );
+		dox_pos_set_hidden( $p );
 	}
 	$desc = (string) ( $data['description'] ?? '' );
 	if ( trim( $desc ) !== dox_pos_plain_text( $p->get_description( 'edit' ) ) ) {

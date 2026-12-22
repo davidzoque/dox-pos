@@ -80,9 +80,10 @@ function dox_pos_inventory_data() {
 			MAX( CASE WHEN m.meta_key = '_stock_status' THEN m.meta_value END ) AS stock_status,
 			MAX( CASE WHEN m.meta_key = '_price' THEN m.meta_value END ) AS price,
 			MAX( CASE WHEN m.meta_key = '_cogs_total_value' THEN m.meta_value END ) AS cost,
-			MAX( CASE WHEN m.meta_key = '_dox_pos_pool' THEN m.meta_value END ) AS pool
+			MAX( CASE WHEN m.meta_key = '_dox_pos_pool' THEN m.meta_value END ) AS pool,
+			MAX( CASE WHEN m.meta_key = '_dox_pos_hidden' THEN m.meta_value END ) AS hidden
 		FROM {$wpdb->posts} p
-		LEFT JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key IN ( '_sku', '_stock', '_manage_stock', '_stock_status', '_price', '_cogs_total_value', '_dox_pos_pool' )
+		LEFT JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key IN ( '_sku', '_stock', '_manage_stock', '_stock_status', '_price', '_cogs_total_value', '_dox_pos_pool', '_dox_pos_hidden' )
 		WHERE p.post_type IN ( 'product', 'product_variation' ) AND p.post_status IN ( 'publish', 'private', 'draft', 'pending' )" . dox_pos_lang_where( 'p' ) . '
 		GROUP BY p.ID',
 		ARRAY_A
@@ -158,7 +159,7 @@ function dox_pos_inventory_data() {
 	$estado = array(
 		'publish' => __( 'Published', 'dox-pos' ),
 		'private' => __( 'Hidden', 'dox-pos' ),
-		'draft'   => __( 'Hidden', 'dox-pos' ), // Así deja la caja los ocultos.
+		'draft'   => __( 'Draft', 'dox-pos' ),
 		'pending' => __( 'Pending', 'dox-pos' ),
 	);
 	$rows   = array();
@@ -207,8 +208,10 @@ function dox_pos_inventory_data() {
 		if ( $extra ) {
 			$others = true;
 		}
+		// El borrador marcado es el que se ocultó desde la caja.
+		$main_st = 'draft' === $main['post_status'] && $main['hidden'] ? $estado['private'] : ( $estado[ $main['post_status'] ] ?? $main['post_status'] );
 		if ( 'publish' !== $main['post_status'] ) {
-			$st = $estado[ $main['post_status'] ] ?? $main['post_status'];
+			$st = $main_st;
 		} elseif ( $parent && 'publish' !== $r['post_status'] ) {
 			$st = __( 'Disabled', 'dox-pos' );
 		} elseif ( null === $stock && 'outofstock' === $r['stock_status'] ) {
@@ -237,7 +240,7 @@ function dox_pos_inventory_data() {
 			'shared' => $parent && 'yes' !== $r['manage'] && 'yes' === $parent['manage'], // Hereda las existencias del padre.
 			'pool'   => $parent && 'yes' === $r['manage'] ? (string) $r['pool'] : '',        // O comparte la bolsa de su color.
 			'variable' => (bool) $parent,
-			'pstatus'  => $estado[ $main['post_status'] ] ?? $main['post_status'],
+			'pstatus'  => $main_st,
 			'sort'   => array( implode( ' › ', $cpath ), $main['post_title'], (int) $main['ID'], dox_pos_size_sort_key( $size ), $color, (string) $r['sku'] ),
 		);
 	}

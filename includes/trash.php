@@ -403,6 +403,7 @@ function dox_pos_trashed_products( $limit = 50 ) {
 			'type'      => $p->get_type(),
 			'image'     => $p->get_image_id() ? wp_get_attachment_image_url( $p->get_image_id(), 'woocommerce_thumbnail' ) : '',
 			'was'       => $was,
+			'hidden'    => dox_pos_is_hidden( $pid, $was ),
 			'by'        => (string) ( $rec['name'] ?? '' ), // Vacío si lo mandó alguien desde wp-admin: no hay registro nuestro.
 			'units'     => isset( $rec['units'] ) ? (int) $rec['units'] : null,
 			'date'      => $when ? wp_date( 'd/m/Y H:i', $when ) : '',
