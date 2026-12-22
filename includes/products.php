@@ -3552,6 +3552,9 @@ function dox_pos_product_card( $id ) {
 		$out['cost_max']      = $cs['max'];
 		$out['cost_currency'] = strtoupper( (string) get_woocommerce_currency() ); // El costo se guarda en moneda base.
 	}
+	if ( dox_pos_app_enabled() && $out['editable'] ) {
+		$out = dox_pos_app_card_prices( $out ); // La app edita los precios guardados (includes/app-api.php).
+	}
 	return $out;
 }
 

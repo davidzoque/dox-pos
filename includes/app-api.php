@@ -14,6 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 const DOX_POS_APP_HOME_RECENT = 6;  // Las últimas ventas del Inicio.
 const DOX_POS_APP_HOME_ITEMS  = 20; // Cuántos pedidos por cobrar y por enviar trae el Inicio.
+const DOX_POS_APP_MAX_STOCK   = 1000000; // Más que esto en existencias es un dedo mal puesto.
 
 /**
  * Las rutas exclusivas de la app. Se enganchan desde dox_pos_app_boot(), así que solo existen con la conexión encendida.
@@ -81,20 +82,15 @@ function dox_pos_app_prime_orders( $ids ) {
 function dox_pos_app_order_rows( $orders ) {
 	$orders = array_values( $orders );
 	dox_pos_app_prime_orders( array_map( fn( $o ) => $o->get_id(), $orders ) );
-	// Los pedidos de abono de los apartados (los lee dox_pos_layaway_brief) y los productos de las fotos, de una vez.
-	$deps     = array();
+	// Los productos de las fotos, de una vez.
 	$products = array();
 	foreach ( $orders as $o ) {
-		foreach ( $o->get_fees() as $fee ) {
-			$deps[] = (int) $fee->get_meta( '_dox_pos_dep_order' );
-		}
 		foreach ( $o->get_items() as $item ) {
 			$products[] = (int) $item->get_product_id();
 			$products[] = (int) $item->get_variation_id();
 			break; // Solo la foto de la primera línea.
 		}
 	}
-	dox_pos_app_prime_orders( $deps );
 	$products = array_values( array_unique( array_filter( $products ) ) );
 	if ( $products ) {
 		_prime_post_caches( $products, false, true );
@@ -140,7 +136,7 @@ function dox_pos_app_order_fields( $f, $order, $photo ) {
 	// "Por cobrar" como el Panel: el resto de un apartado, o un contraentrega que no se ha entregado.
 	$balance = 0.0;
 	if ( 'apartado' === $f['status'] || ( $f['cod'] && in_array( $f['status'], array( 'por_enviar', 'enviado' ), true ) ) ) {
-		$balance = (float) $f['total'];
+		$balance = 'apartado' === $f['status'] ? (float) $f['total'] : max( 0.0, round( (float) $f['total'] - (float) $order->get_total_refunded(), dox_pos_decimals( $order->get_currency() ) ) );
 	}
 	$f['photo']      = $photo;
 	$f['more_items'] = max( 0, count( $order->get_items() ) - 1 );
@@ -183,8 +179,10 @@ function dox_pos_app_order_actions( $f, $order ) {
 		}
 		return $f['deposit'] <= 0 || ! is_wp_error( dox_pos_credit_can_cancel( $order ) );
 	};
-	$refund = function () use ( $f ) {
-		return $f['layaway'] && $f['layaway']['deposited'] > 0 ? array( 'refund', 'refund_payment' ) : array();
+	// Sacar plata de la caja es de quien administra (dox_pos_layaway_refund_check): a los demás no se les ofrece, se les avisa que queda como saldo.
+	$paid_in = $f['layaway'] && $f['layaway']['deposited'] > 0;
+	$refund  = function () use ( $paid_in, $boss ) {
+		return $paid_in && $boss ? array( 'refund', 'refund_payment' ) : array();
 	};
 	switch ( $f['status'] ) {
 		case 'apartado':
@@ -195,14 +193,23 @@ function dox_pos_app_order_actions( $f, $order ) {
 			}
 			$add( 'paid', __( 'Charge the rest', 'dox-pos' ), $is ? array( 'payment' ) : array() );
 			if ( $l && $l['open'] ) {
-				if ( $deposit_methods && $l['remaining'] > 0 ) {
+				// El saldo se lleva por teléfono: sin uno que sirva de clave, el servidor no recibe el abono.
+				$key = (string) $order->get_meta( '_dox_pos_credit_key' );
+				if ( $deposit_methods && $l['remaining'] > 0 && '' !== ( '' !== $key ? $key : dox_pos_credit_key( $order->get_billing_phone() ) ) ) {
 					$add( 'deposit', __( 'Add deposit', 'dox-pos' ), array( 'amount', 'payment' ) );
 				}
 				$add( 'deadline', __( 'Change deadline', 'dox-pos' ), array( 'hours' ) );
 			}
-			$fields = $refund();
-			/* translators: %s: customer name */
-			$add( 'release', __( 'Release', 'dox-pos' ), $fields, $fields ? '' : sprintf( __( 'Release the layaway for %s? The product goes back to stock.', 'dox-pos' ), '' !== $f['customer'] ? $f['customer'] : __( 'this customer', 'dox-pos' ) ) );
+			$who     = '' !== $f['customer'] ? $f['customer'] : __( 'this customer', 'dox-pos' );
+			$confirm = '';
+			if ( ! $paid_in ) {
+				/* translators: %s: customer name */
+				$confirm = sprintf( __( 'Release the layaway for %s? The product goes back to stock.', 'dox-pos' ), $who );
+			} elseif ( ! $boss ) {
+				/* translators: %s: customer name */
+				$confirm = sprintf( __( 'Release the layaway for %s? The product goes back to stock. What they paid stays as store credit.', 'dox-pos' ), $who );
+			}
+			$add( 'release', __( 'Release', 'dox-pos' ), $refund(), $confirm );
 			break;
 		case 'sin_pagar':
 		case 'por_confirmar':
@@ -221,7 +228,14 @@ function dox_pos_app_order_actions( $f, $order ) {
 			$add( 'shipped', __( 'Mark as shipped', 'dox-pos' ), array( 'carrier', 'tracking' ) );
 			if ( $cancel() ) {
 				/* translators: %s: order number */
-				$add( 'cancel', __( 'Cancel', 'dox-pos' ), $refund(), sprintf( $f['paid'] && ! $f['cod'] ? __( 'Cancel order #%s? The stock goes back. What they paid is not refunded here: give it back yourself if needed.', 'dox-pos' ) : __( 'Cancel order #%s? The stock goes back.', 'dox-pos' ), $number ) );
+				if ( $paid_in && ! $boss ) {
+					/* translators: %s: order number */
+					$msg = __( 'Cancel order #%s? The stock goes back. The deposits stay as store credit; anything else they paid is not refunded here.', 'dox-pos' );
+				} else {
+					/* translators: %s: order number */
+					$msg = $f['paid'] && ! $f['cod'] ? __( 'Cancel order #%s? The stock goes back. What they paid is not refunded here: give it back yourself if needed.', 'dox-pos' ) : __( 'Cancel order #%s? The stock goes back.', 'dox-pos' );
+				}
+				$add( 'cancel', __( 'Cancel', 'dox-pos' ), $refund(), sprintf( $msg, $number ) );
 			}
 			break;
 		case 'enviado':
@@ -272,8 +286,9 @@ function dox_pos_app_home( $now = null ) {
 		dox_pos_history_each_order(
 			dox_pos_history_order_ids( dox_pos_history_range( $yday, $today ), 0, DOX_POS_SOLD ),
 			function ( $o ) use ( $today, $clock, &$series, &$sum, &$recent ) {
-				if ( count( $recent ) < DOX_POS_APP_HOME_RECENT ) {
-					$recent[ $o->get_id() ] = $o; // Vienen de la más nueva a la más vieja.
+				$recent[ $o->get_id() ] = $o;
+				if ( count( $recent ) > DOX_POS_APP_HOME_RECENT * 4 ) {
+					$recent = dox_pos_app_latest_sales( $recent ); // Para no cargar en memoria las ventas de los dos días.
 				}
 				$at = dox_pos_order_sale_date( $o );
 				if ( ! $at ) {
@@ -318,15 +333,18 @@ function dox_pos_app_home( $now = null ) {
 				$args['created_via'] = DOX_POS_VIA;
 			}
 			$only = dox_pos_report_currency();
-			foreach ( wc_get_orders( $args ) as $o ) {
-				if ( count( $recent ) >= DOX_POS_APP_HOME_RECENT ) {
-					break;
-				}
+			// Un apartado creado hace semanas cuenta el día que se terminó de pagar: esos se buscan aparte, por su último cambio.
+			$old = array_merge(
+				wc_get_orders( $args ),
+				wc_get_orders( array_merge( $args, array( 'orderby' => 'modified', 'meta_key' => '_dox_pos_layaway' ) ) ) // phpcs:ignore WordPress.DB.SlowDBQuery
+			);
+			foreach ( $old as $o ) {
 				if ( '' === $only || strtoupper( (string) $o->get_currency() ) === $only ) {
 					$recent[ $o->get_id() ] = $o;
 				}
 			}
 		}
+		$recent = array_slice( dox_pos_app_latest_sales( $recent ), 0, DOX_POS_APP_HOME_RECENT, true );
 	}
 	$open    = array();
 	$pending = dox_pos_dashboard_pending( $open );
@@ -359,6 +377,21 @@ function dox_pos_app_home( $now = null ) {
 	return $out;
 }
 
+/**
+ * Unas ventas de la más reciente a la más vieja, según la fecha en que cuentan (dox_pos_order_sale_date).
+ *
+ * @param WC_Order[] $orders Pedidos, por su id.
+ * @return WC_Order[] Como mucho DOX_POS_APP_HOME_RECENT, por su id.
+ */
+function dox_pos_app_latest_sales( $orders ) {
+	$when = function ( $o ) {
+		$d = dox_pos_order_sale_date( $o );
+		return $d ? $d->getTimestamp() : 0;
+	};
+	uasort( $orders, fn( $a, $b ) => array( $when( $b ), $b->get_id() ) <=> array( $when( $a ), $a->get_id() ) );
+	return array_slice( $orders, 0, DOX_POS_APP_HOME_RECENT, true );
+}
+
 /* ------------------------------------------------ Código de barras o SKU */
 
 /**
@@ -385,7 +418,8 @@ function dox_pos_app_scan( $code ) {
 	if ( ! $id && function_exists( 'wc_get_product_id_by_global_unique_id' ) ) {
 		$id = (int) wc_get_product_id_by_global_unique_id( $code );
 	}
-	$pid  = $id ? dox_pos_parent_id( dox_pos_lang_main_id( $id ) ) : 0;
+	$id   = $id ? dox_pos_lang_main_id( $id ) : 0; // Si el código dio con la ficha en otro idioma, va la principal.
+	$pid  = $id ? dox_pos_parent_id( $id ) : 0;
 	$item = $pid ? dox_pos_format_product( $pid, true ) : null;
 	if ( ! $item || 'trash' === get_post_status( $pid ) ) {
 		return $none;
@@ -397,11 +431,72 @@ function dox_pos_app_scan( $code ) {
 /* ------------------------------------------------ Edición parcial */
 
 /**
- * Cambia de un producto solo lo que llega: precio, oferta, existencias, nombre y publicado. No toca fotos,
+ * El error de un campo que llegó con algo que no es.
+ *
+ * @param string $field El campo.
+ * @return WP_Error
+ */
+function dox_pos_app_bad_value( $field ) {
+	/* translators: %s: name of the field */
+	return new WP_Error( 'dox_pos_dato_invalido', sprintf( __( 'The value of “%s” is not valid.', 'dox-pos' ), $field ) );
+}
+
+/**
+ * Un entero de verdad dentro de un rango: 3, "3" o 3.0; nunca 2.7, true ni "12abc".
+ *
+ * @return int|null
+ */
+function dox_pos_app_int( $v, $min, $max ) {
+	$ok = is_int( $v ) || ( is_float( $v ) && is_finite( $v ) && floor( $v ) === $v && abs( $v ) <= DOX_POS_APP_MAX_STOCK ) || ( is_string( $v ) && preg_match( '/^-?\d{1,9}$/D', $v ) );
+	return $ok && (int) $v >= $min && (int) $v <= $max ? (int) $v : null;
+}
+
+/**
+ * Un precio: número finito y no negativo, o su texto con punto decimal; nunca "1e3", "1,5" ni true.
+ *
+ * @return string|null
+ */
+function dox_pos_app_amount( $v ) {
+	if ( is_string( $v ) ) {
+		return preg_match( '/^\d{1,12}(\.\d{1,8})?$/D', $v ) ? wc_format_decimal( $v ) : null;
+	}
+	return ( is_int( $v ) || is_float( $v ) ) && is_finite( $v ) && $v >= 0 && $v < 1e12 ? wc_format_decimal( $v ) : null;
+}
+
+/**
+ * La ficha con los precios guardados, que son los que la app edita. `price` sigue siendo el que se cobra
+ * (la oferta, o el de la zona de precios). En un producto con variaciones, los de arriba van solo si todas
+ * coinciden; si no, null y se miran en cada una.
+ *
+ * @param array $card La ficha (dox_pos_product_card).
+ * @return array
+ */
+function dox_pos_app_card_prices( $card ) {
+	$of = function ( $id ) {
+		$p = wc_get_product( $id );
+		$r = $p ? (string) $p->get_regular_price( 'edit' ) : '';
+		$s = $p ? (string) $p->get_sale_price( 'edit' ) : '';
+		return array( 'regular_price' => '' === $r ? null : (float) $r, 'sale_price' => '' === $s ? null : (float) $s );
+	};
+	foreach ( $card['variations'] as $i => $v ) {
+		$card['variations'][ $i ] = array_merge( $v, $of( $v['id'] ) );
+	}
+	foreach ( array( 'regular_price', 'sale_price' ) as $k ) {
+		$all        = 'variable' === $card['type'] ? array_column( $card['variations'], $k ) : array( $of( $card['id'] )[ $k ] );
+		$card[ $k ] = $all && 1 === count( array_unique( $all, SORT_REGULAR ) ) ? $all[0] : null;
+	}
+	$card['price_currency'] = strtoupper( (string) get_option( 'woocommerce_currency' ) );
+	return $card;
+}
+
+/**
+ * Cambia de un producto solo lo que llega: precio normal, oferta, existencias, nombre y publicado. No toca fotos,
  * categorías, descripción ni opciones, y no lo oculta si no se pide. Se valida todo antes de guardar nada.
  *
  * @param int   $id   Producto (o una de sus tallas).
- * @param array $data {name?, published?, price?, sale_price?, stock?, stock_was?, variations?: [{id, price?, sale_price?, stock?, stock_was?}]}.
+ * @param array $data {name?, published?, price_currency?, regular_price?, sale_price?, stock?, stock_was?,
+ *                    variations?: [{id, regular_price?, sale_price?, stock?, stock_was?}]}. null es como no mandarlo;
+ *                    sale_price "" quita la oferta.
  * @return array|WP_Error La ficha, como GET products/{id}/card.
  */
 function dox_pos_app_edit_product( $id, $data ) {
@@ -463,32 +558,62 @@ function dox_pos_app_edit_product_locked( $pid, $vids, $data ) {
 	$variable = $p->is_type( 'variable' );
 	$changed  = false;
 	$name     = null;
-	if ( array_key_exists( 'name', $data ) ) {
-		$name = sanitize_text_field( (string) $data['name'] );
-		if ( '' === $name ) {
-			return new WP_Error( 'dox_pos_sin_nombre', __( 'Give the product a name.', 'dox-pos' ) );
-		}
-		$changed = true;
+	$clean    = fn( $a ) => array_filter( (array) $a, fn( $v ) => null !== $v ); // null es lo mismo que no mandarlo.
+	$data     = $clean( $data );
+	if ( isset( $data['variations'] ) && ! is_array( $data['variations'] ) ) {
+		return dox_pos_app_bad_value( 'variations' );
 	}
-	$published = array_key_exists( 'published', $data ) ? rest_sanitize_boolean( $data['published'] ) : null;
-	$changed   = $changed || null !== $published;
 
 	// Lo pedido por cada variación, por su id.
 	$rows = array();
-	foreach ( (array) ( $data['variations'] ?? array() ) as $row ) {
-		$row = (array) $row;
-		$vid = (int) ( $row['id'] ?? 0 );
-		if ( ! in_array( $vid, $vids, true ) ) {
+	foreach ( $data['variations'] ?? array() as $row ) {
+		if ( ! is_array( $row ) ) {
+			return dox_pos_app_bad_value( 'variations' );
+		}
+		$row = $clean( $row );
+		$vid = dox_pos_app_int( $row['id'] ?? null, 1, PHP_INT_MAX );
+		if ( null === $vid || ! in_array( $vid, $vids, true ) ) {
 			return new WP_Error( 'dox_pos_no_existe', __( 'That product does not exist.', 'dox-pos' ), array( 'status' => 404 ) );
 		}
 		$rows[ $vid ] = $row;
 	}
 
-	// Los precios: los de arriba van a todo el producto; los de una variación mandan sobre ellos.
+	// Los precios son los guardados, en la moneda de la tienda. `price` es el que se está cobrando (con oferta, o el
+	// de una zona en otra moneda): escribirlo cambiaría el precio por otro, así que nunca se recibe.
+	$money = false;
+	foreach ( array_merge( array( $data ), array_values( $rows ) ) as $row ) {
+		if ( array_key_exists( 'price', $row ) ) {
+			return new WP_Error( 'dox_pos_precio_campo', __( 'This price was not saved: update the app and try again.', 'dox-pos' ) );
+		}
+		$money = $money || array_key_exists( 'regular_price', $row ) || array_key_exists( 'sale_price', $row );
+	}
+	$base = strtoupper( (string) get_option( 'woocommerce_currency' ) );
+	if ( $money && ( ! is_string( $data['price_currency'] ?? null ) || strtoupper( $data['price_currency'] ) !== $base ) ) {
+		/* translators: %s: currency code, like USD */
+		return new WP_Error( 'dox_pos_moneda', sprintf( __( 'Prices are saved in %s, the store’s currency. Reload the product and try again.', 'dox-pos' ), $base ) );
+	}
+
+	if ( array_key_exists( 'name', $data ) ) {
+		if ( ! is_string( $data['name'] ) ) {
+			return dox_pos_app_bad_value( 'name' );
+		}
+		$name = sanitize_text_field( $data['name'] );
+		if ( '' === $name ) {
+			return new WP_Error( 'dox_pos_sin_nombre', __( 'Give the product a name.', 'dox-pos' ) );
+		}
+		$changed = true;
+	}
+	$published = $data['published'] ?? null;
+	if ( null !== $published && ! is_bool( $published ) ) {
+		return dox_pos_app_bad_value( 'published' );
+	}
+	$changed = $changed || null !== $published;
+
+	// Los de arriba van a todo el producto; los de una variación mandan sobre ellos.
 	$prices = array();
 	foreach ( $variable ? $vids : array( $pid ) as $tid ) {
-		$ask = array_intersect_key( (array) ( $rows[ $tid ] ?? array() ), array( 'price' => 1, 'sale_price' => 1 ) )
-			+ array_intersect_key( $data, array( 'price' => 1, 'sale_price' => 1 ) );
+		$ask = array_intersect_key( $rows[ $tid ] ?? array(), array( 'regular_price' => 1, 'sale_price' => 1 ) )
+			+ array_intersect_key( $data, array( 'regular_price' => 1, 'sale_price' => 1 ) );
 		if ( ! $ask ) {
 			continue;
 		}
@@ -499,28 +624,29 @@ function dox_pos_app_edit_product_locked( $pid, $vids, $data ) {
 		$regular = (string) $t->get_regular_price( 'edit' );
 		$sale    = (string) $t->get_sale_price( 'edit' );
 		$set     = array();
-		if ( array_key_exists( 'price', $ask ) ) {
-			$regular = is_scalar( $ask['price'] ) ? wc_format_decimal( (string) $ask['price'] ) : '';
-			if ( '' === $regular || (float) $regular <= 0 ) {
+		if ( array_key_exists( 'regular_price', $ask ) ) {
+			$regular = dox_pos_app_amount( $ask['regular_price'] );
+			if ( null === $regular ) {
+				return dox_pos_app_bad_value( 'regular_price' );
+			}
+			if ( (float) $regular <= 0 ) {
 				return new WP_Error( 'dox_pos_sin_precio', __( 'The price has to be greater than zero.', 'dox-pos' ) );
 			}
-			$set['price'] = $regular;
+			$set['regular_price'] = $regular;
 		}
 		if ( array_key_exists( 'sale_price', $ask ) ) {
-			$raw  = is_scalar( $ask['sale_price'] ) ? trim( (string) $ask['sale_price'] ) : '';
-			$sale = '' === $raw ? '' : wc_format_decimal( $raw );
-			if ( '' !== $raw && ( ! is_numeric( $sale ) || (float) $sale < 0 ) ) {
-				return new WP_Error( 'dox_pos_oferta_invalida', __( 'The sale price must be lower than the regular price.', 'dox-pos' ) );
+			$sale = '' === $ask['sale_price'] ? '' : dox_pos_app_amount( $ask['sale_price'] ); // "" quita la oferta.
+			if ( null === $sale ) {
+				return dox_pos_app_bad_value( 'sale_price' );
 			}
-			if ( '' !== $sale && 0.0 === (float) $sale ) {
-				$sale = '';
-			}
-			if ( '' !== $sale && (float) $sale >= (float) $regular ) {
-				return new WP_Error( 'dox_pos_oferta_invalida', __( 'The sale price must be lower than the regular price.', 'dox-pos' ) );
+			if ( '' !== $sale && (float) $sale <= 0 ) {
+				return new WP_Error( 'dox_pos_sin_precio', __( 'The price has to be greater than zero.', 'dox-pos' ) );
 			}
 			$set['sale_price'] = $sale;
-		} elseif ( '' !== $sale && (float) $sale >= (float) $regular ) {
-			$set['sale_price'] = ''; // Como en la caja web: una oferta que ya no es menor que el precio se quita.
+		}
+		// La oferta nunca se borra sola: si queda igual o por encima del precio normal, no se guarda nada.
+		if ( '' !== $sale && (float) $sale >= (float) $regular ) {
+			return new WP_Error( 'dox_pos_oferta_invalida', __( 'The sale price must be lower than the regular price.', 'dox-pos' ) );
 		}
 		$prices[ $tid ] = $set;
 		$changed        = true;
@@ -541,8 +667,18 @@ function dox_pos_app_edit_product_locked( $pid, $vids, $data ) {
 	$none = new WP_Error( 'dox_pos_sin_existencias', __( 'The stock of this product cannot be changed from the app. Change it in the register.', 'dox-pos' ) );
 	foreach ( $asked as $a ) {
 		list( $tid, $qty, $was ) = $a;
+		$qty = dox_pos_app_int( $qty, 0, DOX_POS_APP_MAX_STOCK );
+		if ( null === $qty ) {
+			return dox_pos_app_bad_value( 'stock' );
+		}
+		if ( null !== $was ) {
+			$was = dox_pos_app_int( $was, -DOX_POS_APP_MAX_STOCK, DOX_POS_APP_MAX_STOCK ); // Puede ir negativo (pedidos en espera).
+			if ( null === $was ) {
+				return dox_pos_app_bad_value( 'stock_was' );
+			}
+		}
 		$t = wc_get_product( $tid );
-		if ( ! $t || ! is_numeric( $qty ) || (int) $qty < 0 || ! $t->managing_stock() ) {
+		if ( ! $t || ! $t->managing_stock() ) {
 			return $none;
 		}
 		$pool = $t->is_type( 'variation' ) ? dox_pos_pool_key( $t ) : '';
@@ -555,15 +691,15 @@ function dox_pos_app_edit_product_locked( $pid, $vids, $data ) {
 			}
 		}
 		$key = '' !== $pool ? 'pool:' . $pool : 'id:' . $hold;
-		if ( isset( $stock[ $key ] ) && $stock[ $key ][1] !== (int) $qty ) {
+		if ( isset( $stock[ $key ] ) && $stock[ $key ][1] !== $qty ) {
 			return $none; // Las mismas unidades compartidas con dos números distintos.
 		}
 		$now = '' !== $pool ? (int) dox_pos_pool_stock( $pid, $pool ) : (int) $t->get_stock_quantity();
-		if ( null !== $was && '' !== $was && (int) $was !== $now ) {
+		if ( null !== $was && $was !== $now ) {
 			/* translators: 1: current stock in store, 2: stock when the form was opened */
-			return new WP_Error( 'dox_pos_stock_cambio', sprintf( __( 'Stock changed while you were editing (now %1$d, was %2$d). Reload the product and try again.', 'dox-pos' ), $now, (int) $was ) );
+			return new WP_Error( 'dox_pos_stock_cambio', sprintf( __( 'Stock changed while you were editing (now %1$d, was %2$d). Reload the product and try again.', 'dox-pos' ), $now, $was ) );
 		}
-		$stock[ $key ] = array( '' !== $pool ? $tid : $hold, (int) $qty, null !== $was && '' !== $was ? (int) $was : null );
+		$stock[ $key ] = array( '' !== $pool ? $tid : $hold, $qty, $was );
 		$changed       = true;
 	}
 
@@ -579,12 +715,14 @@ function dox_pos_app_edit_product_locked( $pid, $vids, $data ) {
 	try {
 		foreach ( $prices as $tid => $set ) {
 			$t = $tid === $pid ? $p : wc_get_product( $tid );
-			if ( isset( $set['price'] ) ) {
-				$t->set_regular_price( $set['price'] );
+			if ( isset( $set['regular_price'] ) ) {
+				$t->set_regular_price( $set['regular_price'] );
 			}
 			if ( isset( $set['sale_price'] ) ) {
 				$t->set_sale_price( $set['sale_price'] );
-				if ( '' === $set['sale_price'] ) {
+				// Sin oferta se van sus fechas; y una oferta nueva no nace vencida por las fechas de la anterior.
+				$to = $t->get_date_on_sale_to( 'edit' );
+				if ( '' === $set['sale_price'] || ( $to && $to->getTimestamp() < time() ) ) {
 					$t->set_date_on_sale_from( '' );
 					$t->set_date_on_sale_to( '' );
 				}
@@ -638,6 +776,33 @@ function dox_pos_app_edit_product_locked( $pid, $vids, $data ) {
 /* ------------------------------------------------ La cotización completa */
 
 /**
+ * Si la línea es de un producto sin publicar que quien pregunta no puede ver. Entonces la cotización no
+ * dice cómo se llama, cuánto vale ni cuántos quedan.
+ *
+ * @param WC_Product|false|null $p El producto o la variación.
+ * @return bool
+ */
+function dox_pos_app_quote_hidden( $p ) {
+	if ( ! $p ) {
+		return false;
+	}
+	$parent = $p->is_type( 'variation' ) ? wc_get_product( $p->get_parent_id() ) : $p;
+	return ( ! $parent || 'publish' !== $parent->get_status() ) && ! dox_pos_actor_can( dox_pos_products_cap() );
+}
+
+/**
+ * La cotización (sale/quote) como la recibe la app: las cuentas de siempre (sin las líneas que no puede ver) y lo añadido.
+ *
+ * @param array $data Cuerpo de la venta.
+ * @return array
+ */
+function dox_pos_app_sale_quote( $data ) {
+	$seen          = $data;
+	$seen['lines'] = array_values( array_filter( (array) ( $data['lines'] ?? array() ), fn( $l ) => ! is_array( $l ) || ! dox_pos_app_quote_hidden( wc_get_product( (int) ( $l['id'] ?? 0 ) ) ) ) );
+	return dox_pos_app_quote( $data, dox_pos_sale_quote( $seen ) );
+}
+
+/**
  * Lo que a sale/quote le falta para que la app no calcule: abono, saldo, lo que queda de cada línea y
  * todo lo que impediría guardar. Recibe el mismo cuerpo que POST orders y no guarda nada. Las reglas son
  * las de dox_pos_create_order_locked(): si allá cambia una, cambia aquí.
@@ -662,7 +827,7 @@ function dox_pos_app_quote( $data, $q ) {
 	};
 	$dec     = dox_pos_decimals();
 	$hold    = ! empty( $data['hold'] );
-	$counter = ! empty( $data['counter'] ) && ! $hold && dox_pos_counter_on();
+	$counter = dox_pos_sale_is_counter( $data );
 	$cust    = is_array( $data['customer'] ?? null ) ? $data['customer'] : array();
 	$phone   = trim( sanitize_text_field( (string) ( $cust['phone'] ?? '' ) ) );
 
@@ -688,6 +853,11 @@ function dox_pos_app_quote( $data, $q ) {
 		}
 		if ( ! $p ) {
 			$fail( 'dox_pos_no_existe', __( 'That product does not exist.', 'dox-pos' ), $i );
+			continue;
+		}
+		if ( dox_pos_app_quote_hidden( $p ) ) {
+			$lines[] = array( 'index' => $i, 'id' => $id, 'qty' => $qty, 'name' => '', 'price' => 0.0, 'total' => 0.0, 'available' => 0 );
+			$fail( 'dox_pos_no_disponible', __( 'This product is no longer for sale.', 'dox-pos' ), $i );
 			continue;
 		}
 		$parent = $p->is_type( 'variation' ) ? wc_get_product( $p->get_parent_id() ) : $p;
@@ -819,6 +989,9 @@ function dox_pos_app_quote( $data, $q ) {
 	}
 
 	$owed = max( 0.0, round( $grand - $credit, $dec ) );
+	if ( $abono > 0 ) {
+		$report( dox_pos_deposit_amount_problem( $abono, $owed, dox_pos_currency() ) ); // La regla del abono a un apartado.
+	}
 	$now  = $hold ? min( $abono, $owed ) : ( ( $counter || ! empty( $pay['paid'] ) ) ? $owed : 0.0 );
 	return array_merge(
 		$q,

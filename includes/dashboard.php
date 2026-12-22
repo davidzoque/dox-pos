@@ -247,6 +247,7 @@ function dox_pos_dashboard_pending( &$open = null ) {
 				$open['to_ship'][] = $o;
 			}
 			if ( 'cod' === $o->get_payment_method() ) {
+				$total                = max( 0.0, $total - (float) $o->get_total_refunded() ); // Lo devuelto ya no se cobra.
 				$open['to_collect'][] = $o;
 				if ( ! isset( $by_cur[ $cur ] ) ) {
 					$by_cur[ $cur ] = array( 'currency' => $cur, 'cod' => 0.0, 'cod_n' => 0, 'holds' => 0.0, 'holds_n' => 0 );

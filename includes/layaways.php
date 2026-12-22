@@ -130,10 +130,11 @@ function dox_pos_layaway_deposits( $order ) {
 /**
  * Todo lo de un apartado de una vez, para la caja, el Panel y el Pro.
  *
- * @param WC_Order $order El pedido.
+ * @param WC_Order $order         El pedido.
+ * @param bool     $with_deposits Con la lista de abonos (abre cada pedido de abono).
  * @return array|null null si no es un apartado.
  */
-function dox_pos_layaway_info( $order ) {
+function dox_pos_layaway_info( $order, $with_deposits = true ) {
 	if ( ! dox_pos_is_layaway( $order ) ) {
 		return null;
 	}
@@ -155,7 +156,7 @@ function dox_pos_layaway_info( $order ) {
 		'never'      => $never,
 		'expired'    => $open && $until && $until <= time(),
 		'hours_left' => $open && $until ? max( 0, (int) ceil( ( $until - time() ) / HOUR_IN_SECONDS ) ) : 0,
-		'deposits'   => dox_pos_layaway_deposits( $order ),
+		'deposits'   => $with_deposits ? dox_pos_layaway_deposits( $order ) : array(),
 	);
 }
 
@@ -163,7 +164,7 @@ function dox_pos_layaway_info( $order ) {
  * Lo de un apartado para la lista de pedidos: sin la lista de abonos.
  */
 function dox_pos_layaway_brief( $order ) {
-	$i = dox_pos_layaway_info( $order );
+	$i = dox_pos_layaway_info( $order, false ); // Sin los abonos no se abre cada pedido de abono.
 	if ( ! $i ) {
 		return null;
 	}
@@ -255,6 +256,22 @@ function dox_pos_layaway_change_deadline( $order, $hours ) {
  * ===================================================================== */
 
 /**
+ * Un abono mayor que lo que falta por pagar. Lo usan el abono a un apartado y la cotización de la app.
+ *
+ * @param float  $amount   El abono.
+ * @param float  $left     Lo que falta.
+ * @param string $currency La moneda.
+ * @return WP_Error|null
+ */
+function dox_pos_deposit_amount_problem( $amount, $left, $currency ) {
+	if ( $amount > $left + 0.00001 ) {
+		/* translators: %s: amount left to pay */
+		return new WP_Error( 'dox_pos_abono_monto', sprintf( __( 'The deposit cannot be more than what is left to pay (%s).', 'dox-pos' ), dox_pos_money( $left, $currency ) ) );
+	}
+	return null;
+}
+
+/**
  * Un abono a un apartado: entra el dinero (un pedido de abono, con su forma de pago, que cuenta como
  * venta hoy) y el apartado lo usa en el acto, así que su total baja a lo que falta. Si con eso queda
  * pagado entero, se da por pagado.
@@ -311,9 +328,9 @@ function dox_pos_layaway_add_deposit_locked( $order_id, $amount, $payment, $ref,
 	if ( $amount <= 0 ) {
 		return new WP_Error( 'dox_pos_abono_monto', __( 'Write how much the deposit is.', 'dox-pos' ) );
 	}
-	if ( $amount > $left + 0.00001 ) {
-		/* translators: %s: amount left to pay */
-		return new WP_Error( 'dox_pos_abono_monto', sprintf( __( 'The deposit cannot be more than what is left to pay (%s).', 'dox-pos' ), dox_pos_money( $left, $order->get_currency() ) ) );
+	$problem = dox_pos_deposit_amount_problem( $amount, $left, $order->get_currency() );
+	if ( $problem ) {
+		return $problem;
 	}
 	$methods = dox_pos_payment_methods();
 	$pay_key = sanitize_key( (string) $payment );

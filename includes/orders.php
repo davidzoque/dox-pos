@@ -369,6 +369,17 @@ function dox_pos_create_order( $data, $hold ) {
 }
 
 /**
+ * ¿Es una venta del Mostrador? Un apartado nunca lo es, y con el Mostrador apagado tampoco. La venta y la
+ * cotización preguntan aquí.
+ *
+ * @param array $data Cuerpo de la venta.
+ * @return bool
+ */
+function dox_pos_sale_is_counter( $data ) {
+	return ! empty( $data['counter'] ) && empty( $data['hold'] ) && dox_pos_counter_on();
+}
+
+/**
  * Un descuento mayor que los productos, o por encima del tope de Ajustes. Lo usan la venta y la cotización.
  *
  * @param float $discount Descuento en dinero.
@@ -499,7 +510,7 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	}
 	// Una venta del Mostrador (includes/counter.php): sin envío, con el canal en mano y sus formas de pago,
 	// y dentro del turno de la caja abierta (el cierre cuenta su efectivo).
-	$counter = ! empty( $data['counter'] ) && ! $hold && dox_pos_counter_on();
+	$counter = dox_pos_sale_is_counter( $data );
 	if ( ! $counter && dox_pos_is_counter_only() ) {
 		return new WP_Error( 'dox_pos_solo_mostrador', __( 'Your user only has access to the Counter.', 'dox-pos' ) );
 	}
@@ -639,6 +650,10 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	$ship       = $counter ? array() : (array) ( $data['shipping'] ?? array() );
 	$ship_item  = null;
 	$ship_gross = 0.0;
+	// Un envío con costo y sin nombre se cobra igual que lo cotiza sale/quote, con el nombre genérico.
+	if ( empty( $ship['label'] ) && (float) ( $ship['cost'] ?? 0 ) > 0 ) {
+		$ship['label'] = __( 'Shipping', 'dox-pos' );
+	}
 	if ( ! empty( $ship['label'] ) ) {
 		$ship_gross = max( 0.0, (float) ( $ship['cost'] ?? 0 ) );
 		$ship_item  = new WC_Order_Item_Shipping();
@@ -1945,7 +1960,7 @@ function dox_pos_hold_message( $order ) {
 	foreach ( $order->get_items() as $item ) {
 		$items[] = $item->get_name() . ( $item->get_quantity() > 1 ? ' ×' . $item->get_quantity() : '' );
 	}
-	$info = dox_pos_layaway_info( $order );
+	$info = dox_pos_layaway_info( $order, false );
 	// Un dato que no aplica (sin plazo, sin abonos) se queda vacío y se quita la frase que lo lleva (no
 	// la línea entera: una plantilla de una sola línea perdería el saludo). Así la misma plantilla sirve
 	// para un apartado con fecha o sin ella, con abono o sin él. El enlace de pago nunca se quita.
@@ -2458,7 +2473,8 @@ function dox_pos_sale_quote( $data ) {
 	$classes  = array();
 	$cust     = is_array( $data['customer'] ?? null ) ? $data['customer'] : array();
 	$based    = (string) get_option( 'woocommerce_tax_based_on', 'shipping' );
-	if ( 'base' === $based || ! empty( $data['counter'] ) ) { // El Mostrador paga los impuestos de la tienda.
+	$counter  = dox_pos_app_enabled() && dox_pos_sale_is_counter( $data ); // La caja web no cotiza el Mostrador por aquí.
+	if ( 'base' === $based || $counter ) { // El Mostrador paga los impuestos de la tienda.
 		$c   = WC()->countries;
 		$loc = array(
 			'country'  => $c->get_base_country(),
@@ -2506,7 +2522,7 @@ function dox_pos_sale_quote( $data ) {
 		}
 	}
 	$discount = max( 0.0, min( (float) ( $data['discount'] ?? 0 ), $sub ) );
-	$ship     = is_array( $data['shipping'] ?? null ) ? max( 0.0, (float) ( $data['shipping']['cost'] ?? 0 ) ) : 0.0;
+	$ship     = ! $counter && is_array( $data['shipping'] ?? null ) ? max( 0.0, (float) ( $data['shipping']['cost'] ?? 0 ) ) : 0.0; // El Mostrador no lleva envío.
 	if ( ! $on || $included ) {
 		return array(
 			'subtotal' => round( $sub, $dec ),
