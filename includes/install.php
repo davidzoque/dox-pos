@@ -19,8 +19,8 @@ function dox_pos_maybe_install() {
 		return;
 	}
 	// La tabla de la app, aparte: si no se deja crear, se reintenta cada hora y no en cada visita.
-	if ( DOX_POS_APP_DB !== (string) get_option( 'dox_pos_app_db', '0' ) && ! get_transient( 'dox_pos_app_db_retry' ) ) {
-		set_transient( 'dox_pos_app_db_retry', 1, HOUR_IN_SECONDS );
+	if ( dox_pos_app_enabled() && DOX_POS_APP_DB !== (string) get_option( 'dox_pos_app_db', '0' ) && DOX_POS_APP_DB !== get_transient( 'dox_pos_app_db_retry' ) ) {
+		set_transient( 'dox_pos_app_db_retry', DOX_POS_APP_DB, HOUR_IN_SECONDS ); // Con la versión: la que sigue no espera.
 		dox_pos_install_app_table();
 	}
 	// Cambió la ruta en los ajustes: las reglas se reescriben en la carga siguiente,
@@ -56,7 +56,7 @@ function dox_pos_install() {
  * desde versiones anteriores, evitando SELECT extra en cada visita pública.
  */
 function dox_pos_ensure_autoload_options() {
-	$names = array( 'dox_pos_version', 'dox_pos_flush', 'dox_pos_shifts_db', 'dox_pos_credit_db', 'dox_pos_entries_db', 'dox_pos_app_db' );
+	$names = array( 'dox_pos_version', 'dox_pos_flush', 'dox_pos_shifts_db', 'dox_pos_credit_db', 'dox_pos_entries_db' );
 	if ( function_exists( 'wp_set_option_autoload_values' ) ) {
 		wp_set_option_autoload_values( array_fill_keys( $names, true ) );
 		return;
@@ -214,7 +214,9 @@ function dox_pos_install_tables() {
 			KEY product_created (product_id,created_at)
 		) {$charset};"
 	);
-	dox_pos_install_app_table();
+	if ( dox_pos_app_enabled() ) {
+		dox_pos_install_app_table();
+	}
 }
 
 /**

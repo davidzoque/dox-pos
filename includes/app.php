@@ -32,6 +32,8 @@
  * afecta la fila), y muere antes si se cierra la sesión que lo creó o cambia la contraseña de quien lo
  * creó o de a quien conecta.
  *
+ * De fábrica está APAGADO (la app todavía no existe): ver dox_pos_app_enabled().
+ *
  * @package DoxPos
  */
 
@@ -44,6 +46,39 @@ define( 'DOX_POS_APP_TTL', 10 * MINUTE_IN_SECONDS ); // El código que nace en l
 define( 'DOX_POS_APP_QR_TTL', 2 * MINUTE_IN_SECONDS ); // El del QR: se ve en una pantalla, dura poco.
 define( 'DOX_POS_APP_DB', '4' ); // Versión de las tablas de la app (códigos y teléfonos).
 define( 'DOX_POS_APP_NOTICE', 'dox_pos_app_notice' ); // La acción que manda el correo de un teléfono nuevo.
+
+/**
+ * El interruptor de la conexión de teléfonos. Apagado de fábrica y sin ajuste a la vista: se enciende con
+ * define( 'DOX_POS_APP_ENABLED', true ) en wp-config.php o con el filtro dox_pos_app_enabled (antes de init).
+ * Apagado no hay botón, rutas, pantalla, cabecera, tablas ni correos; las llaves guardadas no abren nada.
+ *
+ * @return bool
+ */
+function dox_pos_app_enabled() {
+	return (bool) apply_filters( 'dox_pos_app_enabled', defined( 'DOX_POS_APP_ENABLED' ) && DOX_POS_APP_ENABLED );
+}
+
+// Todo lo que la conexión engancha, solo si está encendida. Lo de cortar teléfonos (contraseña, rol) no
+// pasa por aquí: tiene que funcionar también con ella apagada.
+add_action( 'init', 'dox_pos_app_boot', 5 );
+function dox_pos_app_boot() {
+	if ( ! dox_pos_app_enabled() ) {
+		return;
+	}
+	add_action( DOX_POS_APP_NOTICE, 'dox_pos_app_notify', 10, 4 );
+	add_action( 'rest_api_init', 'dox_pos_app_routes' );
+	add_filter( 'rest_authentication_errors', 'dox_pos_app_authenticate', PHP_INT_MIN );
+	// Al terminar la petición de la caja: cabeceras sin caché y, si entró con llave, se acaba su sesión.
+	add_filter( 'rest_post_dispatch', 'dox_pos_app_close', PHP_INT_MAX, 3 );
+	// La llave no abre rutas de fuera de la caja: va lo primero y se repite antes de ejecutar la ruta.
+	add_filter( 'rest_pre_dispatch', 'dox_pos_app_fence', PHP_INT_MIN, 3 );
+	add_filter( 'rest_request_before_callbacks', 'dox_pos_app_fence', PHP_INT_MAX, 3 );
+	// El PIN del Pro no es para el teléfono conectado.
+	add_filter( 'dox_pos_counter_pin_active', 'dox_pos_app_pin_active', 20 );
+	add_filter( 'rest_pre_dispatch', 'dox_pos_app_lift_pin', 20, 3 );
+	// La sesión que se abre con una petición de la app pendiente queda marcada.
+	add_filter( 'attach_session_information', 'dox_pos_app_mark_session' );
+}
 
 /**
  * La tabla de los códigos.
@@ -293,7 +328,8 @@ function dox_pos_app_claim( $code, $verifier, $device ) {
 	}
 	// Cambió una contraseña (la de a quien conecta o la de quien lo creó) o se cerró la sesión que lo creó:
 	// el código ya no vale, haya sido donde haya sido (otro sitio de la red, el plugin apagado).
-	if ( ! hash_equals( $row['user_mark'], dox_pos_app_pass_mark( $user ) ) || ! dox_pos_app_session_alive( (int) $row['created_by'], $row['session_hash'] ) ) {
+	// Sin marcas (una tabla que no se dejó actualizar) tampoco vale.
+	if ( ! hash_equals( (string) ( $row['user_mark'] ?? '' ), dox_pos_app_pass_mark( $user ) ) || ! dox_pos_app_session_alive( (int) $row['created_by'], (string) ( $row['session_hash'] ?? '' ) ) ) {
 		return $bad;
 	}
 	// Quien creó el código tiene que poder crearlo todavía (la sesión y el actor).
@@ -302,7 +338,7 @@ function dox_pos_app_claim( $code, $verifier, $device ) {
 		'actor_mark'   => (int) $row['actor_id'],
 	) as $mark => $maker_id ) {
 		$maker = get_userdata( $maker_id );
-		if ( ! $maker || ! hash_equals( $row[ $mark ], dox_pos_app_pass_mark( $maker ) ) || ! user_can( $maker, DOX_POS_CAP ) || ! dox_pos_app_can_connect( $maker, $user ) ) {
+		if ( ! $maker || ! hash_equals( (string) ( $row[ $mark ] ?? '' ), dox_pos_app_pass_mark( $maker ) ) || ! user_can( $maker, DOX_POS_CAP ) || ! dox_pos_app_can_connect( $maker, $user ) ) {
 			return $bad;
 		}
 	}
@@ -405,7 +441,6 @@ function dox_pos_app_queue_notice( $user_id, $creator_id, $device ) {
 		wp_schedule_single_event( time(), DOX_POS_APP_NOTICE, $args );
 	}
 }
-add_action( DOX_POS_APP_NOTICE, 'dox_pos_app_notify', 10, 4 );
 
 /**
  * Avisa por correo de que se conectó un teléfono: a su usuario y, si es otra persona, a quien creó el
@@ -471,7 +506,7 @@ function dox_pos_app_notify( $user_id, $creator_id, $device, $when ) {
  */
 function dox_pos_app_revoke( $user_id ) {
 	global $wpdb;
-	if ( DOX_POS_APP_DB !== (string) get_option( 'dox_pos_app_db' ) ) {
+	if ( ! get_option( 'dox_pos_app_db' ) ) { // Nunca se encendió: no hay nada que cortar.
 		return; // Este sitio no tiene las tablas.
 	}
 	$wpdb->query( $wpdb->prepare( 'UPDATE %i SET revoked_at = %s WHERE user_id = %d AND revoked_at IS NULL', dox_pos_app_phones_table(), gmdate( 'Y-m-d H:i:s' ), $user_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
@@ -494,6 +529,9 @@ function dox_pos_app_users() {
 add_action( 'wp_set_password', 'dox_pos_app_password_set', 10, 3 );
 function dox_pos_app_password_set( $password, $user_id, $old_user_data = null ) {
 	global $wpdb;
+	if ( ! is_multisite() && ! get_option( 'dox_pos_app_db' ) ) {
+		return; // Nunca se encendió (en una red se mira sitio por sitio, más abajo).
+	}
 	$same = $old_user_data && ! empty( $old_user_data->user_pass ) && wp_check_password( $password, $old_user_data->user_pass, $user_id );
 	$user = $same ? get_userdata( $user_id ) : null;
 	if ( ! $same ) {
@@ -503,7 +541,7 @@ function dox_pos_app_password_set( $password, $user_id, $old_user_data = null ) 
 	$sites = is_multisite() ? array_keys( get_blogs_of_user( $user_id ) ) : array( get_current_blog_id() );
 	foreach ( $sites as $site ) {
 		$switched = is_multisite() && switch_to_blog( $site );
-		if ( $user && DOX_POS_APP_DB === (string) get_option( 'dox_pos_app_db' ) ) {
+		if ( $user && get_option( 'dox_pos_app_db' ) ) {
 			$wpdb->query( $wpdb->prepare( 'UPDATE %i SET pass_mark = %s WHERE user_id = %d AND pass_mark = %s AND revoked_at IS NULL', dox_pos_app_phones_table(), dox_pos_app_pass_mark( $user ), $user_id, dox_pos_app_pass_mark( $old_user_data ) ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		}
 		if ( $switched ) {
@@ -534,7 +572,7 @@ function dox_pos_app_roles_changed( $meta_id, $user_id, $key ) {
 function dox_pos_app_recheck() {
 	foreach ( (array) ( $GLOBALS['dox_pos_app_recheck'] ?? array() ) as list( $site, $id ) ) {
 		$switched = is_multisite() && get_current_blog_id() !== $site && switch_to_blog( $site );
-		if ( ! ( new WP_User( $id, '', get_current_blog_id() ) )->has_cap( DOX_POS_CAP ) || ( is_multisite() && ! is_user_member_of_blog( $id ) ) ) {
+		if ( get_option( 'dox_pos_app_db' ) && ( ! ( new WP_User( $id, '', get_current_blog_id() ) )->has_cap( DOX_POS_CAP ) || ( is_multisite() && ! is_user_member_of_blog( $id ) ) ) ) {
 			dox_pos_app_revoke( $id );
 		}
 		if ( $switched ) {
@@ -546,7 +584,6 @@ function dox_pos_app_recheck() {
 
 /* ---------------------------------------------------------------- API REST */
 
-add_action( 'rest_api_init', 'dox_pos_app_routes' );
 function dox_pos_app_routes() {
 	$ns = 'dox-pos/v1';
 	// Pública: la app la pide al escribir la dirección, antes de tener cuenta. Solo dice lo que ya se ve en la caja.
@@ -719,7 +756,6 @@ function dox_pos_app_is_route( $route ) {
 // serve_request(), o sea una petición HTTP de verdad a la API, con la ruta ya resuelta y antes de ejecutar
 // nada. Va lo primero para que los demás vean al usuario (y puedan negarle), y al devolver true el núcleo
 // no llega a mirar la cookie ni su nonce (rest_cookie_check_errors, prioridad 100).
-add_filter( 'rest_authentication_errors', 'dox_pos_app_authenticate', PHP_INT_MIN );
 function dox_pos_app_authenticate( $result ) {
 	$route = $GLOBALS['wp']->query_vars['rest_route'] ?? ''; // La ruta que de verdad se pidió por HTTP.
 	if ( ! isset( $_SERVER['HTTP_X_DOX_APP_KEY'] ) || ! ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || ! dox_pos_app_is_route( $route ) ) {
@@ -798,7 +834,6 @@ function dox_pos_app_no_cache() {
 
 // Al terminar la petición de la caja: cabeceras sin caché y, si entró con llave, se acaba la sesión de esa
 // llave (lo que otro plugin haga después ya no va como el usuario) y no sale ninguna cookie.
-add_filter( 'rest_post_dispatch', 'dox_pos_app_close', PHP_INT_MAX, 3 );
 function dox_pos_app_close( $response, $server, $request ) {
 	if ( ! dox_pos_app_is_route( $request->get_route() ) ) {
 		return $response;
@@ -820,8 +855,6 @@ function dox_pos_app_close( $response, $server, $request ) {
 
 // Si mientras tanto algo despacha por dentro una ruta que no es de la caja, la llave no la abre. Va lo
 // primero y se repite antes de ejecutar la ruta, por si otro plugin pisa la respuesta.
-add_filter( 'rest_pre_dispatch', 'dox_pos_app_fence', PHP_INT_MIN, 3 );
-add_filter( 'rest_request_before_callbacks', 'dox_pos_app_fence', PHP_INT_MAX, 3 );
 function dox_pos_app_fence( $result, $unused, $request ) {
 	if ( ! isset( $GLOBALS['dox_pos_app_phone'] ) || dox_pos_app_is_route( $request->get_route() ) ) {
 		return $result;
@@ -850,14 +883,12 @@ function dox_pos_app_skips_pin() {
 	return ! isset( $_SERVER['HTTP_X_DOX_CASHIER'] ) && dox_pos_app_phone();
 }
 
-add_filter( 'dox_pos_counter_pin_active', 'dox_pos_app_pin_active', 20 );
 function dox_pos_app_pin_active( $active ) {
 	return $active && ! dox_pos_app_skips_pin();
 }
 
 // El Pro corta con 423 antes de llegar a la ruta (rest_pre_dispatch, 10 y 11): se levanta para el
 // teléfono conectado, y para las dos rutas públicas de la conexión, que no tienen cajero.
-add_filter( 'rest_pre_dispatch', 'dox_pos_app_lift_pin', 20, 3 );
 function dox_pos_app_lift_pin( $result, $server, $request ) {
 	if ( ! is_wp_error( $result ) || 'dox_pos_pin' !== $result->get_error_code() ) {
 		return $result;
@@ -1115,7 +1146,6 @@ function dox_pos_app_consume( $pending ) {
 }
 
 // La sesión que se abre con una petición de la app pendiente queda marcada: con el PIN, solo ella conecta.
-add_filter( 'attach_session_information', 'dox_pos_app_mark_session' );
 function dox_pos_app_mark_session( $info ) {
 	$pending = dox_pos_app_read_pending();
 	if ( $pending ) {
