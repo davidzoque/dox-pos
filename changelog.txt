@@ -2,6 +2,10 @@
 
 Every version, newest first. The readme on WordPress.org shows only the recent ones.
 
+= 0.73.0 =
+* Changed: the Plugins screen now lists the plugin as "Dox POS for WooCommerce", the same name it has on WordPress.org.
+* Under the hood: groundwork for connecting phones to the register. It is switched off by default and nothing changes in the register.
+
 = 0.72.0 =
 * Improved: turning off "Published in the store" now saves the product as a draft in WooCommerce instead of private, which is the signal Meta for WooCommerce uses to also remove it from its catalog and ads. The register still shows it as Hidden.
 * Note: products that were already hidden as private do not change. To take them out of Meta, publish them and hide them again.

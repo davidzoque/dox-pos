@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.72.0
+Stable tag: 0.73.0
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -120,6 +120,10 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 == Changelog ==
 
+= 0.73.0 =
+* Changed: the Plugins screen now lists the plugin as "Dox POS for WooCommerce", the same name it has on WordPress.org.
+* Under the hood: groundwork for connecting phones to the register. It is switched off by default and nothing changes in the register.
+
 = 0.72.0 =
 * Improved: turning off "Published in the store" now saves the product as a draft in WooCommerce instead of private, which is the signal Meta for WooCommerce uses to also remove it from its catalog and ads. The register still shows it as Hidden.
 * Note: products that were already hidden as private do not change. To take them out of Meta, publish them and hide them again.
@@ -141,17 +145,5 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 * New: the order detail now shows "Given back" and "Net sale" under the total when an order has money refunds, the same figure Reports use.
 * Improved: a fully returned order that was given back in money now reads "Returned" instead of "Delivered", and Reports keep "No money went out" adjustments apart from money that left by a payment method.
 * Improved: each store-credit return now remembers the phone its credit went to, so later actions always reach the right customer.
-
-= 0.68.0 =
-* New: repeat customer autofill in Sell. Typing a customer phone number shows their previous order count and most recent local shipping address (compatible with both HPOS and classic order storage, excluding cancelled/refunded orders and layaway deposit child orders) with a one-tap "Fill address" button that clears automatically if the phone number is changed.
-* New: sale price field in the register product form (for simple and variable products, validating sale price < regular price, preserving WooCommerce scheduled sale dates when changing the amount, supporting mixed sale prices per size with 0 to clear all, and updating margin and summary previews).
-* New: "Create similar" button in Edit this product, quick product cards and post-creation notices to duplicate a product's category, price, cost, package, descriptions, sizes and colors with blank SKU, photos and units.
-* New: variation-level barcode labels (with a "By variation (size/color)" / "By product" switch and inline variation picker) so scanning a variation label at the Counter adds that exact size or color straight to the cart, plus a "Print labels" button on stock entries (and right after saving one, including quick access to recent entries on mobile).
-* Improved: updated Settings > Pro tab highlighting the four Dox POS Pro modules, and generalized sample product names, SKUs and decimal-aware currency examples outside any single country or niche.
-* Performance: History, Daily Cash and Dashboard now query order IDs directly in SQL (compatible with both HPOS and classic storage), load orders in batches of 100 using WooCommerce cache priming, skip full order formatting when only totals are needed, and aggregate top-selling products directly in SQL (subtracting partial refunds and excluding trashed refunds).
-* Performance: Search and Catalog now prime products, published variations, thumbnails, attribute labels (multilingual-safe) and shared stock pools in batches, cutting database queries per page and search dramatically.
-* Performance: zero extra database queries on public storefront hits (autoloaded internal schema options and on-demand loading for register/report modules that do not run on the public storefront, while keeping web checkout, shared stock pools, weight shipping, store credit and the stock ledger active).
-* Performance: added composite database indexes on `dox_pos_stock_log` (`reason, created_at` and `product_id, created_at`) and `dox_pos_entries` (`invoice` and `status, created_at`), and avoided N+1 shipping refund queries on orders without refunds.
-* Improved: Settings > Products now serializes changed category variation rules into a single JSON field so stores with 300+ categories never hit PHP's `max_input_vars` limit, and caches category summaries until categories or products change.
 
 Full changelog: https://help.doxstudio.com/dox-pos-changelog/
