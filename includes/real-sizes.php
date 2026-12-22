@@ -57,6 +57,7 @@ function dox_pos_real_size_label( $v ) {
 function dox_pos_real_forget() {
 	dox_pos_real_split( null, true );
 	dox_pos_real_size_steps( array(), true );
+	dox_pos_real_comparable( array(), true );
 }
 
 /**
@@ -93,22 +94,33 @@ function dox_pos_real_size_steps( $group, $forget = false ) {
 }
 
 /**
- * ¿Sirve el orden de este grupo para contar distancias? Un número suelto ("5", "6X") junto a tallas en años
- * ("4T", "6 años") no se sabe dónde queda: el número se ordena como meses y saldría antes que todas.
+ * ¿Sirve el orden de este grupo para contar distancias? Un número suelto ("5", "6X") junto a tallas con unidad
+ * ("4T", "6 años", "12 meses") no se sabe dónde queda: el número se ordena como meses y saldría antes que todas.
  *
- * @param int[] $group Variaciones del grupo.
+ * @param int[] $group  Variaciones del grupo.
+ * @param bool  $forget Solo olvidar lo recordado.
  * @return bool
  */
-function dox_pos_real_comparable( $group ) {
-	$bare  = false;
-	$years = false;
+function dox_pos_real_comparable( $group, $forget = false ) {
+	static $cache = array();
+	if ( $forget ) {
+		$cache = array();
+		return true;
+	}
+	$k = implode( ',', $group );
+	if ( isset( $cache[ $k ] ) ) {
+		return $cache[ $k ];
+	}
+	$bare = false;
+	$unit = false;
 	foreach ( $group as $gid ) {
 		$g = wc_get_product( $gid );
 		$n = $g ? mb_strtolower( remove_accents( dox_pos_real_size_label( $g ) ) ) : '';
 		$bare  = $bare || preg_match( '/^(?:talla\s*)?\d+x?$/', $n );
-		$years = $years || preg_match( '/\d\s*(?:t|a|anos?|y|years?)(?![a-z])/', $n );
+		$unit  = $unit || preg_match( '/\d\s*(?:t|a|anos?|y|years?|m|mes|meses)(?![a-z])/', $n );
 	}
-	return ! ( $bare && $years );
+	$cache[ $k ] = ! ( $bare && $unit );
+	return $cache[ $k ];
 }
 
 /**

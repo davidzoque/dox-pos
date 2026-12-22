@@ -99,14 +99,68 @@ function dox_pos_stock_sync_many( $ids, $force = false ) {
 		return;
 	}
 	$running = true;
+	$waiting = dox_pos_stock_dirty( 0, true ); // Lo que ya estaba pendiente.
+	$done    = array();
 	try {
-		foreach ( (array) $ids as $id ) {
-			dox_pos_stock_sync( (int) $id, $force );
+		foreach ( array_map( 'intval', (array) $ids ) as $id ) {
+			try {
+				dox_pos_stock_sync( $id, $force );
+			} catch ( Throwable $e ) { // Uno que falle no deja sin revisar a los demás.
+				wc_get_logger()->warning( sprintf( 'Stock visibility of product #%d could not be updated: %s', $id, $e->getMessage() ), array( 'source' => 'dox-pos' ) );
+			}
+			$done[] = $id;
 		}
 	} finally {
 		$running = false;
-		dox_pos_stock_dirty( 0, true ); // Lo que se marcó al guardar el propio arreglo ya está revisado.
+		// Se devuelve lo que no se procesó; lo que se marcó al guardar los ya revisados sobra.
+		foreach ( array_diff( array_merge( $waiting, dox_pos_stock_dirty( 0, true ) ), $done ) as $id ) {
+			dox_pos_stock_dirty( $id );
+		}
 	}
+}
+
+/**
+ * Los precios distintos que tienen guardados unas variaciones.
+ *
+ * @param int[] $ids Variaciones.
+ * @return string[]
+ */
+function dox_pos_stock_prices( $ids ) {
+	global $wpdb;
+	if ( ! $ids ) {
+		return array();
+	}
+	$in = implode( ',', array_map( 'intval', $ids ) );
+	return $wpdb->get_col( "SELECT DISTINCT meta_value FROM {$wpdb->postmeta} WHERE meta_key = '_price' AND meta_value <> '' AND post_id IN ( $in )" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+}
+
+/**
+ * ¿Puede haber algo que corregir? Con talla real, bolsa o total en el producto, sí. Sin nada de eso el término
+ * lo escribe WooCommerce al guardar cada talla: solo se mira si alguno no cuadra con su estado, de una consulta.
+ *
+ * @param WC_Product $p Producto variable.
+ * @return bool
+ */
+function dox_pos_stock_needs_check( $p ) {
+	global $wpdb;
+	if ( $p->managing_stock() || dox_pos_real_size_ids( $p->get_id() ) ) {
+		return true;
+	}
+	return (bool) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->prepare(
+			"SELECT v.ID FROM {$wpdb->posts} v
+			LEFT JOIN {$wpdb->postmeta} s ON s.post_id = v.ID AND s.meta_key = '_stock_status'
+			LEFT JOIN {$wpdb->postmeta} b ON b.post_id = v.ID AND b.meta_key = %s
+			WHERE v.post_parent = %d AND v.post_type = 'product_variation' AND v.post_status IN ('publish','private')
+			AND ( b.meta_value <> '' OR ( COALESCE( s.meta_value, '' ) = 'outofstock' ) <> EXISTS (
+				SELECT 1 FROM {$wpdb->term_relationships} tr
+				INNER JOIN {$wpdb->term_taxonomy} tt ON tt.term_taxonomy_id = tr.term_taxonomy_id AND tt.taxonomy = 'product_visibility'
+				INNER JOIN {$wpdb->terms} t ON t.term_id = tt.term_id AND t.slug = 'outofstock'
+				WHERE tr.object_id = v.ID ) ) LIMIT 1",
+			DOX_POS_POOL_META,
+			$p->get_id()
+		)
+	);
 }
 
 /**
@@ -122,21 +176,35 @@ function dox_pos_stock_sync( $product_id, $force = false ) {
 	dox_pos_pool_forget();
 	dox_pos_real_forget();
 	$p = wc_get_product( $product_id );
-	if ( ! $p || ! $p->is_type( 'variable' ) ) {
+	if ( ! $p || ! $p->is_type( 'variable' ) || ! dox_pos_stock_needs_check( $p ) ) {
+		return;
+	}
+	if ( ! $p->managing_stock() ) { // Su estado puede estar aún por recalcular (WooCommerce lo deja para el final).
+		WC_Data_Store::load( 'product-variable' )->sync_stock_status( $p );
+	}
+	// Un producto agotado entero no se toca: con "ocultar agotados" se quedaría sin tallas visibles y sin precio.
+	if ( 'outofstock' === $p->get_stock_status() ) {
 		return;
 	}
 	$ids = array_map( 'intval', $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_parent = %d AND post_type = 'product_variation' AND post_status IN ('publish','private')", $product_id ) ) );
 	if ( $p->managing_stock() ) { // Las que heredan el total, con el estado del producto.
 		WC_Data_Store::load( 'product-variable' )->sync_managed_variation_stock_status( $p );
 	}
-	$changed = false;
 	foreach ( $ids as $vid ) {
-		clean_post_cache( $vid );
+		clean_post_cache( $vid ); // Todas antes: la regla de cada talla mira las demás del grupo.
+	}
+	_prime_post_caches( $ids );
+	$changed = false;
+	$visible = array();
+	foreach ( $ids as $vid ) {
 		$v = wc_get_product( $vid );
 		if ( ! $v ) {
 			continue;
 		}
 		$out = 'outofstock' === $v->get_stock_status(); // En vista: con la talla real ya contada.
+		if ( ! $out || 'yes' !== get_option( 'woocommerce_hide_out_of_stock_items' ) ) {
+			$visible[] = $vid;
+		}
 		if ( $out === has_term( 'outofstock', 'product_visibility', $vid ) ) {
 			continue;
 		}
@@ -147,10 +215,18 @@ function dox_pos_stock_sync( $product_id, $force = false ) {
 		}
 		$changed = true;
 	}
-	// Sin precio también se rehace: pudo quedarse así aunque los términos ya estén bien.
-	if ( $changed || '' === (string) get_post_meta( $product_id, '_price', true ) ) {
+	// Sin precio teniendo tallas a la vista con precio también se rehace, aunque los términos ya estén bien.
+	$had = '' !== (string) get_post_meta( $product_id, '_price', true );
+	if ( $changed || ( ! $had && dox_pos_stock_prices( $visible ) ) ) {
 		wc_delete_product_transients( $product_id );
 		WC_Product_Variable::sync( $product_id );
+		// Nunca dejar sin precio a un producto que lo tenía: se queda con los de todas sus tallas.
+		if ( $had && '' === (string) get_post_meta( $product_id, '_price', true ) ) {
+			foreach ( dox_pos_stock_prices( $ids ) as $price ) {
+				add_post_meta( $product_id, '_price', $price );
+			}
+			WC_Data_Store::load( 'product' )->refresh_product_lookup_table( $product_id );
+		}
 		wc_delete_product_transients( $product_id );
 		do_action( 'litespeed_purge_post', $product_id );
 	}
@@ -164,25 +240,33 @@ function dox_pos_stock_sync( $product_id, $force = false ) {
 }
 
 /**
- * Encola la pasada desde el principio (al actualizar el plugin y al cambiar la distancia).
+ * Encola la pasada desde el principio (al actualizar el plugin y al cambiar la distancia). Solo queda pendiente
+ * si de verdad hay una tarea en la cola.
  */
 function dox_pos_stock_fix_start() {
 	if ( ! function_exists( 'as_enqueue_async_action' ) ) {
 		return;
 	}
-	update_option( DOX_POS_STOCK_FIX_OPTION, 'pending', true );
-	if ( ! as_has_scheduled_action( DOX_POS_STOCK_FIX_HOOK, array( 0 ), 'dox-pos' ) ) {
-		as_enqueue_async_action( DOX_POS_STOCK_FIX_HOOK, array( 0 ), 'dox-pos' );
+	$queued = as_get_scheduled_actions( array( 'hook' => DOX_POS_STOCK_FIX_HOOK, 'args' => array( 0 ), 'group' => 'dox-pos', 'status' => 'pending', 'per_page' => 1 ), 'ids' );
+	if ( $queued || as_enqueue_async_action( DOX_POS_STOCK_FIX_HOOK, array( 0 ), 'dox-pos' ) ) {
+		update_option( DOX_POS_STOCK_FIX_OPTION, 'pending', true );
 	}
 }
 
 add_action( 'init', 'dox_pos_stock_fix_once', 30 );
 /**
- * Una sola vez por tienda, para corregir lo que ya quedó mal guardado.
+ * Una vez por tienda, para corregir lo que ya quedó mal guardado. Si se quedó pendiente sin nada en la cola (la
+ * tarea murió), se retoma, como mucho una vez por hora.
  */
 function dox_pos_stock_fix_once() {
-	if ( false === get_option( DOX_POS_STOCK_FIX_OPTION ) ) {
+	$state = get_option( DOX_POS_STOCK_FIX_OPTION );
+	if ( false === $state ) {
 		dox_pos_stock_fix_start();
+	} elseif ( 'pending' === $state && function_exists( 'as_has_scheduled_action' ) && ! get_transient( 'dox_pos_stock_terms_retry' ) ) {
+		set_transient( 'dox_pos_stock_terms_retry', 1, HOUR_IN_SECONDS );
+		if ( ! as_has_scheduled_action( DOX_POS_STOCK_FIX_HOOK, null, 'dox-pos' ) ) {
+			dox_pos_stock_fix_start();
+		}
 	}
 }
 
@@ -218,10 +302,13 @@ function dox_pos_stock_fix_batch( $after = 0 ) {
 			)
 		)
 	);
-	dox_pos_stock_sync_many( $ids, true );
-	if ( 20 === count( $ids ) ) {
+	// El siguiente lote se encola antes de trabajar: si este muere, la pasada sigue.
+	$more = 20 === count( $ids );
+	if ( $more ) {
 		as_enqueue_async_action( DOX_POS_STOCK_FIX_HOOK, array( end( $ids ) ), 'dox-pos' );
-	} else {
+	}
+	dox_pos_stock_sync_many( $ids, true );
+	if ( ! $more ) {
 		update_option( DOX_POS_STOCK_FIX_OPTION, '1', true );
 	}
 }

@@ -1439,7 +1439,8 @@ function dox_pos_attribute_terms( $tax, $kind, $limit = 0 ) {
 /**
  * Un número para ordenar tallas por edad: "0-6 meses" antes que "2-3 años", y "0- Siempre"
  * (talla única) al final. Lee dos números con su unidad; los años se pasan a meses. Entiende además recién
- * nacido (NB), las de niño pequeño (2T, 2T/3T), 6X, Small/Medium/Large y los pares de letras (S/M). Lo que
+ * nacido (NB) y prematuro, las de niño pequeño (2T, 2T/3T, 12T), 6X, Small/Medium/Large y los pares de letras
+ * (S/M, L-XL). Lo que
  * no entiende da 9000000 y la talla única 9999999.
  *
  * @param string $name El nombre de la talla.
@@ -1457,20 +1458,24 @@ function dox_pos_size_sort_key( $name ) {
 		'xch' => 2, 'ch' => 3, 'pp' => 2, 'p' => 3, 'g' => 5, 'gg' => 6, 'eg' => 6, 'xg' => 6, 'xxg' => 7, 'exg' => 7, 'xgg' => 7,
 		'chica' => 3, 'chico' => 3, 'pequena' => 3, 'pequeno' => 3, 'mediana' => 4, 'mediano' => 4, 'grande' => 5, 'extragrande' => 6,
 		'xsmall' => 2, 'extrasmall' => 2, 'small' => 3, 'medium' => 4, 'large' => 5, 'xlarge' => 6, 'extralarge' => 6, 'xxlarge' => 7,
+		'2xlarge' => 7, 'xxxlarge' => 8, '3xlarge' => 8,
 	);
 	$sola   = preg_replace( '/^talla\s*|[\s.\-]/', '', $n );
 	// Por diez, para que un par ("S/M", "L/XL") quepa entre sus dos letras.
 	if ( isset( $letras[ $sola ] ) ) {
 		return 8000000 + 10 * $letras[ $sola ];
 	}
-	$par = explode( '/', $sola );
+	$par = preg_split( '#[/\-]#', preg_replace( '/^talla\s*|[\s.]/', '', $n ) ); // "S/M" y "S-M".
 	if ( 2 === count( $par ) && isset( $letras[ $par[0] ], $letras[ $par[1] ] ) ) {
 		return 8000000 + 5 * ( $letras[ $par[0] ] + $letras[ $par[1] ] );
 	}
-	if ( preg_match( '/^(?:rn|nb|reciennacido|newborn)$/', $sola ) ) {
+	if ( preg_match( '/^(?:preemie|prematur[oa])$/', $sola ) ) {
 		return 0;
 	}
-	if ( preg_match( '/^([1-9])t(?:\/?([1-9])t?)?$/', $sola, $t ) ) { // 2T es la de dos años; "2T/3T" y "2T-3T" van de dos a tres.
+	if ( preg_match( '/^(?:rn|nb|reciennacido|newborn)$/', $sola ) ) {
+		return 1;
+	}
+	if ( preg_match( '/^(1[0-8]|[1-9])t(?:\/?(1[0-8]|[1-9])t?)?$/', $sola, $t ) ) { // 2T es la de dos años; "2T/3T" y "2T-3T" van de dos a tres.
 		return $t[1] * 12000 + 12 * ( $t[2] ?? $t[1] );
 	}
 	if ( '6x' === $sola ) { // Justo después de la 6 y antes de la 7.

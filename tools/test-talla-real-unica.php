@@ -47,7 +47,7 @@ $forget    = function () {
 
 // La talla: el atributo pa_talla y sus valores.
 $sizes = array( '0-6 meses', '6-12 meses', '12-18 meses', '18-24 meses', '2-3 años' );
-$extra = array( 'Recién nacido', '2T', '3T', '4T', '5', 'Small', 'Medium', 'Large', 'S/M', 'L/XL', 'Prematuro', '0- Siempre' );
+$extra = array( 'Recién nacido', '2T', '3T', '4T', '5', 'Small', 'Medium', 'Large', 'S/M', 'L/XL', 'Varios', '0- Siempre' );
 if ( ! taxonomy_exists( 'pa_talla' ) ) {
 	if ( ! wc_attribute_taxonomy_id_by_name( 'talla' ) ) {
 		wc_create_attribute( array( 'name' => 'Talla', 'slug' => 'talla' ) );
@@ -67,7 +67,7 @@ foreach ( array_merge( $sizes, $extra ) as $s ) {
 /**
  * Un producto variable: $mode 'parent' (las tallas heredan el total) o 'pool' (bolsa). Devuelve [padre, [talla => id]].
  */
-$make = function ( $name, $mode, $labels, $reals, $units, $colors = array( '' ) ) use ( $terms, &$made ) {
+$make = function ( $name, $mode, $labels, $reals, $units, $colors = array( '' ) ) use ( &$terms, &$made ) {
 	$p    = new WC_Product_Variable();
 	$attr = new WC_Product_Attribute();
 	$attr->set_id( wc_attribute_taxonomy_id_by_name( 'talla' ) );
@@ -102,6 +102,10 @@ $make = function ( $name, $mode, $labels, $reals, $units, $colors = array( '' ) 
 			$v->set_attributes( '' === $color ? array( 'pa_talla' => $terms[ $l ]->slug ) : array( 'pa_talla' => $terms[ $l ]->slug, 'color' => $color ) );
 			$v->set_regular_price( '50' );
 			$v->set_status( 'publish' );
+			if ( 'own' === $mode ) {
+				$v->set_manage_stock( true );
+				$v->set_stock_quantity( $units );
+			}
 			if ( 'pool' === $mode ) {
 				$v->set_manage_stock( true );
 				$v->set_stock_quantity( $units );
@@ -294,8 +298,8 @@ try {
 		array( '2T/3T', array( '18-24 meses', '2T', '3T', '4T' ), '2T', '1110' ),
 		array( 'Small/Medium/Large', array( 'Large', 'Small', 'Medium' ), 'Small', '011' ),
 		array( 'S/M y L/XL', array( 'S/M', 'L/XL' ), 'S/M', '11' ),
-		array( 'real que no se entiende', array( '6-12 meses', '12-18 meses', '18-24 meses', 'Prematuro' ), 'Prematuro', '1111' ),
-		array( 'talla que no se entiende', array( '6-12 meses', '12-18 meses', '18-24 meses', 'Prematuro' ), '6-12 meses', '1101' ),
+		array( 'real que no se entiende', array( '6-12 meses', '12-18 meses', '18-24 meses', 'Varios' ), 'Varios', '1111' ),
+		array( 'talla que no se entiende', array( '6-12 meses', '12-18 meses', '18-24 meses', 'Varios' ), '6-12 meses', '1101' ),
 		array( 'talla única real', array( '0-6 meses', '6-12 meses', '12-18 meses', '0- Siempre' ), '0- Siempre', '1111' ),
 		array( 'número suelto junto a tallas T', array( '2T', '3T', '4T', '5' ), '2T', '1111' ),
 	) as $c ) {
@@ -325,6 +329,10 @@ try {
 		}
 		$forget();
 		$p     = wc_get_product( $pid );
+		// Agotado entero: el sync no lo toca, lo guardado es lo que dejó WooCommerce.
+		if ( 'outofstock' === $p->get_stock_status() ) {
+			return '';
+		}
 		$shown = array_map( 'intval', $p->get_visible_children() );
 		foreach ( $ids as $l => $id ) {
 			if ( in_array( $id, $shown, true ) !== ! has_term( 'outofstock', 'product_visibility', $id ) ) {
@@ -487,6 +495,132 @@ try {
 	$check( 'filtro por talla: sigue la distancia 1', '1100' === $look( $rpid ), $look( $rpid ) );
 	update_option( 'woocommerce_attribute_lookup_enabled', $old_lookup[0] );
 	update_option( 'woocommerce_attribute_lookup_direct_updates', $old_lookup[1] );
+
+	echo "=== Agotado de verdad (A) ===\n";
+	$set_near( 1 );
+	$price = function ( $pid ) use ( $wpdb ) {
+		return get_post_meta( $pid, '_price', true ) . '/' . (float) $wpdb->get_var( $wpdb->prepare( "SELECT min_price FROM {$wpdb->wc_product_meta_lookup} WHERE product_id = %d", $pid ) );
+	};
+	$flush = function () use ( $forget ) {
+		if ( function_exists( 'wc_deferred_product_sync' ) ) {
+			WC_Post_Data::do_deferred_product_sync();
+		}
+		dox_pos_stock_flush();
+		$forget();
+	};
+	foreach ( array( 'yes', 'no' ) as $hide ) {
+		update_option( 'woocommerce_hide_out_of_stock_items', $hide );
+		foreach ( array( 'sin tallas reales' => array(), 'con talla real' => array( '6-12 meses' ) ) as $name => $reals ) {
+			list( $pid, $ids ) = $make( "Agotado {$name} {$hide}", 'parent', array( '6-12 meses', '12-18 meses' ), $reals, 1 );
+			$flush();
+			$o = $sell( $ids['6-12 meses'] );
+			$flush();
+			$check( "hide {$hide}, {$name}: se vende la última y conserva el precio", '50/50' === $price( $pid ), $price( $pid ) );
+			dox_pos_order_action( $o, 'cancel' );
+			$flush();
+			$ok( "hide {$hide}, {$name}: repuesto, bien", $pid, $ids );
+			$check( "hide {$hide}, {$name}: y con precio", '50/50' === $price( $pid ), $price( $pid ) );
+			$p = wc_get_product( $pid );
+			$p->set_backorders( 'yes' );
+			$p->set_stock_quantity( 0 );
+			$p->save();
+			$flush();
+			$ok( "hide {$hide}, {$name}: por encargo", $pid, $ids );
+			$check( "hide {$hide}, {$name}: por encargo con precio", 'onbackorder' === wc_get_product( $pid )->get_stock_status() && '50/50' === $price( $pid ), $price( $pid ) );
+		}
+	}
+	update_option( 'woocommerce_hide_out_of_stock_items', 'yes' );
+	list( $pid, $ids ) = $make( 'Nunca sin precio', 'parent', array( '6-12 meses', '12-18 meses' ), array(), 3 );
+	$flush();
+	$all_out = fn( $st, $v ) => (int) $v->get_parent_id() === $pid ? 'outofstock' : $st;
+	add_filter( 'woocommerce_product_variation_get_stock_status', $all_out, 99, 2 );
+	dox_pos_stock_sync_many( array( $pid ) );
+	remove_filter( 'woocommerce_product_variation_get_stock_status', $all_out, 99 );
+	$check( 'padre en existencia sin tallas a la vista: conserva el precio', '50/50' === $price( $pid ), $price( $pid ) );
+
+	echo "=== Pasada y lista de pendientes (B, C) ===\n";
+	list( $bad, $bids )   = $make( 'Falla', 'parent', array( '6-12 meses', '12-18 meses' ), array( '6-12 meses' ), 1 );
+	list( $good, $gids )  = $make( 'Sigue', 'parent', array( '6-12 meses', '12-18 meses' ), array(), 1 );
+	wp_set_object_terms( $gids['6-12 meses'], 'outofstock', 'product_visibility' );
+	$boom = function ( $st, $v ) use ( $bad ) {
+		if ( (int) $v->get_parent_id() === $bad ) {
+			throw new Error( 'boom' );
+		}
+		return $st;
+	};
+	add_filter( 'woocommerce_product_variation_get_stock_status', $boom, 99, 2 );
+	dox_pos_stock_sync_many( array( $bad, $good ), true );
+	remove_filter( 'woocommerce_product_variation_get_stock_status', $boom, 99 );
+	$check( 'un producto que falla no detiene a los demás', ! has_term( 'outofstock', 'product_visibility', $gids['6-12 meses'] ) );
+	dox_pos_stock_dirty( 0, true );
+	dox_pos_stock_dirty( $bad );
+	dox_pos_stock_dirty( $good );
+	dox_pos_stock_sync_many( array( $good ) );
+	$left = dox_pos_stock_dirty( 0, true );
+	$check( 'lo no procesado sigue pendiente', array( $bad ) === $left, implode( ',', $left ) );
+	as_unschedule_all_actions( DOX_POS_STOCK_FIX_HOOK );
+	update_option( DOX_POS_STOCK_FIX_OPTION, 'pending' );
+	delete_transient( 'dox_pos_stock_terms_retry' );
+	dox_pos_stock_fix_once();
+	$check( 'pendiente sin nada en la cola: se retoma', as_has_scheduled_action( DOX_POS_STOCK_FIX_HOOK ) );
+	as_unschedule_all_actions( DOX_POS_STOCK_FIX_HOOK );
+
+	echo "=== Consultas (D, E) y sin precio (H) ===\n";
+	$many = array();
+	for ( $i = 1; $i <= 60; $i++ ) {
+		$l = "{$i} meses";
+		$t = get_term_by( 'name', $l, 'pa_talla' );
+		if ( ! $t ) {
+			$r = wp_insert_term( $l, 'pa_talla' );
+			$t = get_term( $r['term_id'], 'pa_talla' );
+		}
+		$terms[ $l ] = $t;
+		$many[]      = $l;
+	}
+	$count  = function ( $pid ) use ( $forget, $wpdb ) {
+		$forget();
+		$n = $wpdb->num_queries;
+		dox_pos_stock_sync_many( array( $pid ) );
+		return $wpdb->num_queries - $n;
+	};
+	foreach ( array( 'una real' => array( '1 meses' ), 'dos reales' => array( '1 meses', '60 meses' ) ) as $name => $reals ) {
+		list( $pid ) = $make( "Grande {$name}", 'parent', $many, $reals, 2 );
+		dox_pos_stock_sync_many( array( $pid ) );
+		dox_pos_stock_dirty( 0, true );
+		$n = $count( $pid );
+		$check( "60 tallas, {$name}: menos de 1000 consultas", $n < 1000, (string) $n );
+		echo "         consultas: {$n}\n";
+	}
+	list( $pid, $ids ) = $make( 'Grande sin nada', 'own', $many, array(), 1 );
+	$n = $count( $pid );
+	$check( '60 tallas sin real, bolsa ni total: salida temprana', $n < 25, (string) $n );
+	echo "         consultas: {$n}\n";
+	list( $pid, $ids ) = $make( 'Sin precio', 'parent', array( '6-12 meses', '12-18 meses' ), array(), 1 );
+	foreach ( $ids as $vid ) {
+		$v = wc_get_product( $vid );
+		$v->set_regular_price( '' );
+		$v->save();
+	}
+	WC_Product_Variable::sync( $pid );
+	$flush();
+	$saves = 0;
+	$spy   = function () use ( &$saves ) {
+		$saves++;
+	};
+	add_action( 'woocommerce_update_product', $spy );
+	dox_pos_stock_sync_many( array( $pid ) );
+	remove_action( 'woocommerce_update_product', $spy );
+	$check( 'sin precio de verdad: no se vuelve a guardar', 0 === $saves, (string) $saves );
+
+	echo "=== Más nombres (F) ===\n";
+	$k = 'dox_pos_size_sort_key';
+	$check( 'S-M y L-XL como S/M y L/XL', $k( 'S-M' ) === $k( 'S/M' ) && $k( 'L-XL' ) === $k( 'L/XL' ) && $k( 'S-M' ) < 9000000 );
+	$check( '10T y 12T después de 6T', $k( '6T' ) < $k( '10T' ) && $k( '10T' ) < $k( '12T' ) && $k( '12T' ) < 8000000 );
+	$check( '2X-Large es 2XL; X-Large es XL', $k( '2X-Large' ) === $k( '2XL' ) && $k( 'X-Large' ) === $k( 'XL' ) );
+	$check( 'prematuro antes que recién nacido', $k( 'Preemie' ) === $k( 'Prematuro' ) && $k( 'Prematuro' ) < $k( 'RN' ) && $k( 'RN' ) < $k( '0-3 meses' ) );
+	list( , $ids ) = $make( 'Meses y sueltos', 'parent', array( '6-12 meses', '12-18 meses', '18-24 meses', '5' ), array( '6-12 meses' ), 1 );
+	$set_near( 1 );
+	$check( 'meses junto a un número suelto: no se agota nada', '1111' === $states( $ids ), $states( $ids ) );
 } finally {
 	foreach ( $made['orders'] as $oid ) {
 		$o = wc_get_order( $oid );

@@ -2,6 +2,11 @@
 
 Every version, newest first. The readme on WordPress.org shows only the recent ones.
 
+= 0.75.0 =
+* Fix: actual sizes no longer leave a product without a price or with sizes hidden after a sale, a cancellation or a change of the shared total. What was already saved wrong is corrected in the background after updating.
+* Improved: actual sizes now understand preemie and newborn, 2T to 12T, 6X, Small/Medium/Large, S/M and L/XL. With a single actual size, a size that is not recognised is not marked as out of stock.
+* Improved: the register says when there is no piece with a tag close to a size.
+
 = 0.74.0 =
 * New: a search box in the product trash. Find a removed product by name, SKU or the SKU of one of its sizes, across the whole trash and not only what is on screen.
 * New: "See more" in the trash. It loads 50 products at a time, so older ones can be reached and restored.

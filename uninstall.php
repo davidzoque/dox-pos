@@ -19,10 +19,12 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 	exit;
 }
 
-// Las tareas programadas del plugin (limpiar fotos sueltas, liberar apartados) se van con él.
+// Las tareas programadas del plugin (limpiar fotos sueltas, liberar apartados, corregir lo agotado) se van con él.
 if ( function_exists( 'as_unschedule_all_actions' ) ) {
 	as_unschedule_all_actions( 'dox_pos_clean_images' );
 	as_unschedule_all_actions( 'dox_pos_release_hold' );
+	as_unschedule_all_actions( 'dox_pos_stock_terms_batch' );
+	as_unschedule_all_actions( 'dox_pos_stock_terms_sync' );
 }
 flush_rewrite_rules();
 

@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 0.74.0
+Stable tag: 0.75.0
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -122,6 +122,11 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 == Changelog ==
 
+= 0.75.0 =
+* Fix: actual sizes no longer leave a product without a price or with sizes hidden after a sale, a cancellation or a change of the shared total. What was already saved wrong is corrected in the background after updating.
+* Improved: actual sizes now understand preemie and newborn, 2T to 12T, 6X, Small/Medium/Large, S/M and L/XL. With a single actual size, a size that is not recognised is not marked as out of stock.
+* Improved: the register says when there is no piece with a tag close to a size.
+
 = 0.74.0 =
 * New: a search box in the product trash. Find a removed product by name, SKU or the SKU of one of its sizes, across the whole trash and not only what is on screen.
 * New: "See more" in the trash. It loads 50 products at a time, so older ones can be reached and restored.
@@ -144,8 +149,5 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 * Fix: sticky table header in Orders no longer lets scrolled rows peek through above it; fixed horizontal overflow at 320px to 390px across the register (including the top bar with long usernames, 90-day chart labels and Settings fields).
 * Fix: hardened accounting, currency and concurrency edge cases across layaway refunds, partial-refund cancellations, Counter double-charge locks, tax recalculation, camera scanner cleanup and offline queue error handling.
 
-= 0.70.0 =
-* New: optional customer Email field in the Sell form, next to the phone. When it is filled, WooCommerce sends its normal customer emails for the order (processing, on hold, completed) to that address, for both paid sales and layaways, and a sale queued without signal keeps it. It is checked before the sale is recorded, and demo orders never email the customer.
-* Improved: the returning-customer autofill now also brings the email of the customer's previous orders.
-
 Full changelog: https://help.doxstudio.com/dox-pos-changelog/
+
