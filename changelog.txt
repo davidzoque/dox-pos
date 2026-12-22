@@ -2,6 +2,12 @@
 
 Every version, newest first. The readme on WordPress.org shows only the recent ones.
 
+= 0.74.0 =
+* New: a search box in the product trash. Find a removed product by name, SKU or the SKU of one of its sizes, across the whole trash and not only what is on screen.
+* New: "See more" in the trash. It loads 50 products at a time, so older ones can be reached and restored.
+* Improved: restoring from the trash keeps your place in the list, and the keyboard and screen readers follow it better.
+* Fix: names with "&" (such as "Dolce & Gabbana") are now found when searching in the trash and in Products, even if WordPress saved the title with "&amp;".
+
 = 0.73.0 =
 * Changed: the Plugins screen now lists the plugin as "Dox POS for WooCommerce", the same name it has on WordPress.org.
 * Under the hood: groundwork for connecting phones to the register. It is switched off by default and nothing changes in the register.

@@ -263,7 +263,9 @@ dox_pos_enqueue_caja( $cfg );
 						<div class="grp" id="p-trashview" hidden>
 							<div class="trashhead"><button type="button" class="undo" id="p-trash-back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg><?php esc_html_e( 'Products', 'dox-pos' ); ?></button><h4><?php esc_html_e( 'Trash', 'dox-pos' ); ?></h4></div>
 							<p class="hint" id="p-trash-hint"></p>
+							<div class="searchwrap" id="p-trash-search"><input id="p-trash-q" type="search" placeholder="<?php esc_attr_e( 'Name or SKU', 'dox-pos' ); ?>" autocomplete="off" aria-label="<?php esc_attr_e( 'Search the trash', 'dox-pos' ); ?>"></div>
 							<ul class="res" id="p-trashlist"></ul>
+							<div class="vermas" id="p-trash-more-wrap" hidden><button type="button" class="mini" id="p-trash-more"><span></span><b></b><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></div>
 						</div>
 						<?php endif; ?>
 					</div>
