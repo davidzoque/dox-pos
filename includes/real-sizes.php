@@ -11,7 +11,7 @@
  * - Al vender una talla del grupo se elige qué prenda sale (la talla real más cercana, o la que eligió
  *   la caja) y se le resta. Al cancelar, liberar o devolver, vuelve a la misma.
  * - Una entrada de mercancía suma a la etiqueta con que llegó.
- * - Un grupo con una sola talla real no necesita nada: todas sus unidades son de esa talla.
+ * - Un grupo con una sola talla real no se reparte: todas sus unidades son de esa talla y manda el total del grupo.
  * - Si las cantidades no están puestas el grupo está "sin repartir", y si no suman el total (algo cambió
  *   por fuera de la caja) "no cuadra": la caja lo avisa y nada se bloquea.
  * - Con el ajuste "Ofrecer una talla solo si queda una prenda real a N tallas o menos", una talla sin
@@ -56,6 +56,67 @@ function dox_pos_real_size_label( $v ) {
  */
 function dox_pos_real_forget() {
 	dox_pos_real_split( null, true );
+	dox_pos_real_size_steps( array(), true );
+}
+
+/**
+ * En qué escalón queda cada talla de un grupo, contando tallas distintas de la más pequeña a la más grande: dos
+ * variaciones de la misma talla (colores que comparten el total del producto) van en el mismo.
+ *
+ * @param int[] $group  Variaciones del grupo.
+ * @param bool  $forget Solo olvidar lo recordado.
+ * @return array [variación => escalón]; las que no dicen talla no van.
+ */
+function dox_pos_real_size_steps( $group, $forget = false ) {
+	static $cache = array();
+	if ( $forget ) {
+		$cache = array();
+		return array();
+	}
+	$k = implode( ',', $group );
+	if ( ! isset( $cache[ $k ] ) ) {
+		$labels = array();
+		$sizes  = array();
+		foreach ( $group as $gid ) {
+			$g     = wc_get_product( $gid );
+			$label = $g ? dox_pos_real_size_label( $g ) : '';
+			if ( '' !== $label ) {
+				$labels[ (int) $gid ] = $label;
+				$sizes[ $label ]      = dox_pos_size_sort_key( $label );
+			}
+		}
+		asort( $sizes );
+		$step        = array_flip( array_map( 'strval', array_keys( $sizes ) ) );
+		$cache[ $k ] = array_map( fn( $label ) => $step[ $label ], $labels );
+	}
+	return $cache[ $k ];
+}
+
+/**
+ * Un grupo con una sola talla real no se reparte (dox_pos_real_split da null): todas sus unidades son de esa
+ * etiqueta, así que no se mira _dox_pos_real_qty. El límite de distancia vale igual: ¿queda esta talla demasiado
+ * lejos de ella?
+ *
+ * @param WC_Product $v Variación.
+ * @return bool False también con el ajuste apagado, sin talla real o con dos o más.
+ */
+function dox_pos_real_lone_too_far( $v ) {
+	$near = dox_pos_real_near();
+	if ( ! $near || ! $v instanceof WC_Product || ! $v->is_type( 'variation' ) ) {
+		return false;
+	}
+	$group = dox_pos_share_group( $v );
+	if ( count( $group ) < 2 ) {
+		return false;
+	}
+	$reals = array_values( array_intersect( dox_pos_real_size_ids( $v->get_parent_id() ), $group ) );
+	if ( 1 !== count( $reals ) || (int) $reals[0] === (int) $v->get_id() ) {
+		return false;
+	}
+	$steps = dox_pos_real_size_steps( $group );
+	$me    = $steps[ (int) $v->get_id() ] ?? null;
+	$real  = $steps[ (int) $reals[0] ] ?? null;
+	return null !== $me && null !== $real && abs( $real - $me ) > $near;
 }
 
 /**
@@ -165,6 +226,7 @@ function dox_pos_real_candidates( $v, $split = null ) {
 /**
  * Cuántas piezas reales cercanas existen para esta variación cuando el límite de cercanía (real_near)
  * está encendido. Null si el límite está apagado o el grupo aún no tiene reparto (manda el stock normal).
+ * Con una sola talla real: 0 si la talla queda lejos de ella, y si no, null (manda el total del grupo).
  *
  * @param WC_Product $v Variación.
  * @return int|null
@@ -174,7 +236,10 @@ function dox_pos_real_available_qty( $v ) {
 		return null;
 	}
 	$split = dox_pos_real_split( $v );
-	if ( ! $split || 'unsplit' === $split['state'] ) {
+	if ( ! $split ) {
+		return dox_pos_real_lone_too_far( $v ) ? 0 : null;
+	}
+	if ( 'unsplit' === $split['state'] ) {
 		return null;
 	}
 	$sum = 0;
