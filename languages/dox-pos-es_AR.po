@@ -7916,3 +7916,27 @@ msgstr "El stock de este producto no se puede cambiar desde la app. Cambialo en 
 #: includes/app-api.php
 msgid "There is nothing to change."
 msgstr "No hay nada para cambiar."
+
+#: includes/app-api.php
+msgid "This price was not saved: update the app and try again."
+msgstr "Este precio no se guardó: actualizá la app y volvé a intentarlo."
+
+#: includes/app-api.php
+msgid "Prices are saved in %s, the store’s currency. Reload the product and try again."
+msgstr "Los precios se guardan en %s, la moneda de la tienda. Volvé a cargar el producto e intentá de nuevo."
+
+#: includes/app-api.php
+msgid "The value of “%s” is not valid."
+msgstr "El valor de “%s” no es válido."
+
+#: includes/app-api.php
+msgid "This product is no longer for sale."
+msgstr "Este producto ya no está a la venta."
+
+#: includes/app-api.php
+msgid "Release the layaway for %s? The product goes back to stock. What they paid stays as store credit."
+msgstr "¿Liberar el apartado de %s? El producto vuelve al stock. Lo que abonó queda como saldo a favor."
+
+#: includes/app-api.php
+msgid "Cancel order #%s? The stock goes back. The deposits stay as store credit; anything else they paid is not refunded here."
+msgstr "¿Anular el pedido #%s? El stock vuelve. Los abonos quedan como saldo a favor; lo demás que haya pagado no se devuelve acá."
