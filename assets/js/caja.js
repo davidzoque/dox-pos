@@ -5358,7 +5358,7 @@
 		pr.tallaOcupada = false;
 	}
 	// Trae de vuelta un producto de la papelera con el estado que tenía. Sirve para el botón de la lista y para "Deshacer".
-	async function restaurarProducto(id, nombre) {
+	async function restaurarProducto(id, nombre, conTeclado) {
 		if (sinRed()) { toast(__("Restoring a product needs a connection.", "dox-pos")); return false; }
 		try {
 			await post("products/" + id + "/restore");
@@ -5367,7 +5367,7 @@
 			if (pr.modo === "editar" && !pr.edit) {
 				if (!pr.papelera) buscarProductos(pr.ppage || 1);
 			}
-			if (pr.papelera) quitarDePapelera(id);
+			if (pr.papelera) quitarDePapelera(id, conTeclado);
 			return true;
 		} catch (e) {
 			if (e.red) toast(__("No signal. Try again when the connection is back.", "dox-pos"));
@@ -5425,11 +5425,17 @@
 			b.type = "button";
 			b.className = "mini";
 			b.textContent = __("Retry", "dox-pos");
-			b.onclick = cargarPapelera;
+			b.onclick = () => cargarPapelera().then(enfocarPapelera);
 			ul.firstChild.appendChild(b);
 		}
 	}
-	async function masPapelera() {
+	// El botón que tenía el foco ya no está: sigue en "Reintentar", en el buscador o, sin buscador, en la flecha de volver.
+	function enfocarPapelera() {
+		if (!pr.papelera || (document.activeElement && document.activeElement !== document.body)) return;
+		const b = $("#p-trashlist li.empty button") || ($("#p-trash-search").hidden ? $("#p-trash-back") : $("#p-trash-q"));
+		b.focus({ preventScroll: true });
+	}
+	async function masPapelera(ev) {
 		if (tr.cargando || !tr.next) return;
 		const n = ++tr.seq;
 		tr.cargando = "mas";
@@ -5438,7 +5444,7 @@
 			const d = await api(rutaPapelera(tr.q, tr.next));
 			if (n !== tr.seq) return;
 			const nuevos = (d.items || []).filter((p) => !tr.items.some((x) => x.id === p.id));
-			const conFoco = document.activeElement === $("#p-trash-more");
+			const conFoco = ev && ev.detail === 0 && document.activeElement === $("#p-trash-more"); // Solo con teclado (detail 0).
 			const filas = nuevos.map(filaPapelera);
 			filas.forEach((li) => $("#p-trashlist").appendChild(li));
 			Object.assign(tr, { items: tr.items.concat(nuevos), next: d.next || "", total: d.total, found: d.found, cargando: "" });
@@ -5461,6 +5467,9 @@
 		const faltan = tr.found - tr.items.length;
 		b.querySelector("b").hidden = faltan <= 0;
 		b.querySelector("b").textContent = faltan;
+		// Para el lector de pantalla, el número solo no dice nada: "Ver más, quedan 70".
+		if (tr.cargando !== "mas" && faltan > 0) b.setAttribute("aria-label", __("See more", "dox-pos") + ", " + sprintf(__("%d left", "dox-pos"), faltan));
+		else b.removeAttribute("aria-label");
 	}
 	function pintarPapelera() {
 		const ul = $("#p-trashlist");
@@ -5487,20 +5496,26 @@
 		b.textContent = __("Restore", "dox-pos");
 		const esperar = () => { b.disabled = true; return ocupar(b, __("Restoring…", "dox-pos")); };
 		if (tr.restaurando.has(p.id)) esperar(); // Se repintó mientras se restauraba.
-		b.onclick = async () => {
+		b.onclick = async (ev) => {
 			if (b.disabled) return;
-			const soltar = esperar();
+			esperar();
 			tr.restaurando.add(p.id);
-			const ok = await restaurarProducto(p.id, p.name);
+			const ok = await restaurarProducto(p.id, p.name, ev.detail === 0);
 			tr.restaurando.delete(p.id);
-			if (!ok) { soltar(); b.disabled = false; }
+			if (ok) return;
+			// La lista se pudo repintar mientras tanto: se suelta el botón que está a la vista.
+			const vivo = $('#p-trashlist li[data-id="' + p.id + '"] button');
+			if (!vivo) return;
+			vivo.textContent = __("Restore", "dox-pos");
+			vivo.removeAttribute("aria-busy");
+			vivo.disabled = false;
 		};
 		row.appendChild(b);
 		li.appendChild(row);
 		return li;
 	}
 	// Uno que volvió (con su botón o con "Deshacer"): sale de la lista sin recargarla, con lo ya cargado y el cursor.
-	function quitarDePapelera(id) {
+	function quitarDePapelera(id, conTeclado) {
 		const i = tr.items.findIndex((p) => p.id === id);
 		if (tr.cargando === "nueva" || i < 0) { cargarPapelera(); return; }
 		tr.seq++; // Un "Ver más" en camino se pidió antes de restaurar: sus cuentas ya no valen.
@@ -5510,14 +5525,17 @@
 		const li = $('#p-trashlist li[data-id="' + id + '"]');
 		if (li) {
 			const vecina = li.nextElementSibling || li.previousElementSibling;
-			const conFoco = li.contains(document.activeElement) || document.activeElement === document.body;
+			// Solo con teclado: con ratón o con "Deshacer", un Espacio o Enter después restauraría otro sin querer.
+			const conFoco = conTeclado && (li.contains(document.activeElement) || document.activeElement === document.body);
 			li.remove();
 			if (conFoco && vecina) vecina.querySelector("button").focus({ preventScroll: true });
 		}
 		pintarEnlacePapelera(--tr.total);
-		if (tr.items.length) pintarMasPapelera();
-		else if (tr.q && !tr.next) pintarPapelera();
-		else cargarPapelera(); // Se vació lo cargado: se pide otra vez desde el principio.
+		if (tr.items.length) { pintarMasPapelera(); return; }
+		// Se vació lo cargado: se pide otra vez desde el principio. Si era lo último de una búsqueda, se quita lo escrito.
+		if (!tr.next) $("#p-trash-q").value = "";
+		const carga = cargarPapelera();
+		if (conTeclado) carga.then(enfocarPapelera);
 	}
 
 	// Unidades: una casilla por talla y color. Empiezan vacías (0): lo que no se escribe no existe.

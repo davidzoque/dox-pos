@@ -387,7 +387,7 @@ function dox_pos_trash_where( $q = '' ) {
 		return $where;
 	}
 	$like = '%' . $wpdb->esc_like( $q ) . '%';
-	return $where . $wpdb->prepare( " AND ( p.post_title LIKE %s OR EXISTS ( SELECT 1 FROM {$wpdb->postmeta} s WHERE s.post_id = p.ID AND s.meta_key = '_sku' AND s.meta_value LIKE %s ) OR p.ID IN ( SELECT v.post_parent FROM {$wpdb->posts} v JOIN {$wpdb->postmeta} vm ON vm.post_id = v.ID AND vm.meta_key = '_sku' AND vm.meta_value LIKE %s WHERE v.post_type = 'product_variation' ) )", $like, $like, $like );
+	return $where . ' AND ( ' . dox_pos_title_like( $q ) . $wpdb->prepare( " OR EXISTS ( SELECT 1 FROM {$wpdb->postmeta} s WHERE s.post_id = p.ID AND s.meta_key = '_sku' AND s.meta_value LIKE %s ) OR p.ID IN ( SELECT v.post_parent FROM {$wpdb->posts} v JOIN {$wpdb->postmeta} vm ON vm.post_id = v.ID AND vm.meta_key = '_sku' AND vm.meta_value LIKE %s WHERE v.post_type = 'product_variation' ) )", $like, $like );
 }
 
 /**

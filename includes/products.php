@@ -3134,6 +3134,22 @@ function dox_pos_set_text_if_changed( $p, $field, $text ) {
  * ===================================================================== */
 
 /**
+ * El título que lleva lo escrito, ya preparado. Un título se pudo guardar con las entidades de HTML ("Dolce &amp;
+ * Gabbana"): se compara también así, con las comillas convertidas (esc_html) y sin convertir (como las deja kses).
+ *
+ * @param string $q Lo que se escribió.
+ * @return string
+ */
+function dox_pos_title_like( $q ) {
+	global $wpdb;
+	$likes = array();
+	foreach ( array_unique( array( $q, esc_html( $q ), htmlspecialchars( $q, ENT_NOQUOTES, 'UTF-8', false ) ) ) as $one ) {
+		$likes[] = $wpdb->prepare( 'p.post_title LIKE %s', '%' . $wpdb->esc_like( $one ) . '%' );
+	}
+	return '( ' . implode( ' OR ', $likes ) . ' )';
+}
+
+/**
  * Productos entre los que elegir cuál editar, por páginas: todos por orden alfabético o,
  * con algo escrito, los que se llaman así o tienen ese código (el suyo o el de una talla);
  * publicados, ocultos y borradores.
@@ -3152,8 +3168,8 @@ function dox_pos_find_products( $q, $page = 1, $per = 20 ) {
 	$args  = array();
 	if ( '' !== $q ) {
 		$like   = '%' . $wpdb->esc_like( $q ) . '%';
-		$where .= " AND ( p.post_title LIKE %s OR m.meta_value LIKE %s OR p.ID IN ( SELECT v.post_parent FROM {$wpdb->posts} v JOIN {$wpdb->postmeta} vm ON vm.post_id = v.ID AND vm.meta_key = '_sku' AND vm.meta_value LIKE %s WHERE v.post_type = 'product_variation' ) )";
-		$args   = array( $like, $like, $like );
+		$where .= ' AND ( ' . dox_pos_title_like( $q ) . " OR m.meta_value LIKE %s OR p.ID IN ( SELECT v.post_parent FROM {$wpdb->posts} v JOIN {$wpdb->postmeta} vm ON vm.post_id = v.ID AND vm.meta_key = '_sku' AND vm.meta_value LIKE %s WHERE v.post_type = 'product_variation' ) )";
+		$args   = array( $like, $like );
 	}
 	$from  = "FROM {$wpdb->posts} p LEFT JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_sku' WHERE {$where}";
 	$count = "SELECT COUNT( DISTINCT p.ID ) {$from}";
