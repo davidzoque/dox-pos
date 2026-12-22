@@ -1868,7 +1868,8 @@ function dox_pos_format_order( $order ) {
 		'source'       => 'web' === $origin ? dox_pos_order_source( $order ) : '',
 		'channel'      => $caja ? $order->get_meta( '_dox_pos_channel' ) : dox_pos_origin_label( $origin ),
 		'payment'      => $order->get_payment_method_title(),
-		'paid'         => $order->is_paid(),
+		// Al teléfono, un contraentrega sin entregar no está pagado. La caja web mira paid junto con cod y sigue igual.
+		'paid'         => $order->is_paid() && ! ( 'cod' === $order->get_payment_method() && in_array( $st[0], array( 'por_enviar', 'enviado' ), true ) && dox_pos_app_phone() ),
 		'cod'          => 'cod' === $order->get_payment_method(), // Contraentrega: "procesando" no es pagado.
 		'loss'         => dox_pos_can_see_losses() ? dox_pos_order_loss( $order ) : null, // La pérdida anotada, para marcarla en la lista (solo quien administra).
 		'total'           => (float) $order->get_total(),
@@ -1932,7 +1933,8 @@ function dox_pos_order_late( $order ) {
  * La respuesta al crear: el pedido y, si es apartado, el mensaje para WhatsApp.
  */
 function dox_pos_order_response( $order, $hold ) {
-	$out = array( 'order' => dox_pos_format_order( $order ) );
+	// Al teléfono, la misma forma que GET orders (saldo, acciones, foto); la caja web recibe lo de siempre.
+	$out = array( 'order' => dox_pos_app_phone() ? dox_pos_app_order_rows( array( $order ) )[0] : dox_pos_format_order( $order ) );
 	// Si abonó o pagó con saldo: cuánto le queda y el mensaje para avisarle.
 	$key = (string) $order->get_meta( '_dox_pos_credit_key' );
 	if ( '' !== $key ) {
