@@ -410,6 +410,7 @@
 	const opcionesPieza = (v, todas) => (todas ? v.split.reals : v.split.picks.map((id) => v.split.reals.find((r) => r.id === id)).filter(Boolean));
 	function textoStock(v, modo) {
 		if (v.stock === null) return v.status === "outofstock" ? __("out of stock", "dox-pos") : __("no limit", "dox-pos");
+		if (v.far && modo === "venta") return esc(__("no piece with a tag close to this size", "dox-pos"));
 		const n = modo === "venta" ? libres(v) : v.stock;
 		if (n <= 0) return __("none left", "dox-pos");
 		if (v.split) return textoReparto(v, n);
@@ -490,7 +491,7 @@
 			if (n && modo === "entrada") vb.classList.add("add"); // Lo que entra sube el inventario: en verde.
 			vb.innerHTML =
 				'<span class="l">' + esc(v.label) + (n ? '<span class="lleg">+' + n + "</span>" : "") + (v.real ? ' <span class="rt">' + esc(__("Actual size", "dox-pos")) + "</span>" : "") + "<i>" + esc(v.sku) + "</i></span>" +
-				'<span class="s ' + nivelStock(v, modo) + '">' + (v.real_of && !v.split ? esc(sprintf(__("Also fits · it is the %s one", "dox-pos"), v.real_of)) + "<br>" : "") + textoStock(v, modo) + "</span>";
+				'<span class="s ' + nivelStock(v, modo) + '">' + (v.real_of && !v.split && !v.far ? esc(sprintf(__("Also fits · it is the %s one", "dox-pos"), v.real_of)) + "<br>" : "") + textoStock(v, modo) + "</span>";
 			vb.onclick = () => añadir(v.id, modo);
 			if (!n) { box.appendChild(vb); return; }
 			// Al lado, quitar una sin ir a revisar: por si se tocó la que no era.
@@ -2380,9 +2381,9 @@
 		if (d.variations.length > 1 || (d.variations.length === 1 && d.variations[0].talla)) {
 			h += '<table class="tot pc-var"><thead><tr><th>' + esc(conTalla ? __("Size", "dox-pos") : __("Option", "dox-pos")) + "</th><th>" + esc(__("Code", "dox-pos")) + '</th><th class="num">' + esc(__("Units", "dox-pos")) + "</th></tr></thead><tbody>";
 			d.variations.forEach((v) => {
-				const st = v.stock === null ? (v.status === "outofstock" ? __("out of stock", "dox-pos") : __("no limit", "dox-pos")) : (v.shared ? (v.pool_name ? sprintf(__("%1$d for all %2$s sizes", "dox-pos"), v.stock, v.pool_name) : sprintf(__("%d for all sizes", "dox-pos"), v.stock)) : String(v.stock));
+				const st = v.far ? __("no piece with a tag close to this size", "dox-pos") : v.stock === null ? (v.status === "outofstock" ? __("out of stock", "dox-pos") : __("no limit", "dox-pos")) : (v.shared ? (v.pool_name ? sprintf(__("%1$d for all %2$s sizes", "dox-pos"), v.stock, v.pool_name) : sprintf(__("%d for all sizes", "dox-pos"), v.stock)) : String(v.stock));
 				const cls = [v.stock === 0 || v.status === "outofstock" ? "off" : "", v.real ? "real" : v.real_of ? "alt" : ""].filter(Boolean).join(" ");
-				h += "<tr" + (cls ? ' class="' + cls + '"' : "") + "><td>" + esc(v.label) + (v.real ? ' <span class="rt">' + esc(__("Actual size", "dox-pos")) + "</span>" : "") + (v.real_of ? '<span class="sub">' + esc(sprintf(__("Also fits · it is the %s one", "dox-pos"), v.real_of)) + "</span>" : "") + "</td><td>" + (v.sku ? '<span class="sku">' + esc(v.sku) + "</span>" : "") + '</td><td class="num">' + esc(st) + "</td></tr>";
+				h += "<tr" + (cls ? ' class="' + cls + '"' : "") + "><td>" + esc(v.label) + (v.real ? ' <span class="rt">' + esc(__("Actual size", "dox-pos")) + "</span>" : "") + (v.real_of && !v.far ? '<span class="sub">' + esc(sprintf(__("Also fits · it is the %s one", "dox-pos"), v.real_of)) + "</span>" : "") + "</td><td>" + (v.sku ? '<span class="sku">' + esc(v.sku) + "</span>" : "") + '</td><td class="num">' + esc(st) + "</td></tr>";
 			});
 			h += "</tbody></table>";
 		}

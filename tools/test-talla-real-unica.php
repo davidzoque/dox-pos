@@ -1,6 +1,7 @@
 <?php
 /**
- * Prueba de "una sola talla real en el grupo" con el ajuste de distancia (includes/real-sizes.php). Fuera del zip.
+ * Prueba de la talla real con el ajuste de distancia (includes/real-sizes.php) y del "agotado" guardado
+ * (includes/stock-sync.php). Fuera del zip.
  *
  *     wp eval-file tools/test-talla-real-unica.php
  *
@@ -46,6 +47,7 @@ $forget    = function () {
 
 // La talla: el atributo pa_talla y sus valores.
 $sizes = array( '0-6 meses', '6-12 meses', '12-18 meses', '18-24 meses', '2-3 años' );
+$extra = array( 'Recién nacido', '2T', '3T', '4T', '5', 'Small', 'Medium', 'Large', 'S/M', 'L/XL', 'Prematuro', '0- Siempre' );
 if ( ! taxonomy_exists( 'pa_talla' ) ) {
 	if ( ! wc_attribute_taxonomy_id_by_name( 'talla' ) ) {
 		wc_create_attribute( array( 'name' => 'Talla', 'slug' => 'talla' ) );
@@ -53,7 +55,7 @@ if ( ! taxonomy_exists( 'pa_talla' ) ) {
 	register_taxonomy( 'pa_talla', array( 'product', 'product_variation' ), array( 'hierarchical' => false ) );
 }
 $terms = array();
-foreach ( $sizes as $s ) {
+foreach ( array_merge( $sizes, $extra ) as $s ) {
 	$t = get_term_by( 'name', $s, 'pa_talla' );
 	if ( ! $t ) {
 		$r = wp_insert_term( $s, 'pa_talla' );
@@ -272,6 +274,219 @@ try {
 	$forget();
 	$r = dox_pos_create_order( array( 'ref' => wp_generate_uuid4(), 'payment' => 'efectivo', 'lines' => array( array( 'id' => $ids['6-12 meses'], 'qty' => 1 ), array( 'id' => $ids['12-18 meses'], 'qty' => 1 ) ) ), false );
 	$check( 'dos tallas cercanas y una sola unidad: no', is_wp_error( $r ) && 1 === $qty( $pid, $ids['6-12 meses'] ) );
+
+	echo "=== Tallas que antes no sabía ordenar ===\n";
+	$orden = array( 'NB', 'Recién nacido', '0-3 meses', '18-24 meses', '2T', '2T/3T', '3T' );
+	$keys  = array_map( 'dox_pos_size_sort_key', $orden );
+	$s     = $keys;
+	sort( $s );
+	$check( 'recién nacido, meses y 2T en orden', $keys === $s && max( $keys ) < 8000000, implode( ' ', $keys ) );
+	$orden = array( 'XS', 'Small', 'S/M', 'Medium', 'M/L', 'Large', 'L/XL', 'XL' );
+	$keys  = array_map( 'dox_pos_size_sort_key', $orden );
+	$s     = array_unique( $keys );
+	sort( $s );
+	$check( 'letras y pares en orden', $keys === $s, implode( ' ', $keys ) );
+	$check( '6X entre la 6 y la 7', dox_pos_size_sort_key( '6' ) < dox_pos_size_sort_key( '6X' ) && dox_pos_size_sort_key( '6X' ) < dox_pos_size_sort_key( '7' ) );
+	$check( 'chica, mediana, grande', dox_pos_size_sort_key( 'Chica' ) < dox_pos_size_sort_key( 'Mediana' ) && dox_pos_size_sort_key( 'Mediana' ) < dox_pos_size_sort_key( 'Grande' ) );
+	$set_near( 1 );
+	foreach ( array(
+		array( 'recién nacido real', array( 'Recién nacido', '0-6 meses', '6-12 meses' ), 'Recién nacido', '110' ),
+		array( '2T/3T', array( '18-24 meses', '2T', '3T', '4T' ), '2T', '1110' ),
+		array( 'Small/Medium/Large', array( 'Large', 'Small', 'Medium' ), 'Small', '011' ),
+		array( 'S/M y L/XL', array( 'S/M', 'L/XL' ), 'S/M', '11' ),
+		array( 'real que no se entiende', array( '6-12 meses', '12-18 meses', '18-24 meses', 'Prematuro' ), 'Prematuro', '1111' ),
+		array( 'talla que no se entiende', array( '6-12 meses', '12-18 meses', '18-24 meses', 'Prematuro' ), '6-12 meses', '1101' ),
+		array( 'talla única real', array( '0-6 meses', '6-12 meses', '12-18 meses', '0- Siempre' ), '0- Siempre', '1111' ),
+		array( 'número suelto junto a tallas T', array( '2T', '3T', '4T', '5' ), '2T', '1111' ),
+	) as $c ) {
+		list( $name, $labels, $real, $want ) = $c;
+		list( , $ids ) = $make( "Orden {$name}", 'parent', $labels, array( $real ), 1 );
+		$check( $name, $want === $states( $ids ), $states( $ids ) );
+	}
+	list( , $ids ) = $make( 'Colores dos reales', 'parent', array( '6-12 meses', '12-18 meses', '18-24 meses', '2-3 años' ), array( '6-12 meses', '2-3 años' ), 1, array( 'Rojo', 'Azul' ) );
+	update_post_meta( $ids['Rojo 6-12 meses'], DOX_POS_REAL_QTY_META, 1 );
+	update_post_meta( $ids['Rojo 2-3 años'], DOX_POS_REAL_QTY_META, 0 );
+	$check( 'dos reales y dos colores: la distancia cuenta tallas', '11001100' === $states( $ids ), $states( $ids ) );
+
+	echo "=== Lo que queda guardado ===\n";
+	update_option( 'woocommerce_hide_out_of_stock_items', 'yes' );
+	// Cada talla con el término que le toca, y precio mientras quede alguna.
+	$saved = function ( $pid, $ids ) use ( $var, $forget ) {
+		dox_pos_stock_flush();
+		$forget();
+		$bad = array();
+		$any = false;
+		foreach ( $ids as $l => $id ) {
+			$in  = 'outofstock' !== $var( $id )->get_stock_status();
+			$any = $any || $in;
+			if ( $in === has_term( 'outofstock', 'product_visibility', $id ) ) {
+				$bad[] = $l;
+			}
+		}
+		$forget();
+		$p     = wc_get_product( $pid );
+		$shown = array_map( 'intval', $p->get_visible_children() );
+		foreach ( $ids as $l => $id ) {
+			if ( in_array( $id, $shown, true ) !== ! has_term( 'outofstock', 'product_visibility', $id ) ) {
+				$bad[] = "visible {$l}";
+			}
+		}
+		if ( $any && '' === $p->get_price_html() ) {
+			$bad[] = 'sin precio';
+		}
+		return implode( ', ', $bad );
+	};
+	$ok = function ( $name, $pid, $ids ) use ( $check, $saved ) {
+		$bad = $saved( $pid, $ids );
+		$check( $name, '' === $bad, $bad );
+	};
+	$set_near( 1 );
+	foreach ( array(
+		'una real, total'  => array( 'parent', array( '6-12 meses' ) ),
+		'una real, bolsa'  => array( 'pool', array( '6-12 meses' ) ),
+		'dos reales, total' => array( 'parent', array( '6-12 meses', '2-3 años' ) ),
+		'dos reales, bolsa' => array( 'pool', array( '6-12 meses', '2-3 años' ) ),
+	) as $name => $c ) {
+		list( $pid, $ids ) = $make( "Guardado {$name}", $c[0], array( '6-12 meses', '12-18 meses', '18-24 meses', '2-3 años' ), $c[1], 1 );
+		if ( 2 === count( $c[1] ) ) {
+			update_post_meta( $ids['6-12 meses'], DOX_POS_REAL_QTY_META, 1 );
+			update_post_meta( $ids['2-3 años'], DOX_POS_REAL_QTY_META, 0 );
+		}
+		$id = $ids['12-18 meses'];
+		$ok( "{$name}: recién creado", $pid, $ids );
+		$o = $sell( $id );
+		$ok( "{$name}: venta de la última", $pid, $ids );
+		dox_pos_order_action( $o, 'cancel' );
+		$ok( "{$name}: cancelación", $pid, $ids );
+		$o = $sell( $id, 1, true );
+		$ok( "{$name}: apartado", $pid, $ids );
+		dox_pos_order_action( $o, 'release' );
+		$ok( "{$name}: liberación", $pid, $ids );
+		$o    = $sell( $id );
+		$item = current( wc_get_order( $o )->get_items() );
+		dox_pos_stock_flush();
+		$forget();
+		wc_create_refund( array( 'order_id' => $o, 'amount' => 50, 'restock_items' => true, 'line_items' => array( $item->get_id() => array( 'qty' => 1, 'refund_total' => 50 ) ) ) );
+		$ok( "{$name}: devolución", $pid, $ids );
+		$o = $sell( $id );
+		dox_pos_stock_flush();
+		$forget();
+		$e = dox_pos_create_entry( array( 'ref' => wp_generate_uuid4(), 'lines' => array( array( 'id' => $id, 'qty' => 1 ) ) ) );
+		$ok( "{$name}: entrada", $pid, $ids );
+	}
+
+	// El total del producto lo cambia la caja al editar: a 0 y otra vez a 1, pasando las tallas propias al total.
+	$edit = function ( $pid, $ids, $shared, $total, $real ) use ( $forget ) {
+		$forget();
+		$d     = rest_do_request( new WP_REST_Request( 'GET', "/dox-pos/v1/products/{$pid}" ) )->get_data();
+		$d     = $d['product'] ?? $d;
+		$cells = array_map( fn( $l ) => '|' . get_term_by( 'name', $l, 'pa_talla' )->term_id, $shared );
+		$req   = new WP_REST_Request( 'POST', "/dox-pos/v1/products/{$pid}" );
+		$req->set_header( 'content-type', 'application/json' );
+		$req->set_body( wp_json_encode( array(
+			'ref' => wp_generate_uuid4(), 'name' => $d['name'], 'price' => '50', 'sizes' => $d['sizes'], 'size_attr' => $d['size_attr'], 'color_attr' => $d['color_attr'], 'colors' => array(), 'qty' => new stdClass(),
+			'shared_cells' => $cells, 'shared_groups' => (object) array_fill_keys( $cells, 1 ), 'pool_stock' => array( '' => $total ), 'real_cells' => $real ? array( '|' . get_term_by( 'name', $real, 'pa_talla' )->term_id ) : array(), 'publish' => true, 'categories' => array( (int) get_option( 'default_product_cat' ) ),
+		) ) );
+		$res = rest_do_request( $req );
+		return $res->get_status() < 300;
+	};
+	foreach ( array( 'con talla real' => '12-18 meses', 'sin talla real' => '' ) as $name => $real ) {
+		$labels = array( '6-12 meses', '12-18 meses', '18-24 meses' );
+		list( $pid, $ids ) = $make( "Edicion {$name}", 'parent', $labels, array(), 0 );
+		$p = wc_get_product( $pid );
+		$p->set_manage_stock( false );
+		$p->save();
+		foreach ( $ids as $vid ) {
+			$v = wc_get_product( $vid );
+			$v->set_manage_stock( true );
+			$v->set_stock_quantity( 0 );
+			$v->save();
+		}
+		WC_Product_Variable::sync( $pid );
+		$shared = array( '12-18 meses', '18-24 meses' );
+		$check( "edición {$name}: total a 0", $edit( $pid, $ids, $shared, 0, $real ) );
+		$ok( "edición {$name}: en 0 todo agotado y guardado", $pid, $ids );
+		$check( "edición {$name}: total a 1", $edit( $pid, $ids, $shared, 1, $real ) );
+		$ok( "edición {$name}: vuelve a verse con precio", $pid, $ids );
+		$check( "edición {$name}: las dos del total en existencia", '011' === $states( $ids ), $states( $ids ) );
+		// Una talla nueva añadida después, que hereda el total y no tiene _stock.
+		$v = new WC_Product_Variation();
+		$v->set_parent_id( $pid );
+		$v->set_attributes( array( 'pa_talla' => $terms['2-3 años']->slug ) );
+		$v->set_regular_price( '50' );
+		$v->set_stock_status( 'outofstock' );
+		$nid = $v->save();
+		delete_post_meta( $nid, '_stock' );
+		$p = wc_get_product( $pid );
+		$p->set_stock_quantity( 2 );
+		$p->save();
+		$ok( "talla nueva {$name}: se ve", $pid, $ids + array( 'nueva' => $nid ) );
+	}
+
+	// La pasada: se estropea lo guardado como lo dejaba la versión anterior y se corrige sin tocar cantidades.
+	list( $pid, $ids ) = $make( 'Pasada', 'parent', array( '6-12 meses', '12-18 meses', '18-24 meses' ), array(), 1 );
+	list( $rpid, $rids ) = $make( 'Pasada con real', 'parent', $S, array( '6-12 meses' ), 1 );
+	dox_pos_stock_flush();
+	foreach ( $ids as $vid ) {
+		wp_set_object_terms( $vid, 'outofstock', 'product_visibility' );
+	}
+	delete_post_meta( $pid, '_price' );
+	$wpdb->update( $wpdb->wc_product_meta_lookup, array( 'min_price' => 0, 'max_price' => 0 ), array( 'product_id' => $pid ) );
+	foreach ( $rids as $vid ) {
+		wp_remove_object_terms( $vid, 'outofstock', 'product_visibility' ); // Las lejanas sin su término.
+	}
+	wc_delete_product_transients( $pid );
+	wc_delete_product_transients( $rpid );
+	$qtys = fn() => $wpdb->get_var( $wpdb->prepare( "SELECT GROUP_CONCAT(CONCAT(post_id, ':', meta_key, '=', meta_value) ORDER BY post_id, meta_key) FROM {$wpdb->postmeta} WHERE meta_key IN ('_stock', '_dox_pos_real_qty') AND post_id IN (" . implode( ',', array_fill( 0, count( $made['products'] ), '%d' ) ) . ')', $made['products'] ) );
+	$run  = function () {
+		$after = 0;
+		for ( $i = 0; $i < 50; $i++ ) {
+			dox_pos_stock_fix_batch( $after );
+			$a = as_get_scheduled_actions( array( 'hook' => DOX_POS_STOCK_FIX_HOOK, 'status' => 'pending', 'per_page' => 1 ) );
+			if ( ! $a ) {
+				return;
+			}
+			$after = (int) current( $a )->get_args()[0];
+			as_unschedule_all_actions( DOX_POS_STOCK_FIX_HOOK );
+		}
+	};
+	as_unschedule_all_actions( DOX_POS_STOCK_FIX_HOOK );
+	$before = $qtys();
+	wp_cache_flush(); // Lo estropeado a mano no pasó por las cachés de WooCommerce: como en una petición nueva.
+	$run();
+	$ok( 'pasada: producto sin reales', $pid, $ids );
+	$ok( 'pasada: producto con real', $rpid, $rids );
+	$m = $wpdb->get_row( $wpdb->prepare( "SELECT min_price, max_price FROM {$wpdb->wc_product_meta_lookup} WHERE product_id = %d", $pid ) );
+	$check( 'pasada: _price y wc_product_meta_lookup del padre', '50' === get_post_meta( $pid, '_price', true ) && 50.0 === (float) $m->min_price && 50.0 === (float) $m->max_price );
+	$run();
+	$ok( 'pasada repetida', $pid, $ids );
+	$check( 'pasada: no toca cantidades', $before === $qtys() && '1' === get_option( DOX_POS_STOCK_FIX_OPTION ) );
+
+	// Cambiar la distancia vuelve a encolar la pasada.
+	$set_near( 0 );
+	$check( 'cambiar la distancia encola la pasada', 'pending' === get_option( DOX_POS_STOCK_FIX_OPTION ) && as_has_scheduled_action( DOX_POS_STOCK_FIX_HOOK ) );
+	as_unschedule_all_actions( DOX_POS_STOCK_FIX_HOOK );
+	$run();
+	$ok( 'distancia 0: se quita el agotado de las lejanas', $rpid, $rids );
+	$set_near( 1 );
+	as_unschedule_all_actions( DOX_POS_STOCK_FIX_HOOK );
+	$run();
+	$ok( 'distancia 1: vuelve', $rpid, $rids );
+
+	// El filtro por talla de la web.
+	$old_lookup = array( get_option( 'woocommerce_attribute_lookup_enabled' ), get_option( 'woocommerce_attribute_lookup_direct_updates' ) );
+	update_option( 'woocommerce_attribute_lookup_enabled', 'yes' );
+	update_option( 'woocommerce_attribute_lookup_direct_updates', 'yes' );
+	$table = $wpdb->prefix . 'wc_product_attributes_lookup';
+	$look  = fn( $pid ) => implode( '', $wpdb->get_col( $wpdb->prepare( "SELECT in_stock FROM %i WHERE product_or_parent_id = %d ORDER BY product_id", $table, $pid ) ) );
+	$set_near( 2 );
+	$run();
+	$check( 'filtro por talla: sigue la distancia 2', '1110' === $look( $rpid ), $look( $rpid ) );
+	$set_near( 1 );
+	$run();
+	$check( 'filtro por talla: sigue la distancia 1', '1100' === $look( $rpid ), $look( $rpid ) );
+	update_option( 'woocommerce_attribute_lookup_enabled', $old_lookup[0] );
+	update_option( 'woocommerce_attribute_lookup_direct_updates', $old_lookup[1] );
 } finally {
 	foreach ( $made['orders'] as $oid ) {
 		$o = wc_get_order( $oid );

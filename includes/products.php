@@ -1438,14 +1438,16 @@ function dox_pos_attribute_terms( $tax, $kind, $limit = 0 ) {
 
 /**
  * Un número para ordenar tallas por edad: "0-6 meses" antes que "2-3 años", y "0- Siempre"
- * (talla única) al final. Lee dos números con su unidad; los años se pasan a meses.
+ * (talla única) al final. Lee dos números con su unidad; los años se pasan a meses. Entiende además recién
+ * nacido (NB), las de niño pequeño (2T, 2T/3T), 6X, Small/Medium/Large y los pares de letras (S/M). Lo que
+ * no entiende da 9000000 y la talla única 9999999.
  *
  * @param string $name El nombre de la talla.
  * @return int
  */
 function dox_pos_size_sort_key( $name ) {
 	$n = mb_strtolower( remove_accents( (string) $name ) );
-	if ( preg_match( '/siempre|unica|unico|one size|talla u/', $n ) ) {
+	if ( preg_match( '/siempre|unica|unico|unitalla|one[\s\-]size|talla u/', $n ) ) {
 		return 9999999;
 	}
 	// Las de letras, en su orden y no por el alfabeto (antes salían L, M, S, XL, XS).
@@ -1454,10 +1456,25 @@ function dox_pos_size_sort_key( $name ) {
 		'xxxs' => 0, 'xxs' => 1, 'xs' => 2, 's' => 3, 'm' => 4, 'l' => 5, 'xl' => 6, 'xxl' => 7, '2xl' => 7, 'xxxl' => 8, '3xl' => 8, 'xxxxl' => 9, '4xl' => 9, 'xxxxxl' => 10, '5xl' => 10, '6xl' => 11,
 		'xch' => 2, 'ch' => 3, 'pp' => 2, 'p' => 3, 'g' => 5, 'gg' => 6, 'eg' => 6, 'xg' => 6, 'xxg' => 7, 'exg' => 7, 'xgg' => 7,
 		'chica' => 3, 'chico' => 3, 'pequena' => 3, 'pequeno' => 3, 'mediana' => 4, 'mediano' => 4, 'grande' => 5, 'extragrande' => 6,
+		'xsmall' => 2, 'extrasmall' => 2, 'small' => 3, 'medium' => 4, 'large' => 5, 'xlarge' => 6, 'extralarge' => 6, 'xxlarge' => 7,
 	);
 	$sola   = preg_replace( '/^talla\s*|[\s.\-]/', '', $n );
+	// Por diez, para que un par ("S/M", "L/XL") quepa entre sus dos letras.
 	if ( isset( $letras[ $sola ] ) ) {
-		return 8000000 + $letras[ $sola ];
+		return 8000000 + 10 * $letras[ $sola ];
+	}
+	$par = explode( '/', $sola );
+	if ( 2 === count( $par ) && isset( $letras[ $par[0] ], $letras[ $par[1] ] ) ) {
+		return 8000000 + 5 * ( $letras[ $par[0] ] + $letras[ $par[1] ] );
+	}
+	if ( preg_match( '/^(?:rn|nb|reciennacido|newborn)$/', $sola ) ) {
+		return 0;
+	}
+	if ( preg_match( '/^([1-9])t(?:\/?([1-9])t?)?$/', $sola, $t ) ) { // 2T es la de dos años; "2T/3T" y "2T-3T" van de dos a tres.
+		return $t[1] * 12000 + 12 * ( $t[2] ?? $t[1] );
+	}
+	if ( '6x' === $sola ) { // Justo después de la 6 y antes de la 7.
+		return 6007;
 	}
 	if ( ! preg_match_all( '/(\d+(?:[.,]\d+)?)\s*(meses|mes|m|anos|ano|a|years|year|y)?(?![\w.])/', $n, $m, PREG_SET_ORDER ) ) {
 		return 9000000;

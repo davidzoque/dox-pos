@@ -63,6 +63,7 @@ require_once DOX_POS_PATH . 'includes/stock-log.php';
 require_once DOX_POS_PATH . 'includes/costs.php';
 require_once DOX_POS_PATH . 'includes/pools.php';
 require_once DOX_POS_PATH . 'includes/real-sizes.php';
+require_once DOX_POS_PATH . 'includes/stock-sync.php';
 require_once DOX_POS_PATH . 'includes/products.php';
 require_once DOX_POS_PATH . 'includes/api.php';
 require_once DOX_POS_PATH . 'includes/install.php';

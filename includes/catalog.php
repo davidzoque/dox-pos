@@ -349,6 +349,8 @@ function dox_pos_format_variation( $v, $simple = false, $parent = null ) {
 		'real_of'   => $real['of'],   // O sirve también, y la pieza es de esta otra talla ("18-24 meses").
 		// Cuántas prendas hay de cada talla real del grupo y cuál saldría (includes/real-sizes.php); null si no aplica.
 		'split'     => $simple ? null : dox_pos_real_info( $v ),
+		// Quedan unidades en el grupo, pero ninguna prenda con etiqueta cerca de esta talla.
+		'far'       => ! $simple && $stock > 0 && false === dox_pos_real_available( $v ),
 	);
 }
 

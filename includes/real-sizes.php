@@ -93,9 +93,28 @@ function dox_pos_real_size_steps( $group, $forget = false ) {
 }
 
 /**
+ * ¿Sirve el orden de este grupo para contar distancias? Un número suelto ("5", "6X") junto a tallas en años
+ * ("4T", "6 años") no se sabe dónde queda: el número se ordena como meses y saldría antes que todas.
+ *
+ * @param int[] $group Variaciones del grupo.
+ * @return bool
+ */
+function dox_pos_real_comparable( $group ) {
+	$bare  = false;
+	$years = false;
+	foreach ( $group as $gid ) {
+		$g = wc_get_product( $gid );
+		$n = $g ? mb_strtolower( remove_accents( dox_pos_real_size_label( $g ) ) ) : '';
+		$bare  = $bare || preg_match( '/^(?:talla\s*)?\d+x?$/', $n );
+		$years = $years || preg_match( '/\d\s*(?:t|a|anos?|y|years?)(?![a-z])/', $n );
+	}
+	return ! ( $bare && $years );
+}
+
+/**
  * Un grupo con una sola talla real no se reparte (dox_pos_real_split da null): todas sus unidades son de esa
  * etiqueta, así que no se mira _dox_pos_real_qty. El límite de distancia vale igual: ¿queda esta talla demasiado
- * lejos de ella?
+ * lejos de ella? Si no se sabe (talla única, o una que no se entiende), no se agota nada.
  *
  * @param WC_Product $v Variación.
  * @return bool False también con el ajuste apagado, sin talla real o con dos o más.
@@ -111,6 +130,14 @@ function dox_pos_real_lone_too_far( $v ) {
 	}
 	$reals = array_values( array_intersect( dox_pos_real_size_ids( $v->get_parent_id() ), $group ) );
 	if ( 1 !== count( $reals ) || (int) $reals[0] === (int) $v->get_id() ) {
+		return false;
+	}
+	foreach ( array( $v, wc_get_product( $reals[0] ) ) as $x ) {
+		if ( ! $x || dox_pos_size_sort_key( dox_pos_real_size_label( $x ) ) >= 9000000 ) {
+			return false;
+		}
+	}
+	if ( ! dox_pos_real_comparable( $group ) ) {
 		return false;
 	}
 	$steps = dox_pos_real_size_steps( $group );
@@ -158,6 +185,12 @@ function dox_pos_real_split( $v, $forget = false ) {
 	}
 	asort( $sorted );
 	$pos = array_flip( array_map( 'intval', array_keys( $sorted ) ) );
+	// Con varios colores compartiendo el total hay varias variaciones de la misma talla: la distancia cuenta
+	// tallas, no variaciones. Sin tallas repetidas los escalones son las mismas posiciones y no se toca nada.
+	$steps = dox_pos_real_size_steps( $group );
+	if ( count( $steps ) === count( $group ) && max( $steps ) + 1 < count( $group ) ) {
+		$pos = $steps;
+	}
 	// El total: el de la bolsa, o el del producto si las tallas lo heredan.
 	$key   = dox_pos_pool_key( $v );
 	$total = 0;
