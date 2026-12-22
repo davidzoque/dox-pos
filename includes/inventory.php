@@ -158,7 +158,7 @@ function dox_pos_inventory_data() {
 	$estado = array(
 		'publish' => __( 'Published', 'dox-pos' ),
 		'private' => __( 'Hidden', 'dox-pos' ),
-		'draft'   => __( 'Draft', 'dox-pos' ),
+		'draft'   => __( 'Hidden', 'dox-pos' ), // Así deja la caja los ocultos.
 		'pending' => __( 'Pending', 'dox-pos' ),
 	);
 	$rows   = array();

@@ -1297,7 +1297,7 @@ function dox_pos_common_packages() {
 		LEFT JOIN {$wpdb->postmeta} l ON l.post_id = p.ID AND l.meta_key = '_length'
 		LEFT JOIN {$wpdb->postmeta} a ON a.post_id = p.ID AND a.meta_key = '_width'
 		LEFT JOIN {$wpdb->postmeta} h ON h.post_id = p.ID AND h.meta_key = '_height'
-		WHERE p.post_type = 'product' AND p.post_status IN ( 'publish', 'private' ){$lang}
+		WHERE p.post_type = 'product' AND p.post_status IN ( 'publish', 'private', 'draft' ){$lang}
 		AND ( w.meta_value > '' OR l.meta_value > '' OR a.meta_value > '' OR h.meta_value > '' )
 		GROUP BY w.meta_value, l.meta_value, a.meta_value, h.meta_value
 		ORDER BY n DESC LIMIT 12",
@@ -1670,7 +1670,7 @@ function dox_pos_product_categories( $sizes = array() ) { // phpcs:ignore Generi
  */
 function dox_pos_category_prefixes() {
 	global $wpdb;
-	$rows  = $wpdb->get_results( "SELECT x.term_id, pm.meta_value sku FROM {$wpdb->posts} p JOIN {$wpdb->postmeta} pm ON pm.post_id = p.ID AND pm.meta_key = '_sku' AND pm.meta_value <> '' JOIN {$wpdb->term_relationships} tr ON tr.object_id = p.ID JOIN {$wpdb->term_taxonomy} x ON x.term_taxonomy_id = tr.term_taxonomy_id AND x.taxonomy = 'product_cat' WHERE p.post_type = 'product' AND p.post_status IN ('publish','private')" . dox_pos_lang_where( 'p' ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery -- Sin datos de fuera; el idioma lo arma dox_pos_lang_where().
+	$rows  = $wpdb->get_results( "SELECT x.term_id, pm.meta_value sku FROM {$wpdb->posts} p JOIN {$wpdb->postmeta} pm ON pm.post_id = p.ID AND pm.meta_key = '_sku' AND pm.meta_value <> '' JOIN {$wpdb->term_relationships} tr ON tr.object_id = p.ID JOIN {$wpdb->term_taxonomy} x ON x.term_taxonomy_id = tr.term_taxonomy_id AND x.taxonomy = 'product_cat' WHERE p.post_type = 'product' AND p.post_status IN ('publish','private','draft')" . dox_pos_lang_where( 'p' ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared,WordPress.DB.DirectDatabaseQuery -- Sin datos de fuera; el idioma lo arma dox_pos_lang_where().
 	$count = array();
 	foreach ( (array) $rows as $r ) {
 		if ( preg_match( '/^([A-Za-z]{1,4})\d/', $r['sku'], $m ) ) {
@@ -2392,7 +2392,7 @@ function dox_pos_create_product( $data ) {
 	$ctx      = dox_pos_stock_context( 'create' ); // El kardex: las unidades iniciales quedan como "Creado en la caja".
 	$product  = $variable ? new WC_Product_Variable() : new WC_Product_Simple();
 	$product->set_name( $name );
-	$product->set_status( empty( $data['publish'] ) ? 'private' : 'publish' );
+	$product->set_status( empty( $data['publish'] ) ? 'draft' : 'publish' ); // Oculto es borrador: Meta solo lo quita de su catálogo así.
 	$product->set_catalog_visibility( 'visible' );
 	$product->set_category_ids( $cats );
 	$product->set_description( wp_kses_post( (string) ( $data['description'] ?? '' ) ) );
@@ -3424,7 +3424,7 @@ function dox_pos_product_card( $id ) {
 			$cats[] = html_entity_decode( $t->name, ENT_QUOTES, 'UTF-8' );
 		}
 	}
-	$labels = array( 'publish' => __( 'Published', 'dox-pos' ), 'private' => __( 'Hidden', 'dox-pos' ), 'draft' => __( 'Draft', 'dox-pos' ), 'pending' => __( 'Draft', 'dox-pos' ) );
+	$labels = array( 'publish' => __( 'Published', 'dox-pos' ), 'private' => __( 'Hidden', 'dox-pos' ), 'draft' => __( 'Hidden', 'dox-pos' ), 'pending' => __( 'Draft', 'dox-pos' ) );
 	$status = $p->get_status();
 	// Las unidades: las de cada talla, más el total del producto una sola vez si las tallas lo comparten.
 	$units  = null;
@@ -3674,7 +3674,13 @@ function dox_pos_update_product( $id, $data ) {
 	// Los datos.
 	$p->set_name( $name );
 	$p->set_category_ids( $cats );
-	$p->set_status( empty( $data['publish'] ) ? 'private' : 'publish' );
+	// Oculto es borrador (Meta for WooCommerce solo lo quita con publish_to_draft). El que ya no estaba
+	// publicado y sigue apagado conserva su estado (private, pending, future).
+	if ( ! empty( $data['publish'] ) ) {
+		$p->set_status( 'publish' );
+	} elseif ( 'publish' === $p->get_status( 'edit' ) ) {
+		$p->set_status( 'draft' );
+	}
 	$desc = (string) ( $data['description'] ?? '' );
 	if ( trim( $desc ) !== dox_pos_plain_text( $p->get_description( 'edit' ) ) ) {
 		$p->set_description( wp_kses_post( $desc ) ); // Solo si se tocó: así no se pierde el HTML de una descripción hecha en WooCommerce.

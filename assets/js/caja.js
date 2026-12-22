@@ -5399,7 +5399,7 @@
 			row.className = "prod trashrow";
 			const quien = p.by ? sprintf(__("Removed by %1$s on %2$s", "dox-pos"), p.by, p.date) : (p.date ? sprintf(__("Removed on %s", "dox-pos"), p.date) : "");
 			const uds = p.units > 0 ? " · " + sprintf(_n("%d unit", "%d units", p.units, "dox-pos"), p.units) : "";
-			const estado = p.was && p.was !== "publish" ? '<i class="oculto">' + esc(p.was === "private" ? __("Hidden", "dox-pos") : (p.was === "future" ? __("Scheduled", "dox-pos") : __("Draft", "dox-pos"))) + "</i>" : "";
+			const estado = p.was && p.was !== "publish" ? '<i class="oculto">' + esc(p.was === "private" || p.was === "draft" ? __("Hidden", "dox-pos") : (p.was === "future" ? __("Scheduled", "dox-pos") : __("Draft", "dox-pos"))) + "</i>" : "";
 			const dias = p.days_left !== null ? "<i>" + esc(sprintf(_n("%d day left", "%d days left", p.days_left, "dox-pos"), p.days_left)) + "</i>" : "";
 			row.innerHTML = '<span class="n">' + esc(p.name) + "<i>" + esc(p.sku || __("no SKU", "dox-pos")) + esc(uds) + "</i>" + (quien ? "<i>" + esc(quien) + "</i>" : "") + dias + estado + "</span>";
 			row.prepend(miniatura(p));
@@ -6144,7 +6144,7 @@
 			const b = document.createElement("button");
 			b.type = "button";
 			b.className = "prod";
-			const estado = p.status === "publish" ? "" : '<i class="oculto">' + (p.status === "private" ? __("Hidden", "dox-pos") : __("Draft", "dox-pos")) + "</i>";
+			const estado = p.status === "publish" ? "" : '<i class="oculto">' + (p.status === "private" || p.status === "draft" ? __("Hidden", "dox-pos") : __("Draft", "dox-pos")) + "</i>";
 			const que = p.type === "variable" ? sprintf(_n("%d variation", "%d variations", p.variations, "dox-pos"), p.variations) : __("one size", "dox-pos");
 			b.innerHTML = '<span class="n">' + esc(p.name) + "<i>" + esc(p.sku || __("no SKU", "dox-pos")) + " · " + esc(que) + "</i>" + estado + marcaIdioma(p) + "</span>" + '<span class="p">' + dinero(p.price) + "</span>";
 			b.prepend(miniatura(p));
