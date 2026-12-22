@@ -3964,6 +3964,21 @@ function dox_pos_update_product( $id, $data ) {
 		}
 
 		$ctx = dox_pos_stock_context( 'edit' ); // El kardex: "Editado en la caja".
+		// Las unidades propias que se escribieron sabiendo cuántas había (qty_base): se mueve la diferencia después de
+		// guardar (id => diferencia), no se escribe el número, para no pisar una venta que entre en medio.
+		$moves      = array();
+		$stock_lost = false;
+		$move_stock = function ( $pid_s ) use ( &$moves, &$stock_lost ) {
+			if ( empty( $moves[ $pid_s ] ) ) {
+				return;
+			}
+			clean_post_cache( $pid_s );
+			$fresh = wc_get_product( $pid_s );
+			if ( $fresh ) {
+				wc_update_product_stock( $fresh, abs( $moves[ $pid_s ] ), $moves[ $pid_s ] > 0 ? 'increase' : 'decrease' );
+				$stock_lost = $stock_lost || dox_pos_stock_lost( $pid_s );
+			}
+		};
 
 		if ( ! $variable ) {
 			if ( '' !== $price ) {
@@ -3982,8 +3997,11 @@ function dox_pos_update_product( $id, $data ) {
 				$p->set_date_on_sale_to( '' );
 			}
 			if ( $p->managing_stock() && isset( $qty[''] ) && is_array( $qty[''] ) && array_key_exists( '0', $qty[''] ) ) {
-				$n = max( 0, (int) $qty['']['0'] );
-				if ( $n !== (int) $p->get_stock_quantity() ) {
+				$n    = max( 0, (int) $qty['']['0'] );
+				$base = ! $converted && isset( $qty_base['']['0'] ) ? (int) $qty_base['']['0'] : null;
+				if ( null !== $base ) {
+					$moves[ $p->get_id() ] = $n - $base;
+				} elseif ( $n !== (int) $p->get_stock_quantity() ) {
 					$p->set_stock_quantity( $n );
 					$p->set_stock_status( $n > 0 ? 'instock' : 'outofstock' );
 				}
@@ -4025,6 +4043,7 @@ function dox_pos_update_product( $id, $data ) {
 		}
 		try {
 			$pid = $p->save();
+			$move_stock( (int) $pid );
 		} catch ( Throwable $e ) {
 			if ( $converted ) {
 				dox_pos_revert_simple_conversion( $p->get_id(), $converted );
@@ -4160,7 +4179,11 @@ function dox_pos_update_product( $id, $data ) {
 								$v->delete_meta_data( DOX_POS_POOL_META );
 								$changed = true;
 							}
-							if ( $n !== $vr['stock'] || $was_pool ) {
+							// Ya llevaba las suyas y el formulario dice cuántas vio: la diferencia.
+							$base = ! $converted && ! $quiet && isset( $qty_base[ $vr['color'] ][ (string) $vr['size'] ] ) && $v->managing_stock() ? (int) $qty_base[ $vr['color'] ][ (string) $vr['size'] ] : null;
+							if ( null !== $base ) {
+								$moves[ (int) $vr['id'] ] = $n - $base;
+							} elseif ( $n !== $vr['stock'] || $was_pool ) {
 								$v->set_stock_quantity( $n );
 								$v->set_stock_status( $n > 0 ? 'instock' : 'outofstock' );
 								$changed = true;
@@ -4201,6 +4224,7 @@ function dox_pos_update_product( $id, $data ) {
 					dox_pos_pool_forget(); // Cambió de sitio: quién está en cada bolsa ya no es lo recordado.
 				}
 			}
+			$move_stock( (int) $vr['id'] );
 		}
 		dox_pos_pool_forget();
 		// Las combinaciones nuevas.
@@ -4430,6 +4454,9 @@ function dox_pos_update_product( $id, $data ) {
 	delete_transient( 'dox_pos_product_form' );
 	delete_transient( 'dox_pos_variation_taxes' ); // Puede usar un atributo que hasta ahora no usaba ninguna variación.
 	do_action( 'litespeed_purge_post', $pid );
+	if ( $stock_lost ) { // Lo demás quedó guardado; las unidades no, y hay que saberlo.
+		return new WP_Error( 'dox_pos_ocupado', __( 'This product’s stock is being updated on another device. Try again in a moment.', 'dox-pos' ) );
+	}
 	return dox_pos_product_response( wc_get_product( $pid ), null, $nvars );
 	} finally {
 		if ( $prod_locks ) {

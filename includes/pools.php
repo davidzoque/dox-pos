@@ -359,6 +359,10 @@ function dox_pos_pool_sync( $v ) {
 	if ( '' === $key ) {
 		return;
 	}
+	if ( dox_pos_stock_lost( $v->get_id() ) ) { // Esa talla no se movió: sus hermanas tampoco.
+		unset( $GLOBALS['dox_pos_pool_before'][ $v->get_id() ] );
+		return;
+	}
 	// Bloqueo por bolsa (padre + clave) y no global: si Polylang sincroniza la variación traducida en medio de este bucle,
 	// la bolsa del idioma hermano puede sincronizar a sus propias hermanas sin quedar bloqueada.
 	$pool_id = (int) $v->get_parent_id() . ':' . $key;
