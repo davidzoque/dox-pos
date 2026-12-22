@@ -24,6 +24,32 @@ function dox_pos_products_cap() {
 }
 
 /**
+ * La regla de lo oculto: de un producto sin publicar, o de una variación desactivada, quien no edita productos
+ * no recibe precio, nombre, código, foto ni existencias.
+ *
+ * @param string $status        El estado del producto o la variación.
+ * @param string $parent_status El del producto padre ('publish' si no es una variación).
+ * @return bool
+ */
+function dox_pos_status_hidden( $status, $parent_status = 'publish' ) {
+	return ( 'publish' !== $status || 'publish' !== $parent_status ) && ! dox_pos_actor_can( dox_pos_products_cap() );
+}
+
+/**
+ * La misma regla, con el producto en la mano.
+ *
+ * @param WC_Product|false|null $p El producto o la variación.
+ * @return bool
+ */
+function dox_pos_product_hidden( $p ) {
+	if ( ! $p ) {
+		return false;
+	}
+	$parent = $p->is_type( 'variation' ) ? wc_get_product( $p->get_parent_id() ) : $p;
+	return dox_pos_status_hidden( $p->get_status(), $parent ? $parent->get_status() : '' );
+}
+
+/**
  * Con qué estado se oculta un producto: borrador, porque Meta for WooCommerce solo lo quita de su catálogo así.
  * Un Dox POS Pro anterior copia el estado a las traducciones sin marcarlas y en borrador no volverían nunca:
  * en una tienda en varios idiomas con ese Pro se sigue ocultando como privado.
@@ -3508,7 +3534,7 @@ function dox_pos_product_card( $id ) {
 		$p = wc_get_product( $p->get_parent_id() );
 	}
 	// Sin publicar, para quien no edita productos es como si no existiera.
-	if ( ! $p || ( 'publish' !== $p->get_status() && ! dox_pos_actor_can( dox_pos_products_cap() ) ) ) {
+	if ( ! $p || dox_pos_product_hidden( $p ) ) {
 		return new WP_Error( 'dox_pos_no_existe', __( 'That product does not exist.', 'dox-pos' ) );
 	}
 	$card = dox_pos_format_product( $p->get_id(), true );

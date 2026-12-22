@@ -313,6 +313,11 @@ function dox_pos_create_order( $data, $hold ) {
 	// La moneda del pedido no la elige la caja: es la de su zona. Solo la pone el abono a un apartado (layaways.php),
 	// que no pasa por aquí. Así un cliente de la API no puede registrar una venta en otra moneda que sus precios.
 	unset( $data['currency'], $data['credit_key'] );
+	// Antes de leer nada: una lista donde va un texto o un número se guardaría como 1 o como "Array".
+	$invalid = dox_pos_data_problem( $data );
+	if ( $invalid ) {
+		return $invalid;
+	}
 	$cust = is_array( $data['customer'] ?? null ) ? $data['customer'] : array();
 	// El abono al apartar, revisado antes de crear nada (y antes del candado): con qué entra y a nombre de quién.
 	$hd     = $hold && is_array( $data['hold_deposit'] ?? null ) ? $data['hold_deposit'] : null;
@@ -366,6 +371,45 @@ function dox_pos_create_order( $data, $hold ) {
 			$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $ref_lock ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		}
 	}
+}
+
+/**
+ * Lo que se va a leer como texto o número tiene que serlo. Lo usan la venta y la cotización de la app.
+ *
+ * @param array $data Cuerpo de la venta.
+ * @return WP_Error|null
+ */
+function dox_pos_data_problem( $data ) {
+	$values = array();
+	foreach ( array( 'ref', 'discount', 'credit', 'channel', 'payment', 'note', 'hold_hours' ) as $k ) {
+		$values[ $k ] = $data[ $k ] ?? null;
+	}
+	$groups = array(
+		'customer'     => array( 'name', 'phone', 'email', 'tax_id', 'address', 'city', 'state', 'postcode' ),
+		'shipping'     => array( 'cost', 'label', 'method_id', 'instance_id' ),
+		'hold_deposit' => array( 'amount', 'payment' ),
+		'deposit'      => array( 'amount', 'name' ),
+	);
+	foreach ( $groups as $group => $keys ) {
+		foreach ( $keys as $k ) {
+			$values[ "$group.$k" ] = is_array( $data[ $group ] ?? null ) ? $data[ $group ][ $k ] ?? null : null;
+		}
+	}
+	foreach ( array( 'lines' => array( 'id', 'qty', 'real' ), 'free' => array( 'name', 'price', 'qty', 'image' ) ) as $list => $keys ) {
+		foreach ( (array) ( $data[ $list ] ?? array() ) as $row ) {
+			foreach ( $keys as $k ) {
+				if ( is_array( $row ) && isset( $row[ $k ] ) && ! is_scalar( $row[ $k ] ) ) {
+					return dox_pos_app_bad_value( "$list.$k" );
+				}
+			}
+		}
+	}
+	foreach ( $values as $field => $v ) {
+		if ( null !== $v && ! is_scalar( $v ) ) {
+			return dox_pos_app_bad_value( $field );
+		}
+	}
+	return null;
 }
 
 /**
@@ -447,7 +491,7 @@ function dox_pos_create_order_locked( $data, $hold ) {
 			continue;
 		}
 		$parent = $p->is_type( 'variation' ) ? wc_get_product( $p->get_parent_id() ) : $p;
-		if ( ! $parent || 'publish' !== $parent->get_status() ) {
+		if ( ! $parent || 'publish' !== $parent->get_status() || dox_pos_product_hidden( $p ) ) {
 			// El nombre de un producto oculto solo se le dice a quien puede verlo.
 			return new WP_Error( 'dox_pos_no_disponible', dox_pos_actor_can( dox_pos_products_cap() ) ? sprintf( /* translators: %s: product */ __( '%s is no longer for sale.', 'dox-pos' ), dox_pos_item_name( $p ) ) : __( 'This product is no longer for sale.', 'dox-pos' ) );
 		}
@@ -2297,7 +2341,7 @@ function dox_pos_order_detail( $id ) {
 			'total'        => (float) $it->get_total(),
 			'image'        => $img ? (string) wp_get_attachment_image_url( $img, 'woocommerce_thumbnail' ) : '',
 			'url'          => $parent && 'publish' === $parent->get_status() ? get_permalink( $parent->get_id() ) : '',
-			'stock'        => $stock,
+			'stock'        => dox_pos_product_hidden( $p ) ? null : $stock, // El pedido se sigue leyendo; las existencias de hoy, no.
 			'exists'       => (bool) $p,
 			'editable'     => (bool) $parent && in_array( $parent->get_type(), array( 'simple', 'variable' ), true ),
 			'shared'       => (bool) $p && ( 'parent' === $p->get_manage_stock() || '' !== $pool ), // Comparte unidades con las otras tallas (del producto, o de su color).
@@ -2497,7 +2541,7 @@ function dox_pos_sale_quote( $data ) {
 	foreach ( (array) ( $data['lines'] ?? array() ) as $l ) {
 		$p   = is_array( $l ) ? wc_get_product( (int) ( $l['id'] ?? 0 ) ) : null;
 		$qty = is_array( $l ) ? (int) ( $l['qty'] ?? 0 ) : 0;
-		if ( ! $p || $qty < 1 ) {
+		if ( ! $p || $qty < 1 || dox_pos_product_hidden( $p ) ) {
 			continue;
 		}
 		$line = dox_pos_product_price( $p ) * $qty;

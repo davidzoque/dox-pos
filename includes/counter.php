@@ -117,7 +117,7 @@ function dox_pos_counter_scan( $code ) {
 	}
 	$vid = 0;
 	if ( $pid !== $id ) {
-		$vid = $id; // Una talla concreta.
+		$vid = dox_pos_product_hidden( wc_get_product( $id ) ) ? 0 : $id; // Una talla concreta (desactivada: la caja pregunta).
 	} elseif ( 1 === count( $item['variations'] ) ) {
 		$vid = (int) $item['variations'][0]['id']; // Un producto simple: su única "talla".
 	}
@@ -142,7 +142,7 @@ function dox_pos_counter_quote( $lines, $discount ) {
 	foreach ( (array) $lines as $l ) {
 		$p   = is_array( $l ) ? wc_get_product( (int) ( $l['id'] ?? 0 ) ) : null;
 		$qty = is_array( $l ) ? (int) ( $l['qty'] ?? 0 ) : 0;
-		if ( ! $p || $qty < 1 ) {
+		if ( ! $p || $qty < 1 || dox_pos_product_hidden( $p ) ) {
 			continue;
 		}
 		$line = dox_pos_product_price( $p ) * $qty;

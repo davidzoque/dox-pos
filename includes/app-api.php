@@ -654,7 +654,7 @@ function dox_pos_app_edit_product_locked( $pid, $vids, $data ) {
 
 	// Las existencias. Cada cambio va a quien lleva el número: la talla, el producto (total compartido) o la
 	// bolsa de su color (se escribe en una talla y sus hermanas la siguen, includes/pools.php).
-	$stock = array(); // clave => [id que se escribe, cantidad, lo que la app veía o null].
+	$stock = array(); // clave => [id que se escribe, cantidad, lo que la app veía].
 	$asked = array();
 	if ( array_key_exists( 'stock', $data ) ) {
 		$asked[] = array( $pid, $data['stock'], $data['stock_was'] ?? null );
@@ -671,11 +671,10 @@ function dox_pos_app_edit_product_locked( $pid, $vids, $data ) {
 		if ( null === $qty ) {
 			return dox_pos_app_bad_value( 'stock' );
 		}
-		if ( null !== $was ) {
-			$was = dox_pos_app_int( $was, -DOX_POS_APP_MAX_STOCK, DOX_POS_APP_MAX_STOCK ); // Puede ir negativo (pedidos en espera).
-			if ( null === $was ) {
-				return dox_pos_app_bad_value( 'stock_was' );
-			}
+		// Obligatorio: sin lo que la app veía, el número se pondría tal cual y pisaría las ventas hechas entretanto.
+		$was = dox_pos_app_int( $was, -DOX_POS_APP_MAX_STOCK, DOX_POS_APP_MAX_STOCK ); // Puede ir negativo (pedidos en espera).
+		if ( null === $was ) {
+			return dox_pos_app_bad_value( 'stock_was' );
 		}
 		$t = wc_get_product( $tid );
 		if ( ! $t || ! $t->managing_stock() ) {
@@ -695,7 +694,7 @@ function dox_pos_app_edit_product_locked( $pid, $vids, $data ) {
 			return $none; // Las mismas unidades compartidas con dos números distintos.
 		}
 		$now = '' !== $pool ? (int) dox_pos_pool_stock( $pid, $pool ) : (int) $t->get_stock_quantity();
-		if ( null !== $was && $was !== $now ) {
+		if ( $was !== $now ) {
 			/* translators: 1: current stock in store, 2: stock when the form was opened */
 			return new WP_Error( 'dox_pos_stock_cambio', sprintf( __( 'Stock changed while you were editing (now %1$d, was %2$d). Reload the product and try again.', 'dox-pos' ), $now, $was ) );
 		}
@@ -744,10 +743,8 @@ function dox_pos_app_edit_product_locked( $pid, $vids, $data ) {
 			list( $tid, $qty, $was ) = $s;
 			dox_pos_pool_forget();
 			$t = wc_get_product( $tid );
-			// Si la app dijo lo que veía, se mueve la diferencia: una venta que entre justo ahora no se pisa.
-			if ( null === $was ) {
-				wc_update_product_stock( $t, $qty, 'set' );
-			} elseif ( $qty !== $was ) {
+			// Se mueve la diferencia con lo que la app veía: una venta que entre justo ahora no se pisa.
+			if ( $qty !== $was ) {
 				wc_update_product_stock( $t, abs( $qty - $was ), $qty > $was ? 'increase' : 'decrease' );
 			}
 		}
@@ -776,52 +773,14 @@ function dox_pos_app_edit_product_locked( $pid, $vids, $data ) {
 /* ------------------------------------------------ La cotización completa */
 
 /**
- * Si la línea es de un producto sin publicar que quien pregunta no puede ver. Entonces la cotización no
- * dice cómo se llama, cuánto vale ni cuántos quedan.
- *
- * @param WC_Product|false|null $p El producto o la variación.
- * @return bool
- */
-function dox_pos_app_quote_hidden( $p ) {
-	if ( ! $p ) {
-		return false;
-	}
-	$parent = $p->is_type( 'variation' ) ? wc_get_product( $p->get_parent_id() ) : $p;
-	return ( ! $parent || 'publish' !== $parent->get_status() ) && ! dox_pos_actor_can( dox_pos_products_cap() );
-}
-
-/**
  * La cotización (sale/quote) como la recibe la app: las cuentas de siempre (sin las líneas que no puede ver) y lo añadido.
  *
  * @param array $data Cuerpo de la venta.
  * @return array|WP_Error
  */
 function dox_pos_app_sale_quote( $data ) {
-	// Lo que se va a leer como texto o número tiene que serlo: una lista donde va un dato se rechaza.
-	$values = array(
-		'discount' => $data['discount'] ?? null,
-		'credit'   => $data['credit'] ?? null,
-	);
-	foreach ( array( 'customer' => array( 'phone', 'email', 'tax_id' ), 'hold_deposit' => array( 'amount', 'payment' ), 'deposit' => array( 'amount' ) ) as $group => $keys ) {
-		foreach ( $keys as $k ) {
-			$values[ "$group.$k" ] = is_array( $data[ $group ] ?? null ) ? $data[ $group ][ $k ] ?? null : null;
-		}
-	}
-	foreach ( (array) ( $data['free'] ?? array() ) as $f ) {
-		foreach ( array( 'name', 'price' ) as $k ) {
-			if ( is_array( $f ) && isset( $f[ $k ] ) && ! is_scalar( $f[ $k ] ) ) {
-				return dox_pos_app_bad_value( "free.$k" );
-			}
-		}
-	}
-	foreach ( $values as $field => $v ) {
-		if ( null !== $v && ! is_scalar( $v ) ) {
-			return dox_pos_app_bad_value( $field );
-		}
-	}
-	$seen          = $data;
-	$seen['lines'] = array_values( array_filter( (array) ( $data['lines'] ?? array() ), fn( $l ) => ! is_array( $l ) || ! dox_pos_app_quote_hidden( wc_get_product( (int) ( $l['id'] ?? 0 ) ) ) ) );
-	return dox_pos_app_quote( $data, dox_pos_sale_quote( $seen ) );
+	$invalid = dox_pos_data_problem( $data );
+	return $invalid ? $invalid : dox_pos_app_quote( $data, dox_pos_sale_quote( $data ) );
 }
 
 /**
@@ -877,7 +836,7 @@ function dox_pos_app_quote( $data, $q ) {
 			$fail( 'dox_pos_no_existe', __( 'That product does not exist.', 'dox-pos' ), $i );
 			continue;
 		}
-		if ( dox_pos_app_quote_hidden( $p ) ) {
+		if ( dox_pos_product_hidden( $p ) ) {
 			$lines[] = array( 'index' => $i, 'id' => $id, 'qty' => $qty, 'name' => '', 'price' => 0.0, 'total' => 0.0, 'available' => 0 );
 			$fail( 'dox_pos_no_disponible', __( 'This product is no longer for sale.', 'dox-pos' ), $i );
 			continue;

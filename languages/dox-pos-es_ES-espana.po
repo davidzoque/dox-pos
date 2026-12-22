@@ -7953,3 +7953,9 @@ msgstr "Un teléfono conectado ya actúa como su propio usuario: no usa el PIN."
 #: assets/js/app-qr.js:149
 msgid "Signing out of sessions does not disconnect phones: use Disconnect."
 msgstr "Cerrar las sesiones no desconecta los teléfonos: usa Desconectar."
+
+msgid "Unpublished product"
+msgstr "Producto sin publicar"
+
+msgid "This entry cannot be voided: some units were already sold or moved."
+msgstr "No se puede anular esta entrada: algunas unidades ya se vendieron o se movieron."

@@ -30,7 +30,7 @@ function dox_pos_shipping_rates( $state, $city, $address, $lines, $postcode = ''
 			continue;
 		}
 		$p = wc_get_product( (int) ( $l['id'] ?? 0 ) );
-		if ( ! $p || ! $p->needs_shipping() ) {
+		if ( ! $p || ! $p->needs_shipping() || dox_pos_product_hidden( $p ) ) { // Con una tarifa por porcentaje, el envío diría el precio.
 			continue;
 		}
 		$qty        = max( 1, (int) ( $l['qty'] ?? 1 ) );

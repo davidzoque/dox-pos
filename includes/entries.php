@@ -74,6 +74,10 @@ function dox_pos_create_entry( $data ) {
 			if ( ! $p || $qty < 1 ) {
 				continue;
 			}
+			// Antes de cualquier mensaje que diga su nombre.
+			if ( dox_pos_product_hidden( $p ) ) {
+				return new WP_Error( 'dox_pos_no_existe', __( 'That product does not exist.', 'dox-pos' ) );
+			}
 			$parent = $p->is_type( 'variation' ) ? wc_get_product( $p->get_parent_id() ) : $p;
 			if ( 'trash' === $p->get_status() || ( $parent && 'trash' === $parent->get_status() ) ) {
 				return new WP_Error( 'dox_pos_papelera', __( 'That product is in the trash. Restore it first.', 'dox-pos' ) );
@@ -276,9 +280,13 @@ function dox_pos_cancel_entry( $id ) {
 					$need[ $hk ] = array( 'qty' => 0, 'have' => $have, 'name' => $name );
 				}
 				$need[ $hk ]['qty'] += $qty;
+				$need[ $hk ]['hidden'] = ! empty( $need[ $hk ]['hidden'] ) || dox_pos_product_hidden( $p );
 			}
 			foreach ( $need as $g ) {
 				if ( $g['have'] < $g['qty'] ) {
+					if ( $g['hidden'] ) {
+						return new WP_Error( 'dox_pos_stock_insuficiente', __( 'This entry cannot be voided: some units were already sold or moved.', 'dox-pos' ) );
+					}
 					/* translators: 1: product, 2: current stock, 3: units added by the entry */
 					return new WP_Error( 'dox_pos_stock_insuficiente', sprintf( __( 'This entry cannot be voided: %1$s now has %2$d in stock and the entry added %3$d (some units were already sold or moved).', 'dox-pos' ), $g['name'], max( 0, $g['have'] ), $g['qty'] ) );
 				}
@@ -378,7 +386,7 @@ function dox_pos_list_entries( $limit = 40 ) {
  * la lista: tres consultas en vez de una por línea, que con cuarenta entradas serían cientos.
  *
  * @param int[] $ids Productos o variaciones.
- * @return array<int,array{pid:int,image:string}>
+ * @return array<int,array{pid:int,image:string,status:string,parent_status:string}>
  */
 function dox_pos_items_media( $ids ) {
 	global $wpdb;
@@ -388,11 +396,11 @@ function dox_pos_items_media( $ids ) {
 		return $out;
 	}
 	$marks = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
-	$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT p.ID, p.post_parent, pm.meta_value AS thumb, pp.meta_value AS parent_thumb FROM {$wpdb->posts} p LEFT JOIN {$wpdb->postmeta} pm ON pm.post_id = p.ID AND pm.meta_key = '_thumbnail_id' LEFT JOIN {$wpdb->postmeta} pp ON pp.post_id = p.post_parent AND pp.meta_key = '_thumbnail_id' WHERE p.ID IN ({$marks})", ...$ids ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- El sniff no ve los marcadores dentro de la variable ni cuenta los argumentos desempaquetados.
+	$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT p.ID, p.post_parent, p.post_status, par.post_status AS parent_status, pm.meta_value AS thumb, pp.meta_value AS parent_thumb FROM {$wpdb->posts} p LEFT JOIN {$wpdb->posts} par ON par.ID = p.post_parent LEFT JOIN {$wpdb->postmeta} pm ON pm.post_id = p.ID AND pm.meta_key = '_thumbnail_id' LEFT JOIN {$wpdb->postmeta} pp ON pp.post_id = p.post_parent AND pp.meta_key = '_thumbnail_id' WHERE p.ID IN ({$marks})", ...$ids ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery,WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber,WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- El sniff no ve los marcadores dentro de la variable ni cuenta los argumentos desempaquetados.
 	$thumbs = array();
 	foreach ( (array) $rows as $r ) {
 		$t = (int) ( $r['thumb'] ? $r['thumb'] : $r['parent_thumb'] );
-		$out[ (int) $r['ID'] ] = array( 'pid' => (int) $r['post_parent'] ? (int) $r['post_parent'] : (int) $r['ID'], 'thumb' => $t, 'image' => '' );
+		$out[ (int) $r['ID'] ] = array( 'pid' => (int) $r['post_parent'] ? (int) $r['post_parent'] : (int) $r['ID'], 'thumb' => $t, 'image' => '', 'status' => (string) $r['post_status'], 'parent_status' => (int) $r['post_parent'] ? (string) $r['parent_status'] : 'publish' );
 		if ( $t ) {
 			$thumbs[] = $t;
 		}
@@ -411,7 +419,7 @@ function dox_pos_items_media( $ids ) {
 }
 
 function dox_pos_format_entry( $row ) {
-	$lines = (array) json_decode( $row['items'], true );
+	$lines = dox_pos_entry_lines( (array) json_decode( $row['items'], true ) );
 	$user  = $row['user_id'] ? get_userdata( (int) $row['user_id'] ) : null;
 	return array(
 		'id'       => (int) $row['id'],
@@ -426,12 +434,13 @@ function dox_pos_format_entry( $row ) {
 		'user'     => $user ? $user->display_name : '',
 		'items'    => implode( ' + ', array_map( fn( $l ) => $l['name'] . ' ×' . $l['qty'], $lines ) ),
 		// Y las mismas líneas una por una, con su foto y su ficha, para poder tocarlas en la caja.
-		'lines'    => dox_pos_entry_lines( $lines ),
+		'lines'    => $lines,
 	);
 }
 
 /**
- * Las líneas de una entrada tal como las pinta la caja.
+ * Las líneas de una entrada tal como las pinta la caja. Si un producto se ocultó, la entrada se sigue leyendo,
+ * pero a quien no puede verlo no se le dice cuál era (dox_pos_status_hidden).
  *
  * @param array $lines Lo guardado en la entrada.
  * @return array
@@ -442,6 +451,11 @@ function dox_pos_entry_lines( $lines ) {
 	foreach ( (array) $lines as $l ) {
 		$id    = (int) ( $l['id'] ?? 0 );
 		$m     = $media[ $id ] ?? array( 'pid' => $id, 'image' => '' );
+		// Uno borrado del todo no sale en la consulta: queda lo que se apuntó.
+		if ( isset( $m['status'] ) && dox_pos_status_hidden( $m['status'], $m['parent_status'] ) ) {
+			$l = array( 'name' => __( 'Unpublished product', 'dox-pos' ), 'qty' => $l['qty'] ?? 0 );
+			$m = array( 'pid' => $m['pid'], 'image' => '' );
+		}
 		$out[] = array(
 			'id'    => $id,
 			'pid'   => (int) $m['pid'],
@@ -486,7 +500,7 @@ function dox_pos_entry_labels( $id ) {
 			continue;
 		}
 		$p = wc_get_product( $vid );
-		if ( ! $p || 'trash' === $p->get_status() ) {
+		if ( ! $p || 'trash' === $p->get_status() || dox_pos_product_hidden( $p ) ) {
 			continue;
 		}
 		if ( $p->is_type( 'variation' ) ) {
