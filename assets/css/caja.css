@@ -935,6 +935,11 @@ table.ped tr.tot td{font-weight:600;border-top:2px solid var(--line)}
   .lg-form{padding:28px 20px 24px;max-width:460px;width:100%;margin:0 auto}
 }
 @media (prefers-reduced-motion:reduce){.lg *{transition:none!important}}
+/* "Conectar este teléfono" (templates/app-connect.php): la misma tarjeta, de una columna y con la marca arriba. */
+.lg-card.una{grid-template-columns:minmax(0,1fr);max-width:440px}
+.lg-card.una .lg-marca{padding:20px 38px}
+.lg-card.una .go{text-align:center;text-decoration:none}
+@media (max-width:860px){.lg-card.una{max-width:none}.lg-card.una .lg-marca{padding:18px 20px}}
 :focus-visible{outline:2px solid var(--primary);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{transition-duration:.01ms!important;animation-duration:.01ms!important}
@@ -1681,3 +1686,17 @@ textarea.corta{min-height:44px} /* La descripción corta: una línea bajo el pre
 .toast.conacc button{appearance:none;background:none;border:0;color:inherit;font:700 13.5px var(--ui);text-decoration:underline;text-underline-offset:3px;cursor:pointer;padding:8px 4px;min-height:36px;flex:none}
 .delta.zero{color:var(--muted);font-weight:600}
 .trashmore{list-style:none;padding:10px 4px;font-size:13px;color:var(--muted)}
+
+/* "Úsala en tu teléfono" (assets/js/app-qr.js): el botón de la cabecera (junto al engranaje, con su mismo estilo) y la ventana con el QR. */
+.aq-pasos{margin:0 0 12px;padding-left:20px;font-size:14px;line-height:1.5}
+.aq-code{display:grid;place-items:center;min-height:220px;margin:4px 0 12px;background:#fff;border-radius:12px;border:1px solid var(--line)}
+.aq-qr{width:220px;max-width:100%;line-height:0}
+.aq-qr svg{width:100%;height:auto}
+.aq-tels h4{font-size:13px;margin:16px 0 6px;color:var(--muted);font-weight:600}
+.aq-lista{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+.aq-lista li{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+.aq-lista li span{display:flex;flex-direction:column;min-width:0}
+.aq-lista b{font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.aq-lista small{font-size:12px;color:var(--muted)}
+.aq-lista .mini{flex:none}
+#aq-sel .field{margin-bottom:10px}

@@ -701,7 +701,7 @@ msgstr "Guardando…"
 msgid "There are unsaved changes."
 msgstr "Hay cambios sin guardar."
 
-#: assets/js/caja.js:2144 assets/js/mostrador.js:563
+#: assets/js/caja.js:2144 assets/js/mostrador.js:563 assets/js/app-qr.js:179
 msgid "Close"
 msgstr "Cerrar"
 
@@ -7743,3 +7743,168 @@ msgstr "La venta cambió mientras se calculaba el total. Inténtalo de nuevo."
 
 msgid "This order already has a refund and cannot be cancelled. Process a return for the remaining items instead."
 msgstr "Este pedido ya tiene un reembolso y no se puede anular. Haz una devolución de lo que falta."
+
+msgid "The phone app needs your site on HTTPS (the padlock in the address bar). Ask your hosting to turn on the SSL certificate. If the site is behind Cloudflare or another proxy, WordPress also has to be told that the visit is secure."
+msgstr "La app del móvil necesita que tu sitio tenga HTTPS (el candado en la barra de direcciones). Pide a tu alojamiento que active el certificado SSL. Si el sitio está detrás de Cloudflare u otro proxy, también hay que indicarle a WordPress que la visita es segura."
+
+msgid "This user is not part of this site. Add them to the site first."
+msgstr "Este usuario no pertenece a este sitio. Primero añádelo al sitio."
+
+msgid "The store could not reach its database. Try again in a moment."
+msgstr "La tienda no ha podido acceder a su base de datos. Vuelve a intentarlo en un momento."
+
+msgid "This code is no longer valid. Make a new one in the register."
+msgstr "Este código ya no es válido. Crea uno nuevo en la caja."
+
+#, php-format
+msgid "A phone was connected to the register of %s."
+msgstr "Se ha conectado un móvil a la caja de %s."
+
+#, php-format
+msgid "Phone: %s"
+msgstr "Móvil: %s"
+
+#, php-format
+msgid "User: %s"
+msgstr "Usuario: %s"
+
+#, php-format
+msgid "Date: %s"
+msgstr "Fecha: %s"
+
+msgid "To disconnect it, open the register, tap the phone button at the top and choose Disconnect. If you cannot see it there, ask whoever manages the shop."
+msgstr "Para desconectarlo, abre la caja, toca el botón del móvil en la parte de arriba y elige Desconectar. Si no lo ves ahí, pídeselo a quien gestiona la tienda."
+
+#, php-format
+msgid "Connected by: %s"
+msgstr "Lo ha conectado: %s"
+
+#, php-format
+msgid "[%s] A phone was connected to the register"
+msgstr "[%s] Se ha conectado un móvil a la caja"
+
+msgid "This phone is no longer connected. Connect it again from the register."
+msgstr "Este móvil ya no está conectado. Vuelve a conectarlo desde la caja."
+
+msgid "This phone can only use the register."
+msgstr "Este móvil solo puede usar la caja."
+
+msgid "Make the code in the register, not from a phone."
+msgstr "Crea el código en la caja, no desde un móvil."
+
+msgid "This register asks for a PIN, so it does not make codes. Sign in with your own account on your phone."
+msgstr "Esta caja pide PIN, así que no crea códigos. Accede con tu propia cuenta en tu móvil."
+
+msgid "That user can do more than you, or more than the account this register is signed in with: they have to connect their own phone."
+msgstr "Ese usuario puede hacer más que tú, o más que la cuenta abierta en esta caja: tiene que conectar su propio móvil."
+
+msgid "That user can do more than you, or more than the account this register is signed in with: they have to disconnect their own phone."
+msgstr "Ese usuario puede hacer más que tú, o más que la cuenta abierta en esta caja: tiene que desconectar su propio móvil."
+
+msgid "That phone is no longer connected."
+msgstr "Ese móvil ya no está conectado."
+
+msgid "This register asks for a PIN, so sign in again to connect this phone. Tap \"Use another account\" and sign in with your own."
+msgstr "Esta caja pide PIN, así que vuelve a acceder para conectar este móvil. Toca «Usar otra cuenta» y accede con la tuya."
+
+msgid "Back to the app"
+msgstr "Volver a la app"
+
+msgid "If the app does not open by itself, tap the button."
+msgstr "Si la app no se abre sola, toca el botón."
+
+msgid "Open the app"
+msgstr "Abrir la app"
+
+msgid "Connect this phone"
+msgstr "Conectar este móvil"
+
+#, php-format
+msgid "The Dox POS app will use the register as %1$s, at %2$s. You can disconnect this phone at any time from the phone button at the top of the register."
+msgstr "La app de Dox POS usará la caja como %1$s, en %2$s. Puedes desconectar este móvil cuando quieras con el botón del móvil, en la parte de arriba de la caja."
+
+msgid "Connect"
+msgstr "Conectar"
+
+msgid "Keep using the register"
+msgstr "Seguir en la caja"
+
+msgid "Use another account"
+msgstr "Usar otra cuenta"
+
+#: assets/js/app-qr.js:168
+msgid "Use it on your phone"
+msgstr "Úsala en tu móvil"
+
+#: assets/js/app-qr.js:31
+msgid "QR code to connect the app"
+msgstr "Código QR para conectar la app"
+
+#: assets/js/app-qr.js:67
+msgid "Making the code…"
+msgstr "Creando el código…"
+
+#: assets/js/app-qr.js:77
+#, php-format
+msgid "The code connects the phone as %s, works once and lasts 2 minutes."
+msgstr "El código conecta el móvil como %s, sirve una sola vez y dura 2 minutos."
+
+#: assets/js/app-qr.js:95
+msgid "Show a new code"
+msgstr "Mostrar un código nuevo"
+
+#: assets/js/app-qr.js:105
+msgid "This register asks for a PIN, so this code only carries the address of your shop. Sign in with your own account on your phone."
+msgstr "Esta caja pide PIN, así que este código solo lleva la dirección de tu tienda. Accede con tu propia cuenta en tu móvil."
+
+#: assets/js/app-qr.js:130
+msgid "Connect the phone of"
+msgstr "Conectar el móvil de"
+
+#: assets/js/app-qr.js:144
+#, php-format
+msgid "connected by %s"
+msgstr "lo ha conectado %s"
+
+#: assets/js/app-qr.js:145
+#, php-format
+msgid "used %s"
+msgstr "usado el %s"
+
+#: assets/js/app-qr.js:145
+msgid "not used yet"
+msgstr "sin usar todavía"
+
+#: assets/js/app-qr.js:146
+#, php-format
+msgid "connected %s"
+msgstr "conectado el %s"
+
+#: assets/js/app-qr.js:146
+msgid "Disconnect"
+msgstr "Desconectar"
+
+#: assets/js/app-qr.js:149
+msgid "Connected phones"
+msgstr "Móviles conectados"
+
+#: assets/js/app-qr.js:155
+msgid "The phone was disconnected."
+msgstr "Se ha desconectado el móvil."
+
+#: assets/js/app-qr.js:170
+msgid "Install the Dox POS app from the App Store or Google Play."
+msgstr "Instala la app de Dox POS desde App Store o Google Play."
+
+#: assets/js/app-qr.js:171
+msgid "Open it and tap Scan the code."
+msgstr "Ábrela y toca Escanear el código."
+
+#: assets/js/app-qr.js:172
+msgid "Point the camera at this code."
+msgstr "Apunta la cámara a este código."
+
+#: assets/js/app-qr.js:177
+#, php-format
+msgid "Already on the phone? Open the app and type the address of your shop: %s"
+msgstr "¿Ya estás en el móvil? Abre la app y escribe la dirección de tu tienda: %s"

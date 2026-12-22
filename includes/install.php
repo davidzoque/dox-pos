@@ -18,6 +18,11 @@ function dox_pos_maybe_install() {
 		dox_pos_install();
 		return;
 	}
+	// La tabla de la app, aparte: si no se deja crear, se reintenta cada hora y no en cada visita.
+	if ( DOX_POS_APP_DB !== (string) get_option( 'dox_pos_app_db', '0' ) && ! get_transient( 'dox_pos_app_db_retry' ) ) {
+		set_transient( 'dox_pos_app_db_retry', 1, HOUR_IN_SECONDS );
+		dox_pos_install_app_table();
+	}
 	// Cambió la ruta en los ajustes: las reglas se reescriben en la carga siguiente,
 	// cuando init ya registró la nueva. Se mantiene con valor '0' y autoload=true para no lanzar SELECT en cada visita pública.
 	if ( '1' === (string) get_option( 'dox_pos_flush', '0' ) ) {
@@ -51,7 +56,7 @@ function dox_pos_install() {
  * desde versiones anteriores, evitando SELECT extra en cada visita pública.
  */
 function dox_pos_ensure_autoload_options() {
-	$names = array( 'dox_pos_version', 'dox_pos_flush', 'dox_pos_shifts_db', 'dox_pos_credit_db', 'dox_pos_entries_db' );
+	$names = array( 'dox_pos_version', 'dox_pos_flush', 'dox_pos_shifts_db', 'dox_pos_credit_db', 'dox_pos_entries_db', 'dox_pos_app_db' );
 	if ( function_exists( 'wp_set_option_autoload_values' ) ) {
 		wp_set_option_autoload_values( array_fill_keys( $names, true ) );
 		return;
@@ -209,4 +214,57 @@ function dox_pos_install_tables() {
 			KEY product_created (product_id,created_at)
 		) {$charset};"
 	);
+	dox_pos_install_app_table();
+}
+
+/**
+ * Las tablas de la app del teléfono (includes/app.php): los códigos de un solo uso y los teléfonos
+ * conectados. Solo se marcan como hechas si quedaron de verdad.
+ */
+function dox_pos_install_app_table() {
+	global $wpdb;
+	require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+	$charset = $wpdb->get_charset_collate();
+	$codes   = dox_pos_app_table();
+	$phones  = dox_pos_app_phones_table();
+	dbDelta(
+		"CREATE TABLE {$codes} (
+			code_hash char(64) NOT NULL,
+			user_id bigint(20) unsigned NOT NULL DEFAULT 0,
+			created_by bigint(20) unsigned NOT NULL DEFAULT 0,
+			actor_id bigint(20) unsigned NOT NULL DEFAULT 0,
+			user_mark char(64) NOT NULL DEFAULT '',
+			creator_mark char(64) NOT NULL DEFAULT '',
+			actor_mark char(64) NOT NULL DEFAULT '',
+			request char(64) DEFAULT NULL,
+			session_hash char(64) NOT NULL DEFAULT '',
+			challenge varchar(64) NOT NULL DEFAULT '',
+			created_at datetime NOT NULL,
+			expires_at datetime NOT NULL,
+			used_at datetime DEFAULT NULL,
+			PRIMARY KEY  (code_hash),
+			UNIQUE KEY request (request),
+			KEY expires_at (expires_at)
+		) {$charset};"
+	);
+	dbDelta(
+		"CREATE TABLE {$phones} (
+			id char(36) NOT NULL,
+			user_id bigint(20) unsigned NOT NULL DEFAULT 0,
+			blog_id bigint(20) unsigned NOT NULL DEFAULT 0,
+			secret_hash char(64) NOT NULL,
+			pass_mark char(64) NOT NULL,
+			name varchar(190) NOT NULL DEFAULT '',
+			created_by bigint(20) unsigned NOT NULL DEFAULT 0,
+			created_at datetime NOT NULL,
+			last_used_at datetime DEFAULT NULL,
+			revoked_at datetime DEFAULT NULL,
+			PRIMARY KEY  (id),
+			KEY user_id (user_id)
+		) {$charset};"
+	);
+	if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $phones ) ) ) === $phones // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		&& $wpdb->get_var( $wpdb->prepare( 'SHOW COLUMNS FROM %i LIKE %s', $codes, 'request' ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		update_option( 'dox_pos_app_db', DOX_POS_APP_DB, true );
+	}
 }

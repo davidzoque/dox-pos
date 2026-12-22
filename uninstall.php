@@ -26,6 +26,17 @@ if ( function_exists( 'as_unschedule_all_actions' ) ) {
 }
 flush_rewrite_rules();
 
+// Las llaves de los teléfonos y los códigos de la app se borran siempre, en todos los sitios de la red.
+foreach ( is_multisite() ? get_sites( array( 'fields' => 'ids', 'number' => 0 ) ) : array( get_current_blog_id() ) as $dox_pos_site ) {
+	$dox_pos_switched = is_multisite() && switch_to_blog( $dox_pos_site );
+	$GLOBALS['wpdb']->query( $GLOBALS['wpdb']->prepare( 'DROP TABLE IF EXISTS %i', $GLOBALS['wpdb']->prefix . 'dox_pos_app_codes' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	$GLOBALS['wpdb']->query( $GLOBALS['wpdb']->prepare( 'DROP TABLE IF EXISTS %i', $GLOBALS['wpdb']->prefix . 'dox_pos_app_phones' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	delete_option( 'dox_pos_app_db' );
+	if ( $dox_pos_switched ) {
+		restore_current_blog();
+	}
+}
+
 if ( ! get_option( 'dox_pos_delete_data' ) ) {
 	return; // Nadie lo pidió: los ajustes, el rol y todo lo demás se quedan donde estaban.
 }

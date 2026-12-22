@@ -37,7 +37,7 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOCALE = 'es_ES'
 JS = 'assets/js/caja.js'
 # Los JavaScript con textos: cada uno lleva su JSON (wp_set_script_translations busca por la ruta).
-JSS = ['assets/js/caja.js', 'assets/js/mostrador.js', 'assets/js/ticket.js']
+JSS = ['assets/js/caja.js', 'assets/js/mostrador.js', 'assets/js/ticket.js', 'assets/js/app-qr.js']
 PO = os.path.join(BASE, 'languages', 'dox-pos-%s.po' % LOCALE)
 PACKS = os.path.join(BASE, 'translations')
 # Las variantes del español que tiene WordPress y de qué .po sale cada una.
