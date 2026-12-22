@@ -2,7 +2,7 @@
 Contributors: davidzoque
 Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.0
 Stable tag: 0.73.0
 Requires Plugins: woocommerce
@@ -48,6 +48,8 @@ Learn more about Dox POS Pro: https://doxstudio.com/dox-pos/
 = Third-party libraries =
 
 The Counter's camera scanner uses **ZXing** (zxing-js/library 0.21.3, Apache License 2.0) on browsers that cannot read barcodes on their own, such as Safari on the iPhone. It is bundled in `assets/vendor/zxing` with its license, loaded only when someone taps Camera, and never loaded from outside the site. Source code: https://github.com/zxing-js/library
+
+The plugin also bundles [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 1.4.4 by Kazuhiko Arase (MIT license), which draws QR codes in the browser. It makes no outside requests, and it is not loaded by default.
 
 = External services =
 
