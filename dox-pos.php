@@ -51,6 +51,7 @@ require_once DOX_POS_PATH . 'includes/currency.php';
 require_once DOX_POS_PATH . 'includes/roles.php';
 require_once DOX_POS_PATH . 'includes/page.php';
 require_once DOX_POS_PATH . 'includes/app.php';
+require_once DOX_POS_PATH . 'includes/app-api.php';
 require_once DOX_POS_PATH . 'includes/catalog.php';
 require_once DOX_POS_PATH . 'includes/settings.php';
 require_once DOX_POS_PATH . 'includes/shipping.php';

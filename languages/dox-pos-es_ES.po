@@ -7912,3 +7912,11 @@ msgstr "Apunta la cámara a este código."
 #, php-format
 msgid "Already on the phone? Open the app and type the address of your shop: %s"
 msgstr "¿Ya estás en el teléfono? Abre la app y escribe la dirección de tu tienda: %s"
+
+#: includes/app-api.php
+msgid "The stock of this product cannot be changed from the app. Change it in the register."
+msgstr "Las existencias de este producto no se pueden cambiar desde la app. Cámbialas en la caja."
+
+#: includes/app-api.php
+msgid "There is nothing to change."
+msgstr "No hay nada que cambiar."

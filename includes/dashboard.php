@@ -216,9 +216,10 @@ function dox_pos_dashboard_long( $days ) {
  * camino, apartados, pagos de la web por confirmar y pedidos de la web sin pagar. Y lo que
  * hay por cobrar: los contraentrega en camino y los apartados.
  *
+ * @param array|null $open Si se pide, se llena con los pedidos contados: {to_ship, to_collect}, los más nuevos primero.
  * @return array
  */
-function dox_pos_dashboard_pending() {
+function dox_pos_dashboard_pending( &$open = null ) {
 	$args = array(
 		'limit'   => 300,
 		'type'    => 'shop_order',
@@ -232,6 +233,7 @@ function dox_pos_dashboard_pending() {
 	$active = strtoupper( dox_pos_report_currency() ?: dox_pos_currency() );
 	$out    = array( 'por_enviar' => 0, 'enviado' => 0, 'apartado' => 0, 'por_confirmar' => 0, 'sin_pagar' => 0, 'cod' => 0.0, 'cod_n' => 0, 'holds' => 0.0, 'holds_n' => 0, 'by_currency' => array() );
 	$by_cur = array();
+	$open   = array( 'to_ship' => array(), 'to_collect' => array() );
 	foreach ( wc_get_orders( $args ) as $o ) {
 		$status = $o->get_status();
 		$total  = (float) $o->get_total();
@@ -241,7 +243,11 @@ function dox_pos_dashboard_pending() {
 		}
 		if ( in_array( $status, array( 'processing', 'enviado' ), true ) ) {
 			$out[ 'processing' === $status ? 'por_enviar' : 'enviado' ]++;
+			if ( 'processing' === $status ) {
+				$open['to_ship'][] = $o;
+			}
 			if ( 'cod' === $o->get_payment_method() ) {
+				$open['to_collect'][] = $o;
 				if ( ! isset( $by_cur[ $cur ] ) ) {
 					$by_cur[ $cur ] = array( 'currency' => $cur, 'cod' => 0.0, 'cod_n' => 0, 'holds' => 0.0, 'holds_n' => 0 );
 				}
@@ -250,6 +256,7 @@ function dox_pos_dashboard_pending() {
 			}
 		} elseif ( 'caja' === dox_pos_order_origin( $o ) ) { // En la caja, sin pagar es un apartado (también si el link de pago falló).
 			$out['apartado']++;
+			$open['to_collect'][] = $o;
 			if ( ! isset( $by_cur[ $cur ] ) ) {
 				$by_cur[ $cur ] = array( 'currency' => $cur, 'cod' => 0.0, 'cod_n' => 0, 'holds' => 0.0, 'holds_n' => 0 );
 			}

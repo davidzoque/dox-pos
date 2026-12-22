@@ -67,6 +67,7 @@ function dox_pos_app_boot() {
 	}
 	add_action( DOX_POS_APP_NOTICE, 'dox_pos_app_notify', 10, 4 );
 	add_action( 'rest_api_init', 'dox_pos_app_routes' );
+	add_action( 'rest_api_init', 'dox_pos_app_api_routes' );
 	add_filter( 'rest_authentication_errors', 'dox_pos_app_authenticate', PHP_INT_MIN );
 	// Al terminar la petición de la caja: cabeceras sin caché y, si entró con llave, se acaba su sesión.
 	add_filter( 'rest_post_dispatch', 'dox_pos_app_close', PHP_INT_MAX, 3 );

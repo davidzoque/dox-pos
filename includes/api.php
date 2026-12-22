@@ -353,7 +353,9 @@ function dox_pos_rest_shipping( WP_REST_Request $request ) {
 }
 
 function dox_pos_rest_sale_quote( WP_REST_Request $request ) {
-	return rest_ensure_response( dox_pos_sale_quote( (array) $request->get_json_params() ) );
+	$data  = (array) $request->get_json_params();
+	$quote = dox_pos_sale_quote( $data );
+	return rest_ensure_response( dox_pos_app_enabled() ? dox_pos_app_quote( $data, $quote ) : $quote );
 }
 
 /**

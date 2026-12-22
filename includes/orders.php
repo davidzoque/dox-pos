@@ -369,6 +369,43 @@ function dox_pos_create_order( $data, $hold ) {
 }
 
 /**
+ * Un descuento mayor que los productos, o por encima del tope de Ajustes. Lo usan la venta y la cotización.
+ *
+ * @param float $discount Descuento en dinero.
+ * @param float $subtotal Lo que suman los productos.
+ * @return WP_Error|null
+ */
+function dox_pos_discount_problem( $discount, $subtotal ) {
+	if ( $discount > $subtotal ) {
+		return new WP_Error( 'dox_pos_descuento', __( 'The discount cannot be more than the products.', 'dox-pos' ) );
+	}
+	// El tope de Ajustes para quien no administra la tienda.
+	$max = dox_pos_discount_max();
+	if ( null !== $max && $discount > 0 && $discount > round( $subtotal * $max / 100, dox_pos_decimals() ) + 0.00001 ) {
+		return new WP_Error(
+			'dox_pos_descuento_tope',
+			0 === $max ? __( 'Your user cannot give discounts.', 'dox-pos' ) : sprintf( /* translators: %d: percent */ __( 'The discount can be at most %d%% of the sale.', 'dox-pos' ), $max )
+		);
+	}
+	return null;
+}
+
+/**
+ * Un correo que sanitize_email() cambiaría (quita en silencio lo que no admite: maría@ queda mara@) se rechaza: nunca
+ * se manda a otra dirección.
+ *
+ * @param string $raw Lo que escribieron.
+ * @return WP_Error|null
+ */
+function dox_pos_email_problem( $raw ) {
+	$email = sanitize_email( $raw );
+	if ( '' !== $raw && ( ! is_email( $email ) || strtolower( $email ) !== strtolower( $raw ) ) ) {
+		return new WP_Error( 'dox_pos_correo', __( 'Write a valid email address, or leave it empty.', 'dox-pos' ) );
+	}
+	return null;
+}
+
+/**
  * El pedido, ya con el saldo de la clienta bloqueado si lo usa (ver dox_pos_create_order).
  */
 function dox_pos_create_order_locked( $data, $hold ) {
@@ -381,6 +418,11 @@ function dox_pos_create_order_locked( $data, $hold ) {
 		if ( $existing ) {
 			return dox_pos_order_response( $existing[0], $hold );
 		}
+	}
+
+	// Un apartado sin teléfono no se puede cobrar ni avisar: la caja web ya lo exigía, y la app lo recibe del servidor.
+	if ( $hold && '' === trim( sanitize_text_field( (string) ( $data['customer']['phone'] ?? '' ) ) ) ) {
+		return new WP_Error( 'dox_pos_telefono', __( 'A layaway needs the customer’s phone number.', 'dox-pos' ) );
 	}
 
 	$lines = array();
@@ -451,16 +493,9 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	foreach ( $free as $f ) {
 		$subtotal += $f['price'] * $f['qty'];
 	}
-	if ( $discount > $subtotal ) {
-		return new WP_Error( 'dox_pos_descuento', __( 'The discount cannot be more than the products.', 'dox-pos' ) );
-	}
-	// El tope de Ajustes para quien no administra la tienda.
-	$max = dox_pos_discount_max();
-	if ( null !== $max && $discount > 0 && $discount > round( $subtotal * $max / 100, dox_pos_decimals() ) + 0.00001 ) {
-		return new WP_Error(
-			'dox_pos_descuento_tope',
-			0 === $max ? __( 'Your user cannot give discounts.', 'dox-pos' ) : sprintf( /* translators: %d: percent */ __( 'The discount can be at most %d%% of the sale.', 'dox-pos' ), $max )
-		);
+	$problem = dox_pos_discount_problem( $discount, $subtotal );
+	if ( $problem ) {
+		return $problem;
 	}
 	// Una venta del Mostrador (includes/counter.php): sin envío, con el canal en mano y sus formas de pago,
 	// y dentro del turno de la caja abierta (el cierre cuenta su efectivo).
@@ -489,11 +524,11 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	$parts   = preg_split( '/\s+/', trim( $name ), 2 );
 	$state   = sanitize_text_field( $cust['state'] ?? '' );
 	// El correo es opcional; si lo escriben tiene que ser un correo (WooCommerce le manda sus avisos de pedido).
-	// sanitize_email() quita en silencio lo que no admite (maría@ queda mara@): si cambia algo, se rechaza, nunca se manda a otra dirección.
 	$raw     = trim( (string) ( $cust['email'] ?? '' ) );
 	$email   = sanitize_email( $raw );
-	if ( '' !== $raw && ( ! is_email( $email ) || strtolower( $email ) !== strtolower( $raw ) ) ) {
-		return new WP_Error( 'dox_pos_correo', __( 'Write a valid email address, or leave it empty.', 'dox-pos' ) );
+	$problem = dox_pos_email_problem( $raw );
+	if ( $problem ) {
+		return $problem;
 	}
 	$tax_id  = trim( sanitize_text_field( (string) ( $cust['tax_id'] ?? '' ) ) );
 	$tax_id  = function_exists( 'mb_substr' ) ? mb_substr( $tax_id, 0, 64 ) : substr( $tax_id, 0, 64 );
@@ -1207,6 +1242,39 @@ function dox_pos_get_own_order( $id ) {
 }
 
 /**
+ * Lo que impide anular un pedido antes de mirar qué se hace con sus abonos. Lo usan la acción "cancel" y los
+ * botones que la app recibe (includes/app-api.php), para que nunca ofrezca lo que el servidor va a negar.
+ *
+ * @param WC_Order $order El pedido.
+ * @param bool     $boss  Si quien lo pide administra la tienda.
+ * @param bool     $caja  Si es un pedido de la caja.
+ * @return WP_Error|null
+ */
+function dox_pos_cancel_problem( $order, $boss, $caja ) {
+	if ( $order->has_status( array( 'cancelled', 'refunded' ) ) ) {
+		return new WP_Error( 'dox_pos_estado', __( 'That order was already cancelled.', 'dox-pos' ) );
+	}
+	if ( (float) $order->get_total_refunded() > 0 || ! empty( $order->get_refunds() ) || (bool) $order->get_meta( '_dox_pos_return_reversed' ) || ( function_exists( 'dox_pos_order_layaway_deposits_refunded' ) && dox_pos_order_layaway_deposits_refunded( $order ) > 0 ) ) {
+		return new WP_Error( 'dox_pos_reembolsado', __( 'This order already has a refund and cannot be cancelled. Process a return for the remaining items instead.', 'dox-pos' ) );
+	}
+	// El rol Caja anula lo abierto de la caja; lo enviado/entregado y los pedidos web ya pagados, solo quien administra.
+	if ( ! $boss && ( ! $order->has_status( array( 'pending', 'on-hold', 'failed', 'processing' ) ) || ( ! $caja && $order->has_status( 'processing' ) && 'cod' !== $order->get_payment_method() ) ) ) {
+		return new WP_Error( 'dox_pos_permiso', __( 'Only administrators and shop managers can cancel an order that was already shipped or delivered.', 'dox-pos' ) );
+	}
+	// Un abono ligado a un apartado abierto o ya pagado no se anula suelto; si el apartado ya se canceló/liberó, sí se deja limpiar (si el saldo no se gastó).
+	$of = wc_get_order( (int) $order->get_meta( '_dox_pos_layaway_of' ) );
+	if ( $of && dox_pos_layaway_open( $of ) ) {
+		/* translators: %s: layaway order number */
+		return new WP_Error( 'dox_pos_estado', sprintf( __( 'This is a deposit on layaway #%s. To give it back, release the layaway.', 'dox-pos' ), $of->get_order_number() ) );
+	}
+	if ( $of && ! $of->has_status( array( 'cancelled', 'refunded' ) ) ) {
+		/* translators: %s: layaway order number */
+		return new WP_Error( 'dox_pos_estado', sprintf( __( 'This deposit belongs to layaway #%s, which is already paid.', 'dox-pos' ), $of->get_order_number() ) );
+	}
+	return null;
+}
+
+/**
  * Cambios de estado desde la lista de pedidos.
  *
  * @param int    $id     Pedido.
@@ -1351,25 +1419,9 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 				$order->update_status( 'completed', sprintf( /* translators: %s: who marked it */ __( 'Delivered. Marked by %s.', 'dox-pos' ), $who ) );
 				break;
 			case 'cancel':
-				if ( $order->has_status( array( 'cancelled', 'refunded' ) ) ) {
-					return new WP_Error( 'dox_pos_estado', __( 'That order was already cancelled.', 'dox-pos' ) );
-				}
-				if ( (float) $order->get_total_refunded() > 0 || ! empty( $order->get_refunds() ) || (bool) $order->get_meta( '_dox_pos_return_reversed' ) || ( function_exists( 'dox_pos_order_layaway_deposits_refunded' ) && dox_pos_order_layaway_deposits_refunded( $order ) > 0 ) ) {
-					return new WP_Error( 'dox_pos_reembolsado', __( 'This order already has a refund and cannot be cancelled. Process a return for the remaining items instead.', 'dox-pos' ) );
-				}
-				// El rol Caja anula lo abierto de la caja; lo enviado/entregado y los pedidos web ya pagados, solo quien administra.
-				if ( ! $boss && ( ! $order->has_status( array( 'pending', 'on-hold', 'failed', 'processing' ) ) || ( ! $caja && $order->has_status( 'processing' ) && 'cod' !== $order->get_payment_method() ) ) ) {
-					return new WP_Error( 'dox_pos_permiso', __( 'Only administrators and shop managers can cancel an order that was already shipped or delivered.', 'dox-pos' ) );
-				}
-				// Un abono ligado a un apartado abierto o ya pagado no se anula suelto; si el apartado ya se canceló/liberó, sí se deja limpiar (si el saldo no se gastó).
-				$of = wc_get_order( (int) $order->get_meta( '_dox_pos_layaway_of' ) );
-				if ( $of && dox_pos_layaway_open( $of ) ) {
-					/* translators: %s: layaway order number */
-					return new WP_Error( 'dox_pos_estado', sprintf( __( 'This is a deposit on layaway #%s. To give it back, release the layaway.', 'dox-pos' ), $of->get_order_number() ) );
-				}
-				if ( $of && ! $of->has_status( array( 'cancelled', 'refunded' ) ) ) {
-					/* translators: %s: layaway order number */
-					return new WP_Error( 'dox_pos_estado', sprintf( __( 'This deposit belongs to layaway #%s, which is already paid.', 'dox-pos' ), $of->get_order_number() ) );
+				$no = dox_pos_cancel_problem( $order, $boss, $caja );
+				if ( $no ) {
+					return $no;
 				}
 				$layaway = $caja && dox_pos_is_layaway( $order );
 				if ( $layaway ) {
@@ -1442,7 +1494,7 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 			remove_filter( 'woocommerce_email_enabled_' . $mail, '__return_false' );
 		}
 	}
-	$out = dox_pos_format_order( wc_get_order( $order->get_id() ) );
+	$out = dox_pos_format_orders( array( wc_get_order( $order->get_id() ) ) )[0];
 	if ( isset( $ship ) ) {
 		$out['ship'] = $ship;
 	}
@@ -1532,7 +1584,7 @@ function dox_pos_list_orders( $limit = 80, $q = '', $status = '' ) {
 				break;
 			}
 		}
-		return array_map( 'dox_pos_format_order', $out );
+		return dox_pos_format_orders( $out );
 	}
 	// Filtro por estado de caja en servidor: no se queda cortado a los últimos 80 pedidos totales.
 	$origin_filter = '';
@@ -1597,7 +1649,7 @@ function dox_pos_list_orders( $limit = 80, $q = '', $status = '' ) {
 		return is_array( $m ) && ! empty( $m['entered'] ) ? (int) $m['entered'] : ( $o->get_date_created() ? $o->get_date_created()->getTimestamp() : 0 );
 	};
 	usort( $out, fn( $a, $b ) => $sort( $b ) <=> $sort( $a ) );
-	return array_map( 'dox_pos_format_order', $out );
+	return dox_pos_format_orders( $out );
 }
 
 /**
@@ -1830,6 +1882,17 @@ function dox_pos_format_order( $order ) {
 		'whatsapp'     => $wa,
 		'currency'     => $order->get_currency() !== dox_pos_currency() ? $order->get_currency() : '', // Vacío: la de la caja; si no, la de este pedido (el Pro: un pedido en USD con la caja en COP, o al revés).
 	);
+}
+
+/**
+ * Una lista de pedidos para la respuesta. Con la conexión de los teléfonos encendida llevan además lo que
+ * pinta la app (includes/app-api.php).
+ *
+ * @param WC_Order[] $orders Pedidos.
+ * @return array
+ */
+function dox_pos_format_orders( $orders ) {
+	return dox_pos_app_enabled() ? dox_pos_app_order_rows( $orders ) : array_map( 'dox_pos_format_order', $orders );
 }
 
 /**
@@ -2171,7 +2234,7 @@ function dox_pos_order_detail( $id ) {
 	if ( is_wp_error( $order ) ) {
 		return $order;
 	}
-	$f     = dox_pos_format_order( $order );
+	$f     = dox_pos_format_orders( array( $order ) )[0];
 	$see   = dox_pos_can_see_costs();
 	$items = array();
 	foreach ( $order->get_items() as $it ) {
@@ -2395,7 +2458,7 @@ function dox_pos_sale_quote( $data ) {
 	$classes  = array();
 	$cust     = is_array( $data['customer'] ?? null ) ? $data['customer'] : array();
 	$based    = (string) get_option( 'woocommerce_tax_based_on', 'shipping' );
-	if ( 'base' === $based ) {
+	if ( 'base' === $based || ! empty( $data['counter'] ) ) { // El Mostrador paga los impuestos de la tienda.
 		$c   = WC()->countries;
 		$loc = array(
 			'country'  => $c->get_base_country(),
