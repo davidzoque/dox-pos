@@ -26,6 +26,9 @@ if ( function_exists( 'as_unschedule_all_actions' ) ) {
 	as_unschedule_all_actions( 'dox_pos_stock_terms_batch' );
 	as_unschedule_all_actions( 'dox_pos_stock_terms_sync' );
 }
+delete_option( 'dox_pos_stock_terms_lots' );
+delete_option( 'dox_pos_stock_terms_fix' ); // Al reinstalar, la pasada vuelve a correr.
+delete_transient( 'dox_pos_stock_terms_retry' );
 flush_rewrite_rules();
 
 // Las llaves de los teléfonos y los códigos de la app se borran siempre, en todos los sitios de la red.

@@ -13,6 +13,8 @@ defined( 'ABSPATH' ) || exit;
 
 const DOX_POS_STOCK_FIX_OPTION = 'dox_pos_stock_terms_fix'; // La pasada que corrige lo guardado: pending o 1.
 const DOX_POS_STOCK_FIX_HOOK   = 'dox_pos_stock_terms_batch';
+const DOX_POS_STOCK_FIX_LOTS   = 'dox_pos_stock_terms_lots'; // La cuenta propia de los lotes: cuáles empezaron y no han terminado.
+const DOX_POS_STOCK_FIX_TRIES  = 3;
 
 /**
  * Los productos por revisar en esta petición.
@@ -120,7 +122,28 @@ function dox_pos_stock_sync_many( $ids, $force = false ) {
 }
 
 /**
- * Los precios distintos que tienen guardados unas variaciones.
+ * ¿Queda alguna talla en existencia en un producto marcado como agotado? Solo puede una con existencias propias
+ * (una bolsa, con el total del producto en cero): las que heredan van con el producto.
+ *
+ * @param WC_Product $p Producto variable.
+ * @return bool
+ */
+function dox_pos_stock_has_child_in_stock( $p ) {
+	global $wpdb;
+	return (bool) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->prepare(
+			"SELECT v.ID FROM {$wpdb->posts} v
+			INNER JOIN {$wpdb->postmeta} s ON s.post_id = v.ID AND s.meta_key = '_stock_status' AND s.meta_value <> 'outofstock'
+			LEFT JOIN {$wpdb->postmeta} m ON m.post_id = v.ID AND m.meta_key = '_manage_stock'
+			WHERE v.post_parent = %d AND v.post_type = 'product_variation' AND v.post_status = 'publish' AND ( m.meta_value = 'yes' OR %d = 0 ) LIMIT 1",
+			$p->get_id(),
+			$p->managing_stock() ? 1 : 0
+		)
+	);
+}
+
+/**
+ * Los precios distintos que tienen guardados unas variaciones publicadas.
  *
  * @param int[] $ids Variaciones.
  * @return string[]
@@ -131,7 +154,7 @@ function dox_pos_stock_prices( $ids ) {
 		return array();
 	}
 	$in = implode( ',', array_map( 'intval', $ids ) );
-	return $wpdb->get_col( "SELECT DISTINCT meta_value FROM {$wpdb->postmeta} WHERE meta_key = '_price' AND meta_value <> '' AND post_id IN ( $in )" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+	return $wpdb->get_col( "SELECT DISTINCT m.meta_value FROM {$wpdb->postmeta} m INNER JOIN {$wpdb->posts} v ON v.ID = m.post_id AND v.post_status = 'publish' WHERE m.meta_key = '_price' AND m.meta_value <> '' AND m.post_id IN ( $in )" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 }
 
 /**
@@ -183,7 +206,7 @@ function dox_pos_stock_sync( $product_id, $force = false ) {
 		WC_Data_Store::load( 'product-variable' )->sync_stock_status( $p );
 	}
 	// Un producto agotado entero no se toca: con "ocultar agotados" se quedaría sin tallas visibles y sin precio.
-	if ( 'outofstock' === $p->get_stock_status() ) {
+	if ( 'outofstock' === $p->get_stock_status() && ! dox_pos_stock_has_child_in_stock( $p ) ) {
 		return;
 	}
 	$ids = array_map( 'intval', $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_parent = %d AND post_type = 'product_variation' AND post_status IN ('publish','private')", $product_id ) ) );
@@ -222,10 +245,13 @@ function dox_pos_stock_sync( $product_id, $force = false ) {
 		WC_Product_Variable::sync( $product_id );
 		// Nunca dejar sin precio a un producto que lo tenía: se queda con los de todas sus tallas.
 		if ( $had && '' === (string) get_post_meta( $product_id, '_price', true ) ) {
-			foreach ( dox_pos_stock_prices( $ids ) as $price ) {
+			$prices = dox_pos_stock_prices( $ids );
+			foreach ( $prices as $price ) {
 				add_post_meta( $product_id, '_price', $price );
 			}
-			WC_Data_Store::load( 'product' )->refresh_product_lookup_table( $product_id );
+			if ( $prices ) {
+				dox_pos_stock_refresh_lookup( $product_id, $prices );
+			}
 		}
 		wc_delete_product_transients( $product_id );
 		do_action( 'litespeed_purge_post', $product_id );
@@ -240,6 +266,26 @@ function dox_pos_stock_sync( $product_id, $force = false ) {
 }
 
 /**
+ * Pone al día la tabla de precios de WooCommerce tras reponer el _price a mano.
+ *
+ * @param int      $product_id Producto.
+ * @param string[] $prices     Sus precios.
+ */
+function dox_pos_stock_refresh_lookup( $product_id, $prices ) {
+	global $wpdb;
+	$store = WC_Data_Store::load( 'product' );
+	if ( method_exists( $store->get_current_class_name(), 'refresh_product_lookup_table' ) ) { // WooCommerce 10.8 en adelante.
+		$store->refresh_product_lookup_table( $product_id );
+		return;
+	}
+	$prices = array_map( 'floatval', $prices );
+	$wpdb->update( $wpdb->wc_product_meta_lookup, array( 'min_price' => min( $prices ), 'max_price' => max( $prices ) ), array( 'product_id' => $product_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	wp_cache_delete( 'lookup_table', 'object_' . $product_id );
+	wc_delete_product_transients( $product_id );
+	clean_post_cache( $product_id );
+}
+
+/**
  * Encola la pasada desde el principio (al actualizar el plugin y al cambiar la distancia). Solo queda pendiente
  * si de verdad hay una tarea en la cola.
  */
@@ -250,13 +296,15 @@ function dox_pos_stock_fix_start() {
 	$queued = as_get_scheduled_actions( array( 'hook' => DOX_POS_STOCK_FIX_HOOK, 'args' => array( 0 ), 'group' => 'dox-pos', 'status' => 'pending', 'per_page' => 1 ), 'ids' );
 	if ( $queued || as_enqueue_async_action( DOX_POS_STOCK_FIX_HOOK, array( 0 ), 'dox-pos' ) ) {
 		update_option( DOX_POS_STOCK_FIX_OPTION, 'pending', true );
+		delete_option( DOX_POS_STOCK_FIX_LOTS );
 	}
 }
 
 add_action( 'init', 'dox_pos_stock_fix_once', 30 );
 /**
- * Una vez por tienda, para corregir lo que ya quedó mal guardado. Si se quedó pendiente sin nada en la cola (la
- * tarea murió), se retoma, como mucho una vez por hora.
+ * Una vez por tienda, para corregir lo que ya quedó mal guardado. Si se quedó pendiente sin nada en la cola (un
+ * lote murió), se retoma, como mucho una vez por hora. No se mira si hay uno en marcha: al cortarse el proceso
+ * Action Scheduler lo sigue dando por en marcha un rato.
  */
 function dox_pos_stock_fix_once() {
 	$state = get_option( DOX_POS_STOCK_FIX_OPTION );
@@ -264,9 +312,64 @@ function dox_pos_stock_fix_once() {
 		dox_pos_stock_fix_start();
 	} elseif ( 'pending' === $state && function_exists( 'as_has_scheduled_action' ) && ! get_transient( 'dox_pos_stock_terms_retry' ) ) {
 		set_transient( 'dox_pos_stock_terms_retry', 1, HOUR_IN_SECONDS );
-		if ( ! as_has_scheduled_action( DOX_POS_STOCK_FIX_HOOK, null, 'dox-pos' ) ) {
-			dox_pos_stock_fix_start();
+		if ( ! dox_pos_stock_fix_queued() ) {
+			dox_pos_stock_fix_resume();
 		}
+	}
+}
+
+/**
+ * ¿Hay algún lote esperando en la cola? (Los que ya están en marcha no cuentan.)
+ *
+ * @param int|null $after Ese lote en concreto (null: cualquiera).
+ * @return bool
+ */
+function dox_pos_stock_fix_queued( $after = null ) {
+	$args = array( 'hook' => DOX_POS_STOCK_FIX_HOOK, 'group' => 'dox-pos', 'status' => 'pending', 'per_page' => 1 );
+	if ( null !== $after ) {
+		$args['args'] = array( (int) $after );
+	}
+	return function_exists( 'as_get_scheduled_actions' ) && (bool) as_get_scheduled_actions( $args, 'ids' );
+}
+
+/**
+ * La cuenta de la pasada.
+ *
+ * @return array {lots: [desde => {tries, next, chained}] sin terminar, end: ya empezó el último lote}
+ */
+function dox_pos_stock_fix_run() {
+	$run = get_option( DOX_POS_STOCK_FIX_LOTS );
+	return is_array( $run ) ? $run : array( 'lots' => array(), 'end' => false );
+}
+
+/**
+ * Vuelve a encolar solo los lotes que no terminaron. El que ya se intentó DOX_POS_STOCK_FIX_TRIES veces se deja,
+ * con aviso en el registro. Sin nada pendiente, la pasada se da por hecha.
+ */
+function dox_pos_stock_fix_resume() {
+	$run = dox_pos_stock_fix_run();
+	foreach ( $run['lots'] as $after => $lot ) {
+		if ( $lot['tries'] < DOX_POS_STOCK_FIX_TRIES ) {
+			if ( ! dox_pos_stock_fix_queued( $after ) ) {
+				as_enqueue_async_action( DOX_POS_STOCK_FIX_HOOK, array( (int) $after ), 'dox-pos' );
+			}
+			continue;
+		}
+		if ( $lot['next'] && ! $lot['chained'] ) { // Murió sin dejar encolado el siguiente.
+			as_enqueue_async_action( DOX_POS_STOCK_FIX_HOOK, array( $lot['next'] ), 'dox-pos' );
+		}
+		wc_get_logger()->warning( sprintf( 'Stock visibility pass: the batch after product #%d did not finish after %d attempts and was skipped.', $after, DOX_POS_STOCK_FIX_TRIES ), array( 'source' => 'dox-pos' ) );
+		unset( $run['lots'][ $after ] );
+	}
+	update_option( DOX_POS_STOCK_FIX_LOTS, $run, false );
+	if ( dox_pos_stock_fix_queued() ) {
+		return;
+	}
+	if ( ! $run['lots'] && $run['end'] ) {
+		update_option( DOX_POS_STOCK_FIX_OPTION, '1', true );
+		delete_option( DOX_POS_STOCK_FIX_LOTS );
+	} elseif ( ! $run['lots'] ) {
+		dox_pos_stock_fix_start(); // La cadena se cortó sin dejar rastro: desde el principio.
 	}
 }
 
@@ -302,14 +405,26 @@ function dox_pos_stock_fix_batch( $after = 0 ) {
 			)
 		)
 	);
-	// El siguiente lote se encola antes de trabajar: si este muere, la pasada sigue.
-	$more = 20 === count( $ids );
-	if ( $more ) {
-		as_enqueue_async_action( DOX_POS_STOCK_FIX_HOOK, array( end( $ids ) ), 'dox-pos' );
+	// Antes de trabajar se apunta el lote y se encola el siguiente: si este muere, la pasada sigue y se sabe cuál faltó.
+	$after = (int) $after;
+	$more  = 20 === count( $ids );
+	$run   = dox_pos_stock_fix_run();
+	$lot   = $run['lots'][ $after ] ?? array( 'tries' => 0, 'next' => $more ? end( $ids ) : 0, 'chained' => false );
+	$chain = $lot['next'] && ! $lot['chained']; // Un reintento no vuelve a encolar lo que ya siguió.
+	++$lot['tries'];
+	$run['lots'][ $after ] = $lot;
+	$run['end']            = $run['end'] || ! $more;
+	update_option( DOX_POS_STOCK_FIX_LOTS, $run, false );
+	if ( $chain && as_enqueue_async_action( DOX_POS_STOCK_FIX_HOOK, array( $lot['next'] ), 'dox-pos' ) ) {
+		$run['lots'][ $after ]['chained'] = true;
+		update_option( DOX_POS_STOCK_FIX_LOTS, $run, false );
 	}
 	dox_pos_stock_sync_many( $ids, true );
-	if ( ! $more ) {
-		update_option( DOX_POS_STOCK_FIX_OPTION, '1', true );
+	$run = dox_pos_stock_fix_run();
+	unset( $run['lots'][ $after ] );
+	update_option( DOX_POS_STOCK_FIX_LOTS, $run, false );
+	if ( $run['end'] && ! dox_pos_stock_fix_queued() ) {
+		dox_pos_stock_fix_resume();
 	}
 }
 

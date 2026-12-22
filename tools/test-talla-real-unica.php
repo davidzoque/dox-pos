@@ -565,6 +565,31 @@ try {
 	$check( 'pendiente sin nada en la cola: se retoma', as_has_scheduled_action( DOX_POS_STOCK_FIX_HOOK ) );
 	as_unschedule_all_actions( DOX_POS_STOCK_FIX_HOOK );
 
+	echo "=== Total propio en cero con bolsa ===\n";
+	update_option( 'woocommerce_hide_out_of_stock_items', 'yes' );
+	$set_near( 1 );
+	list( $pid, $ids ) = $make( 'Bolsa con total cero', 'pool', array( '6-12 meses', '12-18 meses' ), array( '6-12 meses', '12-18 meses' ), 1 );
+	$p = wc_get_product( $pid );
+	$p->set_manage_stock( true );
+	$p->set_stock_quantity( 0 );
+	$p->save();
+	update_post_meta( $ids['6-12 meses'], DOX_POS_REAL_QTY_META, 1 );
+	update_post_meta( $ids['12-18 meses'], DOX_POS_REAL_QTY_META, 0 );
+	$flush();
+	$o = $sell( $ids['6-12 meses'] );
+	$flush();
+	$check( 'bolsa con total cero: se vende la última', ! is_wp_error( $o ), is_wp_error( $o ) ? $o->get_error_message() : '' );
+	dox_pos_order_action( $o, 'cancel' );
+	$flush();
+	$terms_out = count( array_filter( $ids, fn( $i ) => has_term( 'outofstock', 'product_visibility', $i ) ) );
+	$check( 'bolsa con total cero: al cancelar quedan a la vista y con precio', '11' === $states( $ids ) && 0 === $terms_out && '' !== wc_get_product( $pid )->get_price_html() && '50/50' === $price( $pid ), "{$terms_out} {$price( $pid )}" );
+	$v = new WC_Product_Variation();
+	$v->set_parent_id( $pid );
+	$v->set_regular_price( '999' );
+	$v->set_status( 'private' );
+	$priv = $v->save();
+	$check( 'precios: solo de variaciones publicadas', ! in_array( '999', dox_pos_stock_prices( array_merge( array_values( $ids ), array( $priv ) ) ), true ) );
+
 	echo "=== Consultas (D, E) y sin precio (H) ===\n";
 	$many = array();
 	for ( $i = 1; $i <= 60; $i++ ) {
