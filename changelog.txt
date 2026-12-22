@@ -2,6 +2,11 @@
 
 Every version, newest first. The readme on WordPress.org shows only the recent ones.
 
+= 0.72.0 =
+* Improved: turning off "Published in the store" now saves the product as a draft in WooCommerce instead of private, which is the signal Meta for WooCommerce uses to also remove it from its catalog and ads. The register still shows it as Hidden.
+* Note: products that were already hidden as private do not change. To take them out of Meta, publish them and hide them again.
+* Dox POS Pro users: update both together (this version and Dox POS Pro 0.45.0). On a store in several languages, hiding keeps using private until the Pro is updated.
+
 = 0.71.0 =
 * New: inventory write-offs now show and add up as Losses across Reports (Sales, Daily Cash, Movements and Excel exports, each with a Write-offs sheet), even on stores with no product costs set. When writing stock off, you can type a loss value per unit by hand (or leave it blank and set or edit it later from Reports with one tap).
 * New: Reports > Sales now shows "Sales · no shipping" (net sales without shipping) alongside gross sales and total shipping, with matching columns in the Excel export.

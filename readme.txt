@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 0.71.0
+Stable tag: 0.72.0
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -120,6 +120,11 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 == Changelog ==
 
+= 0.72.0 =
+* Improved: turning off "Published in the store" now saves the product as a draft in WooCommerce instead of private, which is the signal Meta for WooCommerce uses to also remove it from its catalog and ads. The register still shows it as Hidden.
+* Note: products that were already hidden as private do not change. To take them out of Meta, publish them and hide them again.
+* Dox POS Pro users: update both together (this version and Dox POS Pro 0.45.0). On a store in several languages, hiding keeps using private until the Pro is updated.
+
 = 0.71.0 =
 * New: inventory write-offs now show and add up as Losses across Reports (Sales, Daily Cash, Movements and Excel exports, each with a Write-offs sheet), even on stores with no product costs set. When writing stock off, you can type a loss value per unit by hand (or leave it blank and set or edit it later from Reports with one tap).
 * New: Reports > Sales now shows "Sales · no shipping" (net sales without shipping) alongside gross sales and total shipping, with matching columns in the Excel export.
@@ -148,12 +153,5 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 * Performance: zero extra database queries on public storefront hits (autoloaded internal schema options and on-demand loading for register/report modules that do not run on the public storefront, while keeping web checkout, shared stock pools, weight shipping, store credit and the stock ledger active).
 * Performance: added composite database indexes on `dox_pos_stock_log` (`reason, created_at` and `product_id, created_at`) and `dox_pos_entries` (`invoice` and `status, created_at`), and avoided N+1 shipping refund queries on orders without refunds.
 * Improved: Settings > Products now serializes changed category variation rules into a single JSON field so stores with 300+ categories never hit PHP's `max_input_vars` limit, and caches category summaries until categories or products change.
-
-= 0.67.0 =
-* New: status filter chips with live server counts in Orders (All, To ship, Layaways, To confirm, On the way, Unpaid, Delivered), linked directly from the Dashboard "Orders to handle" cards and querying the full order list rather than only the last 80 orders.
-* New: automatic draft saving in Sell (per store and user, with instant flush when switching apps on mobile) so carts and customer details survive tab reloads on iOS/Android, preserving the anti-duplicate order reference while a sale is in flight.
-* New: recoverable offline queue viewer ("View queue"): records rejected by the store when the connection returns (for example, out of stock) stay saved with the error message instead of being dropped, with Retry, Edit in Sell (for regular sales) and Discard actions.
-* Improved: mobile Counter UX (390px) with a floating bottom bar to open the sale and charge without scrolling (and quick access to sales on hold when the cart is empty), a "Keep scanning" header, single-tap clear and no automatic keyboard pop-up on touch devices.
-* Fix: Save button bar in Edit/New product now hides only while the virtual keyboard is actually open (via visualViewport, ignoring pinch-zoom), plus 390px overflow fixes for cash bill buttons, return modal actions, product review table and receipt preview in wp-admin.
 
 Full changelog: https://help.doxstudio.com/dox-pos-changelog/
