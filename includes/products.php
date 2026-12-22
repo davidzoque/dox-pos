@@ -3491,7 +3491,8 @@ function dox_pos_product_card( $id ) {
 	if ( $p && $p->is_type( 'variation' ) ) {
 		$p = wc_get_product( $p->get_parent_id() );
 	}
-	if ( ! $p ) {
+	// Sin publicar, para quien no edita productos es como si no existiera.
+	if ( ! $p || ( 'publish' !== $p->get_status() && ! dox_pos_actor_can( dox_pos_products_cap() ) ) ) {
 		return new WP_Error( 'dox_pos_no_existe', __( 'That product does not exist.', 'dox-pos' ) );
 	}
 	$card = dox_pos_format_product( $p->get_id(), true );

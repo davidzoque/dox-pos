@@ -44,6 +44,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 define( 'DOX_POS_APP_SCHEME', 'doxpos' );
 define( 'DOX_POS_APP_TTL', 10 * MINUTE_IN_SECONDS ); // El código que nace en la pantalla "Conectar este teléfono" (con PKCE).
 define( 'DOX_POS_APP_QR_TTL', 2 * MINUTE_IN_SECONDS ); // El del QR: se ve en una pantalla, dura poco.
+define( 'DOX_POS_APP_IDLE_DAYS', 90 ); // Un teléfono sin usar este tiempo se desconecta solo.
 define( 'DOX_POS_APP_DB', '4' ); // Versión de las tablas de la app (códigos y teléfonos).
 define( 'DOX_POS_APP_NOTICE', 'dox_pos_app_notice' ); // La acción que manda el correo de un teléfono nuevo.
 
@@ -350,7 +351,7 @@ function dox_pos_app_claim( $code, $verifier, $device ) {
 	if ( ! $status['ok'] ) {
 		return new WP_Error( 'dox_pos_app_' . $status['reason'], $status['message'], array( 'status' => 400 ) );
 	}
-	$device = trim( preg_replace( '/[^\p{L}\p{N} ._\'’()-]/u', '', (string) $device ) );
+	$device = trim( preg_replace( '/[^\p{L}\p{N} ._\'’()-]/u', '', is_string( $device ) ? $device : '' ) );
 	$device = '' !== $device ? mb_substr( $device, 0, 60 ) : __( 'Phone', 'dox-pos' );
 	$id     = wp_generate_uuid4();
 	$secret = rtrim( strtr( base64_encode( random_bytes( 32 ) ), '+/', '-_' ), '=' ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- Base64url del secreto, no ofusca nada.
@@ -404,13 +405,14 @@ function dox_pos_app_devices( $user_id ) {
 	if ( ! $user ) {
 		return $out;
 	}
-	$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, name, created_by, created_at, last_used_at FROM %i WHERE user_id = %d AND pass_mark = %s AND revoked_at IS NULL ORDER BY created_at', dox_pos_app_phones_table(), $user_id, dox_pos_app_pass_mark( $user ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, name, created_by, created_at, last_used_at FROM %i WHERE user_id = %d AND pass_mark = %s AND revoked_at IS NULL AND COALESCE(last_used_at, created_at) >= %s ORDER BY created_at', dox_pos_app_phones_table(), $user_id, dox_pos_app_pass_mark( $user ), dox_pos_app_idle_cutoff() ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	foreach ( (array) $rows as $row ) {
-		$by    = (int) $row['created_by'] !== (int) $user_id ? get_userdata( (int) $row['created_by'] ) : null;
+		$other = (int) $row['created_by'] !== (int) $user_id;
+		$by    = $other ? get_userdata( (int) $row['created_by'] ) : null;
 		$out[] = array(
 			'uuid'      => $row['id'],
 			'name'      => $row['name'],
-			'by'        => $by ? $by->display_name : '', // Quién lo conectó, si no fue su propio usuario.
+			'by'        => $by ? $by->display_name : ( $other ? __( 'a deleted user', 'dox-pos' ) : '' ), // Quién lo conectó, si no fue su propio usuario.
 			'created'   => (int) strtotime( $row['created_at'] . ' UTC' ),
 			'last_used' => $row['last_used_at'] ? (int) strtotime( $row['last_used_at'] . ' UTC' ) : null,
 		);
@@ -628,20 +630,6 @@ function dox_pos_app_routes() {
 			'methods'             => WP_REST_Server::CREATABLE,
 			'callback'            => 'dox_pos_rest_app_claim',
 			'permission_callback' => '__return_true',
-			'args'                => array(
-				'code'     => array(
-					'type'     => 'string',
-					'required' => true,
-				),
-				'verifier' => array(
-					'type'    => 'string',
-					'default' => '',
-				),
-				'device'   => array(
-					'type'    => 'string',
-					'default' => '',
-				),
-			),
 		)
 	);
 	// La app la llama nada más conectarse para comprobar que la llave llega y vale.
@@ -767,7 +755,9 @@ function dox_pos_app_authenticate( $result ) {
 		return $result; // Públicas: una llave vieja no puede impedir volver a conectarse.
 	}
 	// Con llave, la cookie no cuenta: ni para la sesión ni para el cajero del PIN. Una llave mala no cae a ella.
+	// Tampoco la ficha del PIN por cabecera: el teléfono actúa solo como su usuario.
 	$_COOKIE = array();
+	unset( $_SERVER['HTTP_X_DOX_CASHIER'] );
 	wp_set_current_user( 0 );
 	if ( ! dox_pos_app_secure() ) {
 		$status = dox_pos_app_status();
@@ -804,6 +794,12 @@ function dox_pos_app_check_key( $key ) {
 	if ( ! $row || ! hash_equals( $row['secret_hash'], hash( 'sha256', $m[2] ) ) || null !== $row['revoked_at'] || get_current_blog_id() !== (int) $row['blog_id'] ) {
 		return $bad;
 	}
+	// Sin uso en mucho tiempo (un teléfono vendido o guardado en un cajón): hay que conectarlo de nuevo.
+	if ( ( $row['last_used_at'] ?? $row['created_at'] ) < dox_pos_app_idle_cutoff() ) {
+		return $bad;
+	}
+	// El usuario y quien lo conectó, en las mismas consultas que uno solo.
+	cache_users( array_filter( array_unique( array( (int) $row['user_id'], (int) $row['created_by'] ) ) ) );
 	$user = get_userdata( (int) $row['user_id'] );
 	if ( ! $user && $wpdb->last_error ) {
 		return dox_pos_app_db_error();
@@ -814,12 +810,35 @@ function dox_pos_app_check_key( $key ) {
 	if ( ! user_can( $user, DOX_POS_CAP ) || ( is_multisite() && ! is_user_member_of_blog( $user->ID ) ) ) {
 		return new WP_Error( 'dox_pos_sin_permiso', __( 'Your user does not have access to the register.', 'dox-pos' ), array( 'status' => 403 ) );
 	}
+	// Si lo conectó otra persona, vale mientras esa persona exista y todavía pueda conectarlo: un gerente borrado
+	// o degradado no deja llaves vivas, y la llave no sube con un usuario que asciende por encima de quien la dio.
+	// Sin quién (0) tampoco vale.
+	if ( (int) $row['created_by'] !== $user->ID ) {
+		$maker = $row['created_by'] ? get_userdata( (int) $row['created_by'] ) : false;
+		if ( ! $maker && $wpdb->last_error ) {
+			return dox_pos_app_db_error();
+		}
+		if ( ! $maker || ! user_can( $maker, DOX_POS_CAP ) || ! dox_pos_app_can_connect( $maker, $user ) ) {
+			return $bad;
+		}
+	}
 	// El último uso se apunta como mucho cada 5 minutos.
 	$now = time();
 	if ( null === $row['last_used_at'] || strtotime( $row['last_used_at'] . ' UTC' ) < $now - 5 * MINUTE_IN_SECONDS ) {
 		$wpdb->update( $table, array( 'last_used_at' => gmdate( 'Y-m-d H:i:s', $now ) ), array( 'id' => $row['id'] ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	}
 	return $row;
+}
+
+/**
+ * La fecha (UTC, como en la tabla) antes de la cual un teléfono sin usar ya no vale. Los días se cambian con
+ * el filtro dox_pos_app_idle_days; 0 = nunca vence.
+ *
+ * @return string
+ */
+function dox_pos_app_idle_cutoff() {
+	$days = (int) apply_filters( 'dox_pos_app_idle_days', DOX_POS_APP_IDLE_DAYS );
+	return $days > 0 ? gmdate( 'Y-m-d H:i:s', time() - $days * DAY_IN_SECONDS ) : '1000-01-01 00:00:00';
 }
 
 /**
@@ -855,8 +874,12 @@ function dox_pos_app_close( $response, $server, $request ) {
 }
 
 // Si mientras tanto algo despacha por dentro una ruta que no es de la caja, la llave no la abre. Va lo
-// primero y se repite antes de ejecutar la ruta, por si otro plugin pisa la respuesta.
+// primero y se repite antes de ejecutar la ruta, por si otro plugin pisa la respuesta. Y tampoco deja poner un
+// PIN (la ruta es del Pro): daría la ficha de otra persona, con más permisos que los del teléfono.
 function dox_pos_app_fence( $result, $unused, $request ) {
+	if ( isset( $GLOBALS['dox_pos_app_phone'] ) && '/dox-pos/v1/counter/unlock' === strtolower( untrailingslashit( (string) $request->get_route() ) ) ) {
+		return new WP_Error( 'dox_pos_app_pin', __( 'A connected phone already works as its own user: it does not use the PIN.', 'dox-pos' ), array( 'status' => 403 ) );
+	}
 	if ( ! isset( $GLOBALS['dox_pos_app_phone'] ) || dox_pos_app_is_route( $request->get_route() ) ) {
 		return $result;
 	}
@@ -876,12 +899,12 @@ function dox_pos_app_phone() {
 
 /**
  * El PIN es para un equipo compartido con la sesión abierta. El teléfono conectado es de una persona y
- * ya demostró quién es, así que actúa como su usuario sin pedirlo. Si manda la cabecera del PIN, se respeta.
+ * ya demostró quién es, así que actúa como su usuario sin pedirlo.
  *
  * @return bool
  */
 function dox_pos_app_skips_pin() {
-	return ! isset( $_SERVER['HTTP_X_DOX_CASHIER'] ) && dox_pos_app_phone();
+	return dox_pos_app_phone();
 }
 
 function dox_pos_app_pin_active( $active ) {
@@ -957,7 +980,9 @@ function dox_pos_rest_app_void() {
 }
 
 function dox_pos_rest_app_claim( WP_REST_Request $request ) {
-	$out = dox_pos_app_claim( $request->get_param( 'code' ), $request->get_param( 'verifier' ), $request->get_param( 'device' ) );
+	// Solo el cuerpo JSON: un código en la dirección quedaría en los registros del servidor.
+	$b   = (array) $request->get_json_params();
+	$out = dox_pos_app_claim( $b['code'] ?? '', $b['verifier'] ?? '', $b['device'] ?? '' );
 	return is_wp_error( $out ) ? $out : rest_ensure_response( $out );
 }
 

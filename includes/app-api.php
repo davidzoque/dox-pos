@@ -35,7 +35,7 @@ function dox_pos_app_api_routes() {
 		'/app/scan',
 		array(
 			'methods'             => WP_REST_Server::READABLE,
-			'callback'            => fn( WP_REST_Request $request ) => dox_pos_rest_out( dox_pos_app_scan( sanitize_text_field( (string) $request->get_param( 'code' ) ) ) ),
+			'callback'            => fn( WP_REST_Request $request ) => dox_pos_rest_out( dox_pos_app_scan( is_scalar( $request->get_param( 'code' ) ) ? sanitize_text_field( (string) $request->get_param( 'code' ) ) : '' ) ),
 			'permission_callback' => 'dox_pos_rest_permission',
 		)
 	);
@@ -794,9 +794,31 @@ function dox_pos_app_quote_hidden( $p ) {
  * La cotización (sale/quote) como la recibe la app: las cuentas de siempre (sin las líneas que no puede ver) y lo añadido.
  *
  * @param array $data Cuerpo de la venta.
- * @return array
+ * @return array|WP_Error
  */
 function dox_pos_app_sale_quote( $data ) {
+	// Lo que se va a leer como texto o número tiene que serlo: una lista donde va un dato se rechaza.
+	$values = array(
+		'discount' => $data['discount'] ?? null,
+		'credit'   => $data['credit'] ?? null,
+	);
+	foreach ( array( 'customer' => array( 'phone', 'email', 'tax_id' ), 'hold_deposit' => array( 'amount', 'payment' ), 'deposit' => array( 'amount' ) ) as $group => $keys ) {
+		foreach ( $keys as $k ) {
+			$values[ "$group.$k" ] = is_array( $data[ $group ] ?? null ) ? $data[ $group ][ $k ] ?? null : null;
+		}
+	}
+	foreach ( (array) ( $data['free'] ?? array() ) as $f ) {
+		foreach ( array( 'name', 'price' ) as $k ) {
+			if ( is_array( $f ) && isset( $f[ $k ] ) && ! is_scalar( $f[ $k ] ) ) {
+				return dox_pos_app_bad_value( "free.$k" );
+			}
+		}
+	}
+	foreach ( $values as $field => $v ) {
+		if ( null !== $v && ! is_scalar( $v ) ) {
+			return dox_pos_app_bad_value( $field );
+		}
+	}
 	$seen          = $data;
 	$seen['lines'] = array_values( array_filter( (array) ( $data['lines'] ?? array() ), fn( $l ) => ! is_array( $l ) || ! dox_pos_app_quote_hidden( wc_get_product( (int) ( $l['id'] ?? 0 ) ) ) ) );
 	return dox_pos_app_quote( $data, dox_pos_sale_quote( $seen ) );

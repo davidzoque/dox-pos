@@ -448,7 +448,8 @@ function dox_pos_create_order_locked( $data, $hold ) {
 		}
 		$parent = $p->is_type( 'variation' ) ? wc_get_product( $p->get_parent_id() ) : $p;
 		if ( ! $parent || 'publish' !== $parent->get_status() ) {
-			return new WP_Error( 'dox_pos_no_disponible', sprintf( /* translators: %s: product */ __( '%s is no longer for sale.', 'dox-pos' ), dox_pos_item_name( $p ) ) );
+			// El nombre de un producto oculto solo se le dice a quien puede verlo.
+			return new WP_Error( 'dox_pos_no_disponible', dox_pos_actor_can( dox_pos_products_cap() ) ? sprintf( /* translators: %s: product */ __( '%s is no longer for sale.', 'dox-pos' ), dox_pos_item_name( $p ) ) : __( 'This product is no longer for sale.', 'dox-pos' ) );
 		}
 		$falta = dox_pos_stock_problem( $p, $qty );
 		if ( $falta ) {
