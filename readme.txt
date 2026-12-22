@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 0.73.0
+Stable tag: 0.74.0
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -122,6 +122,12 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 == Changelog ==
 
+= 0.74.0 =
+* New: a search box in the product trash. Find a removed product by name, SKU or the SKU of one of its sizes, across the whole trash and not only what is on screen.
+* New: "See more" in the trash. It loads 50 products at a time, so older ones can be reached and restored.
+* Improved: restoring from the trash keeps your place in the list, and the keyboard and screen readers follow it better.
+* Fix: names with "&" (such as "Dolce & Gabbana") are now found when searching in the trash and in Products, even if WordPress saved the title with "&amp;".
+
 = 0.73.0 =
 * Changed: the Plugins screen now lists the plugin as "Dox POS for WooCommerce", the same name it has on WordPress.org.
 * Under the hood: groundwork for connecting phones to the register. It is switched off by default and nothing changes in the register.
@@ -141,11 +147,5 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 = 0.70.0 =
 * New: optional customer Email field in the Sell form, next to the phone. When it is filled, WooCommerce sends its normal customer emails for the order (processing, on hold, completed) to that address, for both paid sales and layaways, and a sale queued without signal keeps it. It is checked before the sale is recorded, and demo orders never email the customer.
 * Improved: the returning-customer autofill now also brings the email of the customer's previous orders.
-
-= 0.69.0 =
-* New: "Give back in money" on a store-credit return. Store managers can turn a return that went to store credit into a money refund in one step from the order detail: the customer's credit goes down, the sale goes down, and stock is not touched again. Choose how the money left: cash from the drawer (counted in the open shift), the order's own payment method, or "No money went out" for an item that was never actually charged. It is refused when part of that credit was already spent, on cancelled orders, and for cashiers.
-* New: the order detail now shows "Given back" and "Net sale" under the total when an order has money refunds, the same figure Reports use.
-* Improved: a fully returned order that was given back in money now reads "Returned" instead of "Delivered", and Reports keep "No money went out" adjustments apart from money that left by a payment method.
-* Improved: each store-credit return now remembers the phone its credit went to, so later actions always reach the right customer.
 
 Full changelog: https://help.doxstudio.com/dox-pos-changelog/

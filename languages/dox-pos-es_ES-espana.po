@@ -21,7 +21,7 @@ msgstr "Tu usuario no tiene acceso a la caja."
 msgid "No photo was received."
 msgstr "No ha llegado ninguna foto."
 
-#: assets/js/caja.js:5433
+#: assets/js/caja.js:5545
 msgid "One size"
 msgstr "Talla única"
 
@@ -93,11 +93,11 @@ msgstr "Ese informe es para los administradores y los gestores de la tienda."
 msgid "Order"
 msgstr "Pedido"
 
-#: assets/js/caja.js:6480
+#: assets/js/caja.js:6592
 msgid "Date"
 msgstr "Fecha"
 
-#: assets/js/caja.js:6533
+#: assets/js/caja.js:6645
 msgid "Customer"
 msgstr "Cliente"
 
@@ -112,7 +112,7 @@ msgstr "Productos"
 msgid "Units"
 msgstr "Unidades"
 
-#: assets/js/caja.js:6533
+#: assets/js/caja.js:6645
 msgid "Channel"
 msgstr "Canal"
 
@@ -134,19 +134,19 @@ msgstr "Beneficio"
 msgid "Margin %"
 msgstr "Margen %"
 
-#: assets/js/caja.js:6533
+#: assets/js/caja.js:6645
 msgid "Status"
 msgstr "Estado"
 
-#: assets/js/caja.js:6571
+#: assets/js/caja.js:6683
 msgid "cash on delivery"
 msgstr "paga al recibir"
 
-#: assets/js/caja.js:6555
+#: assets/js/caja.js:6667
 msgid "Day"
 msgstr "Día"
 
-#: assets/js/caja.js:6503
+#: assets/js/caja.js:6615
 msgid "Sales"
 msgstr "Ventas"
 
@@ -171,18 +171,18 @@ msgstr "Aparte"
 msgid "Summary"
 msgstr "Resumen"
 
-#: assets/js/caja.js:6508
+#: assets/js/caja.js:6620
 msgid "Sold"
 msgstr "Vendido"
 
-#: assets/js/caja.js:6546
+#: assets/js/caja.js:6658
 msgid "Collected"
 msgstr "Cobrado"
 
 msgid "To collect (cash on delivery)"
 msgstr "Por cobrar (contra reembolso)"
 
-#: assets/js/caja.js:6546
+#: assets/js/caja.js:6658
 msgid "Unpaid layaway"
 msgstr "Apartado sin pagar"
 
@@ -199,15 +199,15 @@ msgstr "Sin pagar"
 msgid "Cash"
 msgstr "Caja"
 
-#: assets/js/caja.js:6555
+#: assets/js/caja.js:6667
 msgid "To collect"
 msgstr "Por cobrar"
 
-#: assets/js/caja.js:6593
+#: assets/js/caja.js:6705
 msgid "When"
 msgstr "Cuándo"
 
-#: assets/js/caja.js:5749
+#: assets/js/caja.js:5861
 msgid "SKU"
 msgstr "SKU"
 
@@ -215,7 +215,7 @@ msgstr "SKU"
 msgid "Product"
 msgstr "Producto"
 
-#: assets/js/caja.js:6593
+#: assets/js/caja.js:6705
 msgid "Before"
 msgstr "Había"
 
@@ -223,22 +223,22 @@ msgstr "Había"
 msgid "Change"
 msgstr "Cambio"
 
-#: assets/js/caja.js:6593
+#: assets/js/caja.js:6705
 msgid "After"
 msgstr "Quedan"
 
-#: assets/js/caja.js:6593
+#: assets/js/caja.js:6705
 msgid "Unit cost"
 msgstr "Coste unit."
 
 msgid "Value"
 msgstr "Valor"
 
-#: assets/js/caja.js:6593
+#: assets/js/caja.js:6705
 msgid "Reason"
 msgstr "Motivo"
 
-#: assets/js/caja.js:6480
+#: assets/js/caja.js:6592
 msgid "Who"
 msgstr "Quién"
 
@@ -246,7 +246,7 @@ msgstr "Quién"
 msgid "Note"
 msgstr "Nota"
 
-#: assets/js/caja.js:6583
+#: assets/js/caja.js:6695
 msgid "Movements"
 msgstr "Movimientos"
 
@@ -263,11 +263,11 @@ msgstr "El historial completo es cosa de los administradores y los gestores de l
 msgid "Published"
 msgstr "Publicado"
 
-#: assets/js/caja.js:5402
+#: assets/js/caja.js:5489
 msgid "Hidden"
 msgstr "Oculto"
 
-#: assets/js/caja.js:5402
+#: assets/js/caja.js:5489
 msgid "Draft"
 msgstr "Borrador"
 
@@ -301,7 +301,7 @@ msgstr "Categoría"
 msgid "Price"
 msgstr "Precio"
 
-#: assets/js/caja.js:6790
+#: assets/js/caja.js:6902
 msgid "Stock"
 msgstr "Existencias"
 
@@ -430,7 +430,7 @@ msgstr "Anulado"
 msgid "Refunded"
 msgstr "Reembolsado"
 
-#: assets/js/caja.js:6555
+#: assets/js/caja.js:6667
 msgid "Layaway"
 msgstr "Apartado"
 
@@ -539,11 +539,11 @@ msgstr "No se ha podido guardar la foto como WebP."
 msgid "That photo is not pending."
 msgstr "Esa foto no está pendiente."
 
-#: assets/js/caja.js:5632
+#: assets/js/caja.js:5744
 msgid "Give the product a name."
 msgstr "Ponle nombre al producto."
 
-#: assets/js/caja.js:5634
+#: assets/js/caja.js:5746
 msgid "Set a price."
 msgstr "Ponle precio."
 
@@ -774,7 +774,7 @@ msgstr "Las letras"
 msgid "Discard"
 msgstr "Descartar"
 
-#: assets/js/caja.js:5706
+#: assets/js/caja.js:5818
 msgid "Save changes"
 msgstr "Guardar cambios"
 
@@ -991,7 +991,7 @@ msgstr "Con lista para elegir (Colciudades)"
 msgid "Typed by hand"
 msgstr "Se escriben a mano"
 
-#: assets/js/caja.js:5757
+#: assets/js/caja.js:5869
 msgid "Photos"
 msgstr "Fotos"
 
@@ -1107,7 +1107,7 @@ msgstr "En vivo"
 msgid "Sell"
 msgstr "Vender"
 
-#: assets/js/caja.js:6531
+#: assets/js/caja.js:6643
 msgid "Orders"
 msgstr "Pedidos"
 
@@ -1146,7 +1146,7 @@ msgstr "Guardar"
 msgid "Sizes"
 msgstr "Tallas"
 
-#: assets/js/caja.js:5762
+#: assets/js/caja.js:5874
 msgid "Create product"
 msgstr "Crear producto"
 
@@ -1159,7 +1159,7 @@ msgstr "Producto nuevo"
 msgid "Scheduled task"
 msgstr "Tarea programada"
 
-#: assets/js/caja.js:6510
+#: assets/js/caja.js:6622
 msgid "Sale"
 msgid_plural "Sales"
 msgstr[0] "Venta"
@@ -1167,7 +1167,7 @@ msgstr[1] "Ventas"
 
 #. El motivo de un movimiento del kardex. Va con contexto porque "Sale" también es
 #. la etiqueta plural de la tarjeta de ventas del historial.
-#: includes/stock-log.php:298 assets/js/caja.js:6510
+#: includes/stock-log.php:298 assets/js/caja.js:6622
 msgctxt "stock movement reason"
 msgid "Sale"
 msgstr "Venta"
@@ -1263,7 +1263,7 @@ msgstr "Últimas entradas"
 msgid "Full inventory"
 msgstr "Inventario completo"
 
-#: assets/js/caja.js:6394
+#: assets/js/caja.js:6506
 msgid "Download as Excel"
 msgstr "Descargar en Excel"
 
@@ -1291,7 +1291,7 @@ msgstr "Los pedidos de la caja y de la página web aparecerán aquí."
 msgid "The orders you record from the register will show up here."
 msgstr "Los pedidos que registres desde la caja aparecerán aquí."
 
-#: assets/js/caja.js:6061
+#: assets/js/caja.js:6173
 msgid "New product"
 msgstr "Nuevo producto"
 
@@ -1307,11 +1307,11 @@ msgstr "Nombre o SKU"
 msgid "Search for the product"
 msgstr "Buscar el producto"
 
-#: assets/js/caja.js:6606
+#: assets/js/caja.js:6718
 msgid "Previous"
 msgstr "Anteriores"
 
-#: assets/js/caja.js:6606
+#: assets/js/caja.js:6718
 msgid "Next"
 msgstr "Siguientes"
 
@@ -1329,7 +1329,7 @@ msgstr "Cancelar"
 msgid "Fill in what you know; before creating you will see a summary to review. What you type is kept on this phone until you create it."
 msgstr "Rellena lo que sepas; antes de crear verás un resumen para revisarlo. Lo escrito se guarda en este móvil hasta que lo crees."
 
-#: assets/js/caja.js:5998
+#: assets/js/caja.js:6110
 msgid "Start over"
 msgstr "Empezar de cero"
 
@@ -1390,22 +1390,22 @@ msgstr "opcional"
 msgid "Fabric, details, how to wash it…"
 msgstr "Tela, detalles, cómo se lava…"
 
-#: assets/js/caja.js:5949
+#: assets/js/caja.js:6061
 msgid "Publish in the store now"
 msgstr "Publicar en la tienda ahora"
 
-#: assets/js/caja.js:5950
+#: assets/js/caja.js:6062
 msgid "Off: it is saved but hidden; you publish it later from Products."
 msgstr "Desactivado: queda guardado pero oculto; lo publicas después desde Productos."
 
 msgid "Today"
 msgstr "Hoy"
 
-#: assets/js/caja.js:6766
+#: assets/js/caja.js:6878
 msgid "This week"
 msgstr "Esta semana"
 
-#: assets/js/caja.js:6767
+#: assets/js/caja.js:6879
 msgid "This month"
 msgstr "Este mes"
 
@@ -1459,7 +1459,7 @@ msgid_plural "%d sizes"
 msgstr[0] "%d talla"
 msgstr[1] "%d tallas"
 
-#: assets/js/caja.js:5685
+#: assets/js/caja.js:5797
 msgid "%d color"
 msgid_plural "%d colors"
 msgstr[0] "%d color"
@@ -1501,7 +1501,7 @@ msgstr "No se ha podido conectar con la tienda (%s)."
 msgid "The search failed. Check the connection and try again."
 msgstr "No se ha podido buscar. Revisa la conexión y vuelve a intentarlo."
 
-#: assets/js/caja.js:7186
+#: assets/js/caja.js:7300
 msgid "Search what arrived by name or SKU."
 msgstr "Busca lo que ha llegado por nombre o por SKU."
 
@@ -2007,15 +2007,15 @@ msgstr "Sin tallas: talla única."
 msgid "Marked by the category. If the product does not come in all of them, tap the extra ones to remove them."
 msgstr "Marcadas por la categoría. Si el producto no viene en todas, toca las que sobran para quitarlas."
 
-#: assets/js/caja.js:5633
+#: assets/js/caja.js:5745
 msgid "Choose a category."
 msgstr "Elige una categoría."
 
-#: assets/js/caja.js:5640
+#: assets/js/caja.js:5752
 msgid "The SKU is missing."
 msgstr "Falta el SKU."
 
-#: assets/js/caja.js:5641
+#: assets/js/caja.js:5753
 msgid "That SKU is already taken."
 msgstr "Ese SKU ya está en uso."
 
@@ -2023,87 +2023,87 @@ msgstr "Ese SKU ya está en uso."
 msgid "A photo could not be uploaded: tap it to try again, or remove it."
 msgstr "Una foto no se ha podido subir: tócala para volver a intentarlo, o quítala."
 
-#: assets/js/caja.js:5654
+#: assets/js/caja.js:5766
 msgid "Wait for the photos to finish uploading."
 msgstr "Espera a que terminen de subir las fotos."
 
-#: assets/js/caja.js:5689
+#: assets/js/caja.js:5801
 msgid "One-size product"
 msgstr "Producto de talla única"
 
-#: assets/js/caja.js:5699
+#: assets/js/caja.js:5811
 msgid "from %1$s to %2$s"
 msgstr "de %1$s a %2$s"
 
-#: assets/js/caja.js:5701
+#: assets/js/caja.js:5813
 msgid "leaves %1$s (%2$d %%)"
 msgstr "deja %1$s (%2$d %%)"
 
-#: assets/js/caja.js:5706
+#: assets/js/caja.js:5818
 msgid "Review and create"
 msgstr "Revisar y crear"
 
-#: assets/js/caja.js:5725
+#: assets/js/caja.js:5837
 msgid "No photo: it will show a gray box in the store."
 msgstr "Sin foto: en la tienda saldrá con un cuadro gris."
 
-#: assets/js/caja.js:5726
+#: assets/js/caja.js:5838
 msgid "No units: it will show as out of stock."
 msgstr "Sin unidades: saldrá agotado."
 
-#: assets/js/caja.js:5728
+#: assets/js/caja.js:5840
 msgid "The price is outside what is usual: in the store it goes from %1$s to %2$s. Check the zeros."
 msgstr "El precio se sale de lo habitual: en la tienda va de %1$s a %2$s. Revisa los ceros."
 
-#: assets/js/caja.js:5729
+#: assets/js/caja.js:5841
 msgid "There is already a product called %s."
 msgstr "Ya existe un producto llamado %s."
 
-#: assets/js/caja.js:5730
+#: assets/js/caja.js:5842
 msgid "The cost is higher than the price: it would sell at a loss."
 msgstr "El coste es mayor que el precio: se vendería con pérdidas."
 
-#: assets/js/caja.js:5735
+#: assets/js/caja.js:5847
 msgid "The category marked all %d sizes. If the product does not come in all of them, go back and remove the extra ones."
 msgstr "Las %d tallas las ha marcado la categoría. Si el producto no viene en todas, vuelve y quita las que sobran."
 
-#: assets/js/caja.js:5747
+#: assets/js/caja.js:5859
 msgid "Check before creating"
 msgstr "Revisa antes de crear"
 
-#: assets/js/caja.js:5404
+#: assets/js/caja.js:5491
 msgid "no SKU"
 msgstr "sin SKU"
 
-#: assets/js/caja.js:5752
+#: assets/js/caja.js:5864
 msgid "leaves %s per unit"
 msgstr "deja %s por unidad"
 
-#: assets/js/caja.js:5752
+#: assets/js/caja.js:5864
 msgid "No cost"
 msgstr "Sin coste"
 
-#: assets/js/caja.js:5757
+#: assets/js/caja.js:5869
 msgid "No photo"
 msgstr "Sin foto"
 
-#: assets/js/caja.js:5758
+#: assets/js/caja.js:5870
 msgid "Store"
 msgstr "Tienda"
 
-#: assets/js/caja.js:5758
+#: assets/js/caja.js:5870
 msgid "It is published now"
 msgstr "Se publica ahora"
 
-#: assets/js/caja.js:5758
+#: assets/js/caja.js:5870
 msgid "It stays hidden"
 msgstr "Queda oculto"
 
-#: assets/js/caja.js:5762
+#: assets/js/caja.js:5874
 msgid "Back to review"
 msgstr "Volver a revisar"
 
-#: assets/js/caja.js:5763
+#: assets/js/caja.js:5875
 msgid "Create without a photo"
 msgstr "Crear sin foto"
 
@@ -2111,203 +2111,203 @@ msgstr "Crear sin foto"
 msgid "Back"
 msgstr "Volver"
 
-#: assets/js/caja.js:5775
+#: assets/js/caja.js:5887
 msgid "Creating a product needs a connection."
 msgstr "Para crear un producto hace falta conexión."
 
-#: assets/js/caja.js:5797
+#: assets/js/caja.js:5909
 msgid "The product will have no photo. Save it like that?"
 msgstr "El producto quedará sin foto. ¿Guardarlo así?"
 
-#: assets/js/caja.js:5781
+#: assets/js/caja.js:5893
 msgid "Yes, save it"
 msgstr "Sí, guardar"
 
-#: assets/js/caja.js:5906
+#: assets/js/caja.js:6018
 msgid "No signal. Try again when the connection is back: the photos are already uploaded."
 msgstr "Sin señal. Vuelve a intentarlo cuando vuelva la conexión: las fotos ya están subidas."
 
-#: assets/js/caja.js:5921
+#: assets/js/caja.js:6033
 msgid "It is already in the store"
 msgstr "Ya está en la tienda"
 
-#: assets/js/caja.js:5921
+#: assets/js/caja.js:6033
 msgid "Saved hidden, not published"
 msgstr "Guardado oculto, sin publicar"
 
-#: assets/js/caja.js:5921
+#: assets/js/caja.js:6033
 msgid "Fix something"
 msgstr "Corregir algo"
 
-#: assets/js/caja.js:5921
+#: assets/js/caja.js:6033
 msgid "Create another"
 msgstr "Crear otro"
 
-#: assets/js/caja.js:6273
+#: assets/js/caja.js:6385
 msgid "Saved"
 msgstr "Guardado"
 
-#: assets/js/caja.js:6273
+#: assets/js/caja.js:6385
 msgid "published"
 msgstr "publicado"
 
-#: assets/js/caja.js:6256
+#: assets/js/caja.js:6368
 msgid "Published in the store"
 msgstr "Publicado en la tienda"
 
-#: assets/js/caja.js:6257
+#: assets/js/caja.js:6369
 msgid "Off: it stays hidden, not shown and not sold."
 msgstr "Desactivado: queda oculto, ni se ve ni se vende."
 
-#: assets/js/caja.js:5996
+#: assets/js/caja.js:6108
 msgid "one with no name yet"
 msgstr "uno sin nombre todavía"
 
-#: assets/js/caja.js:5998
+#: assets/js/caja.js:6110
 msgid "You have a product half done: %s. Carry on with it?"
 msgstr "Tienes un producto a medias: %s. ¿Seguir con él?"
 
-#: assets/js/caja.js:5998
+#: assets/js/caja.js:6110
 msgid "Carry on"
 msgstr "Seguir"
 
-#: assets/js/caja.js:6031
+#: assets/js/caja.js:6143
 msgid "The photos of that draft were already deleted because of the time passed: upload them again."
 msgstr "Las fotos de ese borrador ya se han borrado por el tiempo que ha pasado: vuelve a subirlas."
 
-#: assets/js/caja.js:6034
+#: assets/js/caja.js:6146
 msgid "Start over? What you typed is erased."
 msgstr "¿Empezar de cero? Se borra lo escrito."
 
-#: assets/js/caja.js:6141
+#: assets/js/caja.js:5478
 msgid "Nothing matches. Try one word or the SKU."
 msgstr "No hay nada que coincida. Prueba con una palabra o con el SKU."
 
-#: assets/js/caja.js:6141
+#: assets/js/caja.js:6253
 msgid "The store has no products."
 msgstr "La tienda no tiene productos."
 
-#: assets/js/caja.js:6249
+#: assets/js/caja.js:6361
 msgid "The SKU is only changed in WooCommerce."
 msgstr "El SKU solo se cambia en WooCommerce."
 
-#: assets/js/caja.js:6249
+#: assets/js/caja.js:6361
 msgid "No SKU."
 msgstr "Sin SKU."
 
-#: assets/js/caja.js:6259
+#: assets/js/caja.js:6371
 msgid "Editing %1$s%2$s (%3$s)"
 msgstr "Editando %1$s%2$s (%3$s)"
 
-#: assets/js/caja.js:6260
+#: assets/js/caja.js:6372
 msgid "The sizes have different prices (from %1$s to %2$s): if you type a price, it goes to all of them."
 msgstr "Las tallas tienen precios distintos (de %1$s a %2$s): si escribes un precio, se pone a todas."
 
-#: assets/js/caja.js:6260
+#: assets/js/caja.js:6372
 msgid "Changes are saved with the button below."
 msgstr "Los cambios se guardan con el botón de abajo."
 
-#: assets/js/caja.js:6262
+#: assets/js/caja.js:6374
 msgid "It opens in another tab"
 msgstr "Se abre en otra pestaña"
 
-#: assets/js/caja.js:6262
+#: assets/js/caja.js:6374
 msgid "It is hidden: you see it because you are signed in, the customer does not"
 msgstr "Está oculto: lo ves tú porque estás conectado; el cliente no"
 
-#: assets/js/caja.js:6374
+#: assets/js/caja.js:6486
 msgid "Sun"
 msgstr "dom"
 
-#: assets/js/caja.js:6374
+#: assets/js/caja.js:6486
 msgid "Mon"
 msgstr "lun"
 
-#: assets/js/caja.js:6374
+#: assets/js/caja.js:6486
 msgid "Tue"
 msgstr "mar"
 
-#: assets/js/caja.js:6374
+#: assets/js/caja.js:6486
 msgid "Wed"
 msgstr "mié"
 
-#: assets/js/caja.js:6374
+#: assets/js/caja.js:6486
 msgid "Thu"
 msgstr "jue"
 
-#: assets/js/caja.js:6374
+#: assets/js/caja.js:6486
 msgid "Fri"
 msgstr "vie"
 
-#: assets/js/caja.js:6374
+#: assets/js/caja.js:6486
 msgid "Sat"
 msgstr "sáb"
 
-#: assets/js/caja.js:6381
+#: assets/js/caja.js:6493
 msgid "for today, %s"
 msgstr "de hoy, %s"
 
-#: assets/js/caja.js:6381
+#: assets/js/caja.js:6493
 msgid "for %s"
 msgstr "del %s"
 
-#: assets/js/caja.js:6423
+#: assets/js/caja.js:6535
 msgid "No signal: the history is read from the store."
 msgstr "Sin señal: el historial se lee de la tienda."
 
-#: assets/js/caja.js:6451
+#: assets/js/caja.js:6563
 msgid "pays on delivery"
 msgstr "paga al recibir"
 
-#: assets/js/caja.js:6503
+#: assets/js/caja.js:6615
 msgid "Your sales"
 msgstr "Tus ventas"
 
-#: assets/js/caja.js:6510
+#: assets/js/caja.js:6622
 msgid "Per sale"
 msgstr "Por venta"
 
-#: assets/js/caja.js:6513
+#: assets/js/caja.js:6625
 msgid "Not paid yet (%d)"
 msgstr "Sin pagar aún (%d)"
 
-#: assets/js/caja.js:6523
+#: assets/js/caja.js:6635
 msgid "The cost is set in Products, or loaded all at once from the inventory Excel in Inventory."
 msgstr "El coste se pone en Productos, o se sube de una vez con el Excel del inventario en Inventario."
 
-#: assets/js/caja.js:6525
+#: assets/js/caja.js:6637
 msgid "By channel"
 msgstr "Por canal"
 
-#: assets/js/caja.js:6525
+#: assets/js/caja.js:6637
 msgid "By payment method"
 msgstr "Por forma de pago"
 
-#: assets/js/caja.js:6525
+#: assets/js/caja.js:6637
 msgid "By salesperson"
 msgstr "Por vendedor"
 
-#: assets/js/caja.js:6528
+#: assets/js/caja.js:6640
 msgid "By day"
 msgstr "Por día"
 
-#: assets/js/caja.js:6531
+#: assets/js/caja.js:6643
 msgid "the latest %d"
 msgstr "los últimos %d"
 
-#: assets/js/caja.js:6532
+#: assets/js/caja.js:6644
 msgid "Nothing in this period."
 msgstr "Nada en este periodo."
 
-#: assets/js/caja.js:6541
+#: assets/js/caja.js:6653
 msgid "The cash"
 msgstr "La caja"
 
-#: assets/js/caja.js:6546
+#: assets/js/caja.js:6658
 msgid "To collect on delivery"
 msgstr "Por cobrar al entregar"
 
-#: assets/js/caja.js:6550
+#: assets/js/caja.js:6662
 msgid "Collected by payment method"
 msgstr "Cobrado por forma de pago"
 
@@ -2315,31 +2315,31 @@ msgstr "Cobrado por forma de pago"
 msgid "All"
 msgstr "Todos"
 
-#: assets/js/caja.js:6579
+#: assets/js/caja.js:6691
 msgid "Stock entries"
 msgstr "Entradas"
 
-#: assets/js/caja.js:6579 assets/js/ticket.js:106
+#: assets/js/caja.js:6691 assets/js/ticket.js:106
 msgid "Returned"
 msgstr "Devueltos"
 
-#: assets/js/caja.js:6579
+#: assets/js/caja.js:6691
 msgid "Adjustments"
 msgstr "Ajustes"
 
-#: assets/js/caja.js:6586
+#: assets/js/caja.js:6698
 msgid "in"
 msgstr "entradas"
 
-#: assets/js/caja.js:6586
+#: assets/js/caja.js:6698
 msgid "out"
 msgstr "salidas"
 
-#: assets/js/caja.js:6587
+#: assets/js/caja.js:6699
 msgid "No movements in this period. Every sale, stock entry, cancellation and stock change is kept here, with its reason and who did it."
 msgstr "Sin movimientos en este periodo. Aquí queda cada venta, entrada, anulación y cambio de existencias, con su motivo y quién lo hizo."
 
-#: assets/js/caja.js:6135
+#: assets/js/caja.js:6247
 msgid "%1$s-%2$s of %3$s"
 msgstr "%1$s-%2$s de %3$s"
 
@@ -2347,11 +2347,11 @@ msgstr "%1$s-%2$s de %3$s"
 msgid "Uploading…"
 msgstr "Subiendo…"
 
-#: assets/js/caja.js:6710
+#: assets/js/caja.js:6822
 msgid "Costs loaded"
 msgstr "Costes importados"
 
-#: assets/js/caja.js:6713
+#: assets/js/caja.js:6825
 msgid "No signal: the file could not be uploaded."
 msgstr "Sin señal: no se ha podido subir el archivo."
 
@@ -2425,7 +2425,7 @@ msgid_plural "%d records kept on this phone"
 msgstr[0] "%d registro guardado en el móvil"
 msgstr[1] "%d registros guardados en el móvil"
 
-#: assets/js/caja.js:5688
+#: assets/js/caja.js:5800
 msgid "%d variation"
 msgid_plural "%d variations"
 msgstr[0] "%d variación"
@@ -2437,61 +2437,61 @@ msgid_plural "%d photos"
 msgstr[0] "%d foto"
 msgstr[1] "%d fotos"
 
-#: assets/js/caja.js:6439 assets/js/mostrador.js:633 assets/js/ticket.js:120
+#: assets/js/caja.js:6551 assets/js/mostrador.js:633 assets/js/ticket.js:120
 msgid "%d sale"
 msgid_plural "%d sales"
 msgstr[0] "%d venta"
 msgstr[1] "%d ventas"
 
-#: assets/js/caja.js:6510
+#: assets/js/caja.js:6622
 msgid "Unit"
 msgid_plural "Units"
 msgstr[0] "Unidad"
 msgstr[1] "Unidades"
 
-#: assets/js/caja.js:6523
+#: assets/js/caja.js:6635
 msgid "%d sale does not have the cost of all its products, so it does not count towards the profit."
 msgid_plural "%d sales do not have the cost of all their products, so they do not count towards the profit."
 msgstr[0] "%d venta no tiene el coste de todos sus productos y no cuenta para el beneficio."
 msgstr[1] "%d ventas no tienen el coste de todos sus productos y no cuentan para el beneficio."
 
-#: assets/js/caja.js:6549
+#: assets/js/caja.js:6661
 msgid "%d sale without a complete cost does not count towards the profit."
 msgid_plural "%d sales without a complete cost do not count towards the profit."
 msgstr[0] "%d venta sin coste completo no cuenta para el beneficio."
 msgstr[1] "%d ventas sin coste completo no cuentan para el beneficio."
 
-#: assets/js/caja.js:6586
+#: assets/js/caja.js:6698
 msgid "%d movement"
 msgid_plural "%d movements"
 msgstr[0] "%d movimiento"
 msgstr[1] "%d movimientos"
 
-#: assets/js/caja.js:6706
+#: assets/js/caja.js:6818
 msgid "%d cost changed"
 msgid_plural "%d costs changed"
 msgstr[0] "%d coste cambiado"
 msgstr[1] "%d costes cambiados"
 
-#: assets/js/caja.js:6706
+#: assets/js/caja.js:6818
 msgid "out of %d row."
 msgid_plural "out of %d rows."
 msgstr[0] "de %d fila."
 msgstr[1] "de %d filas."
 
-#: assets/js/caja.js:6707
+#: assets/js/caja.js:6819
 msgid "%d was already the same."
 msgid_plural "%d were already the same."
 msgstr[0] "%d ya estaba igual."
 msgstr[1] "%d ya estaban igual."
 
-#: assets/js/caja.js:6708
+#: assets/js/caja.js:6820
 msgid "%d row with no cost (skipped)."
 msgid_plural "%d rows with no cost (skipped)."
 msgstr[0] "%d fila sin coste (se omite)."
 msgstr[1] "%d filas sin coste (se omiten)."
 
-#: assets/js/caja.js:6709
+#: assets/js/caja.js:6821
 msgid "%d SKU is not in the store"
 msgid_plural "%d SKUs are not in the store"
 msgstr[0] "%d SKU no está en la tienda"
@@ -2550,7 +2550,7 @@ msgstr "Pérdida"
 msgid "Losses noted on the sales"
 msgstr "Pérdidas anotadas en las ventas"
 
-#: includes/history.php assets/js/caja.js:6464
+#: includes/history.php assets/js/caja.js:6576
 msgid "Losses"
 msgstr "Pérdidas"
 
@@ -2618,7 +2618,7 @@ msgstr "Pérdida anotada."
 msgid "Loss removed."
 msgstr "Pérdida quitada."
 
-#: assets/js/caja.js:6464
+#: assets/js/caja.js:6576
 msgid "Loss on %d sale"
 msgid_plural "Losses on %d sales"
 msgstr[0] "Pérdida en %d venta"
@@ -2685,23 +2685,23 @@ msgstr "l j \\d\\e F"
 msgid "Best sellers of the last 30 days"
 msgstr "Lo más vendido en los últimos 30 días"
 
-#: assets/js/caja.js:6757
+#: assets/js/caja.js:6869
 msgid "Refresh"
 msgstr "Actualizar"
 
-#: assets/js/caja.js:6739
+#: assets/js/caja.js:6851
 msgid "No signal: the dashboard reads from the shop."
 msgstr "Sin señal: el Escritorio lee de la tienda."
 
-#: assets/js/caja.js:6760
+#: assets/js/caja.js:6872
 msgid "Sold today"
 msgstr "Vendido hoy"
 
-#: assets/js/caja.js:6760
+#: assets/js/caja.js:6872
 msgid "yesterday %s"
 msgstr "ayer %s"
 
-#: assets/js/caja.js:6761
+#: assets/js/caja.js:6873
 msgid "Profit today"
 msgstr "Beneficio de hoy"
 
@@ -2709,59 +2709,59 @@ msgstr "Beneficio de hoy"
 msgid "%d %% margin"
 msgstr "%d %% de margen"
 
-#: assets/js/caja.js:6761
+#: assets/js/caja.js:6873
 msgid "%d sale with no cost"
 msgid_plural "%d sales with no cost"
 msgstr[0] "%d venta sin coste"
 msgstr[1] "%d ventas sin coste"
 
-#: assets/js/caja.js:6761
+#: assets/js/caja.js:6873
 msgid "losses %s"
 msgstr "pérdidas %s"
 
-#: assets/js/caja.js:6753
+#: assets/js/caja.js:6865
 msgid "cash on delivery %1$s (%2$d) · layaway %3$s (%4$d)"
 msgstr "contra reembolso %1$s (%2$d) · apartados %3$s (%4$d)"
 
-#: assets/js/caja.js:6766
+#: assets/js/caja.js:6878
 msgid "last week at this point: %s"
 msgstr "la semana pasada a esta altura: %s"
 
-#: assets/js/caja.js:6767
+#: assets/js/caja.js:6879
 msgid "last month at this point: %s"
 msgstr "el mes pasado a esta altura: %s"
 
-#: assets/js/caja.js:6821
+#: assets/js/caja.js:6933
 msgid "sold in the last %d days"
 msgstr "vendido en los últimos %d días"
 
-#: assets/js/caja.js:6822
+#: assets/js/caja.js:6934
 msgid "%s a day"
 msgstr "%s al día"
 
-#: assets/js/caja.js:6823
+#: assets/js/caja.js:6935
 msgid "%d day"
 msgid_plural "%d days"
 msgstr[0] "%d día"
 msgstr[1] "%d días"
 
-#: assets/js/caja.js:6772
+#: assets/js/caja.js:6884
 msgid "Best sellers"
 msgstr "Lo más vendido"
 
-#: assets/js/caja.js:6772
+#: assets/js/caja.js:6884
 msgid "last 30 days"
 msgstr "últimos 30 días"
 
-#: assets/js/caja.js:6773
+#: assets/js/caja.js:6885
 msgid "No sales in the last 30 days."
 msgstr "Sin ventas en los últimos 30 días."
 
-#: assets/js/caja.js:6774
+#: assets/js/caja.js:6886
 msgid "Collected today"
 msgstr "Cobrado hoy"
 
-#: assets/js/caja.js:6775
+#: assets/js/caja.js:6887
 msgid "Nothing collected yet today."
 msgstr "Hoy todavía no ha entrado nada."
 
@@ -2769,41 +2769,41 @@ msgstr "Hoy todavía no ha entrado nada."
 msgid "On the way"
 msgstr "En camino"
 
-#: assets/js/caja.js:6787
+#: assets/js/caja.js:6899
 msgid "Payments to confirm"
 msgstr "Pagos por confirmar"
 
-#: assets/js/caja.js:6787
+#: assets/js/caja.js:6899
 msgid "Website orders unpaid"
 msgstr "De la web sin pagar"
 
-#: assets/js/caja.js:6788
+#: assets/js/caja.js:6900
 msgid "Orders to handle"
 msgstr "Pedidos por atender"
 
-#: assets/js/caja.js:6789
+#: assets/js/caja.js:6901
 msgid "Nothing pending."
 msgstr "Nada pendiente."
 
-#: assets/js/caja.js:6790
+#: assets/js/caja.js:6902
 msgid "Units in stock"
 msgstr "Unidades en existencia"
 
-#: assets/js/caja.js:6790
+#: assets/js/caja.js:6902
 msgid "Products out of stock"
 msgstr "Productos agotados"
 
-#: templates/caja.php assets/js/caja.js:5506
+#: templates/caja.php assets/js/caja.js:5618
 msgid "Shared units"
 msgstr "Unidades compartidas"
 
-#: assets/js/caja.js:5522
+#: assets/js/caja.js:5634
 msgid "%s takes these units."
 msgid_plural "%s share these units: when one of them sells, they all go down."
 msgstr[0] "%s usa estas unidades."
 msgstr[1] "%s comparten estas unidades: al venderse una, bajan para todas."
 
-#: assets/js/caja.js:5615
+#: assets/js/caja.js:5727
 msgid "and %d more"
 msgstr "y %d más"
 
@@ -2811,13 +2811,13 @@ msgstr "y %d más"
 msgid "%1$s and %2$s"
 msgstr "%1$s y %2$s"
 
-#: assets/js/caja.js:5741
+#: assets/js/caja.js:5853
 msgid "%1$d shared unit between %2$d sizes"
 msgid_plural "%1$d shared units between %2$d sizes"
 msgstr[0] "%1$d unidad compartida entre %2$d tallas"
 msgstr[1] "%1$d unidades compartidas entre %2$d tallas"
 
-#: assets/js/caja.js:5744
+#: assets/js/caja.js:5856
 msgid "shared"
 msgstr "compartidas"
 
@@ -2837,50 +2837,50 @@ msgstr "%1$d para todas las tallas %2$s"
 msgid "%s: units shared among their sizes"
 msgstr "%s: unidades compartidas entre sus tallas"
 
-#: assets/js/caja.js:5530
+#: assets/js/caja.js:5642
 msgid "Each colour keeps its own shared units: selling a size only lowers the units of its colour."
 msgstr "Cada color lleva sus propias unidades compartidas: vender una talla solo baja las de su color."
 
-#: assets/js/caja.js:5532
+#: assets/js/caja.js:5644
 msgid "These sizes used to share one total for every colour (%d). From now on each colour keeps its own: check the numbers before saving."
 msgstr "Estas tallas compartían un solo total para todos los colores (%d). Desde ahora cada color lleva el suyo: revisa las cifras antes de guardar."
 
-#: assets/js/caja.js:5499
+#: assets/js/caja.js:5611
 msgid "Shares"
 msgstr "Comparte"
 
-#: assets/js/caja.js:5490
+#: assets/js/caja.js:5602
 msgid "All sizes share"
 msgstr "Todas las tallas comparten"
 
-#: assets/js/caja.js:5529
+#: assets/js/caja.js:5641
 msgid "Do several sizes sell from the same units? Choose “Shares” on each one and write how many there are for all of them."
 msgstr "¿Varias tallas se venden de las mismas unidades? Elige «Comparte» en cada una y escribe cuántas hay entre todas."
 
 msgid "Does not share"
 msgstr "No comparte"
 
-#: assets/js/caja.js:5499
+#: assets/js/caja.js:5611
 msgid "Shares (group %d)"
 msgstr "Comparte (grupo %d)"
 
-#: assets/js/caja.js:5500
+#: assets/js/caja.js:5612
 msgid "Shares, another group"
 msgstr "Comparte, otro grupo"
 
-#: assets/js/caja.js:5512
+#: assets/js/caja.js:5624
 msgid "Shared units · group %d"
 msgstr "Unidades compartidas · grupo %d"
 
-#: assets/js/caja.js:5741
+#: assets/js/caja.js:5853
 msgid "(group %d)"
 msgstr "(grupo %d)"
 
-#: assets/js/caja.js:5744
+#: assets/js/caja.js:5856
 msgid "shared (group %d)"
 msgstr "compartidas (grupo %d)"
 
-#: assets/js/caja.js:5531
+#: assets/js/caja.js:5643
 msgid "Each group keeps its own units too: selling a size only lowers the units of its group."
 msgstr "Cada grupo lleva también sus propias unidades: vender una talla solo baja las de su grupo."
 
@@ -2912,11 +2912,11 @@ msgstr "Sin señal: no se han podido cargar más productos."
 msgid "There are no products yet."
 msgstr "Todavía no hay productos."
 
-#: assets/js/caja.js:6585
+#: assets/js/caja.js:6697
 msgid "Only this product"
 msgstr "Solo este producto"
 
-#: assets/js/caja.js:6585
+#: assets/js/caja.js:6697
 msgid "See them all"
 msgstr "Ver todos"
 
@@ -3532,15 +3532,15 @@ msgstr "Toca un grupo y elige la categoría. Puedes marcar más de una."
 msgid "The sizes of this product do not all weigh or measure the same. Leave it empty to keep them as they are; what you type here goes to all of them."
 msgstr "Las tallas de este producto no pesan o miden todas lo mismo. Déjalo vacío para que sigan como están; lo que escribas aquí va a todas."
 
-#: assets/js/caja.js:5651
+#: assets/js/caja.js:5763
 msgid "Enter the three measures (length, width and height), or leave them empty."
 msgstr "Escribe las tres medidas (largo, ancho y alto), o déjalas vacías."
 
-#: assets/js/caja.js:5732
+#: assets/js/caja.js:5844
 msgid "No weight: the shipping by weight will charge it as if it weighed nothing."
 msgstr "Sin peso: el envío por peso lo cobrará como si no pesara nada."
 
-#: assets/js/caja.js:5756
+#: assets/js/caja.js:5868
 msgid "No weight or size"
 msgstr "Sin peso ni medidas"
 
@@ -3754,7 +3754,7 @@ msgstr "talla real %s"
 msgid "Keep searching"
 msgstr "Seguir buscando"
 
-#: assets/js/caja.js:7082
+#: assets/js/caja.js:7196
 msgid "Empty all"
 msgstr "Vaciar todo"
 
@@ -3777,55 +3777,55 @@ msgstr "Ver el pedido"
 msgid "Review and save"
 msgstr "Revisar y guardar"
 
-#: assets/js/caja.js:7082
+#: assets/js/caja.js:7196
 msgid "Empty the order? The products and the customer details are removed."
 msgstr "¿Vaciar el pedido? Se quitan los productos y los datos del cliente."
 
-#: assets/js/caja.js:6087
+#: assets/js/caja.js:6199
 msgid "You have unsaved changes"
 msgstr "Tienes cambios sin guardar"
 
-#: assets/js/caja.js:6087
+#: assets/js/caja.js:6199
 msgid "Leave the new product?"
 msgstr "¿Dejar el producto nuevo?"
 
-#: assets/js/caja.js:6088
+#: assets/js/caja.js:6200
 msgid "If you leave now, the changes you made to this product are lost."
 msgstr "Si sales ahora, se pierden los cambios que has hecho en este producto."
 
-#: assets/js/caja.js:6088
+#: assets/js/caja.js:6200
 msgid "What you typed stays on this phone: when you tap New product again you can carry on with it."
 msgstr "Lo que has escrito se queda en este móvil: al tocar Nuevo producto otra vez puedes seguir con él."
 
-#: assets/js/caja.js:6089
+#: assets/js/caja.js:6201
 msgid "Discard changes"
 msgstr "Descartar cambios"
 
-#: assets/js/caja.js:6089
+#: assets/js/caja.js:6201
 msgid "Keep editing"
 msgstr "Seguir editando"
 
-#: assets/js/caja.js:6090
+#: assets/js/caja.js:6202
 msgid "Keep it for later"
 msgstr "Dejarlo para después"
 
-#: assets/js/caja.js:6090
+#: assets/js/caja.js:6202
 msgid "Discard it"
 msgstr "Descartarlo"
 
-#: assets/js/caja.js:6348
+#: assets/js/caja.js:6460
 msgid "You have unsaved changes in the product that is open. Discard them and open the other one?"
 msgstr "Tienes cambios sin guardar en el producto que está abierto. ¿Descartarlos y abrir el otro?"
 
-#: assets/js/caja.js:6348
+#: assets/js/caja.js:6460
 msgid "You have a new product half done. It stays on this phone; open the other one?"
 msgstr "Tienes un producto nuevo a medias. Se queda en este móvil; ¿abrir el otro?"
 
-#: assets/js/caja.js:6348
+#: assets/js/caja.js:6460
 msgid "Yes, open it"
 msgstr "Sí, abrirlo"
 
-#: assets/js/caja.js:7085
+#: assets/js/caja.js:7199
 msgid "Empty all? The %d unit you added is removed. The stock does not change."
 msgid_plural "Empty all? The %d units you added are removed. The stock does not change."
 msgstr[0] "¿Vaciar todo? Se quita la %d unidad que has añadido. El inventario no cambia."
@@ -4563,11 +4563,11 @@ msgstr "El descuento puede ser como mucho el %d%% de la venta."
 msgid "Count all the cash in the drawer, float included, and write the total. You will see whether it matches when you close."
 msgstr "Cuenta todo el efectivo del cajón, con el fondo, y escribe el total. Al cerrar verás si cuadra."
 
-#: assets/js/caja.js:5449
+#: assets/js/caja.js:5561
 msgid "Own units"
 msgstr "Unidades propias"
 
-#: assets/js/caja.js:5449
+#: assets/js/caja.js:5561
 msgid "Not offered"
 msgstr "No se ofrece"
 
@@ -4612,7 +4612,7 @@ msgstr "Ajuste"
 msgid "Only administrators and shop managers can adjust a balance."
 msgstr "Solo los administradores y los gestores de la tienda pueden ajustar un saldo."
 
-#: assets/js/caja.js:6676
+#: assets/js/caja.js:6788
 msgid "Write the customer’s phone number."
 msgstr "Escribe el teléfono del cliente."
 
@@ -4620,7 +4620,7 @@ msgstr "Escribe el teléfono del cliente."
 msgid "Write the amount."
 msgstr "Escribe el importe."
 
-#: assets/js/caja.js:6674
+#: assets/js/caja.js:6786
 msgid "Write why: it stays in the history."
 msgstr "Escribe el motivo: queda en el historial."
 
@@ -4836,47 +4836,47 @@ msgstr "%1$s recibe %2$s de saldo a favor. Su saldo ahora es %3$s."
 msgid "The shop keeps %s as the exchange fee."
 msgstr "La tienda se queda %s como cargo por cambio."
 
-#: assets/js/caja.js:6517
+#: assets/js/caja.js:6629
 msgid "%s was given back in money and is already taken off."
 msgstr "Se devolvieron %s en dinero y ya están descontados."
 
-#: assets/js/caja.js:6519
+#: assets/js/caja.js:6631
 msgid "It includes %s in deposits to store credit."
 msgstr "Incluye %s en anticipos al saldo a favor."
 
-#: assets/js/caja.js:6520
+#: assets/js/caja.js:6632
 msgid "%s was paid with store credit: it does not add up here, it already counted when the money came in."
 msgstr "Se pagaron %s con saldo a favor: no suman aquí, ya contaron cuando entró el dinero."
 
-#: assets/js/caja.js:6626
+#: assets/js/caja.js:6738
 msgid "Name or phone"
 msgstr "Nombre o teléfono"
 
-#: assets/js/caja.js:6626
+#: assets/js/caja.js:6738
 msgid "Search customers"
 msgstr "Buscar clientes"
 
-#: assets/js/caja.js:6626
+#: assets/js/caja.js:6738
 msgid "Load a balance"
 msgstr "Cargar un saldo"
 
-#: assets/js/caja.js:6630
+#: assets/js/caja.js:6742
 msgid "Owed in store credit"
 msgstr "Saldo a favor por usar"
 
-#: assets/js/caja.js:6630
+#: assets/js/caja.js:6742
 msgid "Deposits and exchanges that customers have not used yet. Each one counted as a sale when the money came in; when it is used, it does not count again."
 msgstr "Anticipos y cambios que los clientes todavía no han usado. Cada uno contó como venta cuando entró el dinero; cuando se usa, no vuelve a contar."
 
-#: assets/js/caja.js:6632
+#: assets/js/caja.js:6744
 msgid "No customer matches."
 msgstr "Ningún cliente coincide."
 
-#: assets/js/caja.js:6632
+#: assets/js/caja.js:6744
 msgid "No store credit yet. It appears when you take a deposit (Sell, Without a product) or return pieces to store credit from an order."
 msgstr "Todavía no hay saldos a favor. Aparecen al recibir un anticipo (Vender, Sin producto) o al devolver prendas al saldo a favor desde un pedido."
 
-#: assets/js/caja.js:6633
+#: assets/js/caja.js:6745
 msgid "last change %s"
 msgstr "último movimiento: %s"
 
@@ -4887,31 +4887,31 @@ msgstr "Importe"
 msgid "Balance"
 msgstr "Saldo"
 
-#: assets/js/caja.js:6655
+#: assets/js/caja.js:6767
 msgid "Adjust"
 msgstr "Ajustar"
 
-#: assets/js/caja.js:6662
+#: assets/js/caja.js:6774
 msgid "Adjust the balance of %s"
 msgstr "Ajustar el saldo de %s"
 
-#: assets/js/caja.js:6662
+#: assets/js/caja.js:6774
 msgid "Balance now: %s. Write a negative amount to lower it."
 msgstr "Saldo ahora: %s. Escribe un importe negativo para bajarlo."
 
-#: assets/js/caja.js:6662
+#: assets/js/caja.js:6774
 msgid "For a balance you kept somewhere else (a spreadsheet, a notebook). It does not count as a sale: that money already came in."
 msgstr "Para un saldo que llevabas en otro sitio (una hoja de cálculo, una libreta). No cuenta como venta: ese dinero ya entró."
 
-#: assets/js/caja.js:6664
+#: assets/js/caja.js:6776
 msgid "Correction"
 msgstr "Corrección"
 
-#: assets/js/caja.js:6664
+#: assets/js/caja.js:6776
 msgid "Balance carried over from the spreadsheet"
 msgstr "Saldo que venía de la hoja de cálculo"
 
-#: assets/js/caja.js:6682
+#: assets/js/caja.js:6794
 msgid "Saved. The balance is now %s."
 msgstr "Guardado. El saldo ahora es %s."
 
@@ -4955,13 +4955,13 @@ msgid_plural "%1$d pieces, money back: %2$s"
 msgstr[0] "%1$d prenda, devuelto en dinero: %2$s"
 msgstr[1] "%1$d prendas, devuelto en dinero: %2$s"
 
-#: assets/js/caja.js:6547
+#: assets/js/caja.js:6659
 msgid "%1$s went out in %2$d return, on the day it was given back and by the payment method it went out with."
 msgid_plural "%1$s went out in %2$d returns, on the day they were given back and by the payment method they went out with."
 msgstr[0] "Salieron %1$s en %2$d devolución, el día que se devolvió y por la forma de pago con que salió."
 msgstr[1] "Salieron %1$s en %2$d devoluciones, el día que se devolvieron y por la forma de pago con que salieron."
 
-#: assets/js/caja.js:6630
+#: assets/js/caja.js:6742
 msgid "%d customer with a balance"
 msgid_plural "%d customers with a balance"
 msgstr[0] "%d cliente con saldo"
@@ -4970,7 +4970,7 @@ msgstr[1] "%d clientes con saldo"
 msgid "Order #%s was returned in full"
 msgstr "El pedido #%s se ha devuelto entero"
 
-#: assets/js/caja.js:6652
+#: assets/js/caja.js:6764
 msgid "balance %s"
 msgstr "saldo %s"
 
@@ -5186,23 +5186,23 @@ msgstr "Se devuelven los anticipos de este apartado. El saldo a favor que el cli
 msgid "Give the money back"
 msgstr "Devolverle el dinero"
 
-#: assets/js/caja.js:6779
+#: assets/js/caja.js:6891
 msgid "Layaways due soon"
 msgstr "Apartados que vencen pronto"
 
-#: assets/js/caja.js:6782
+#: assets/js/caja.js:6894
 msgid "in %d h"
 msgstr "en %d h"
 
-#: assets/js/caja.js:6783
+#: assets/js/caja.js:6895
 msgid "deposited %s"
 msgstr "anticipo %s"
 
-#: assets/js/caja.js:6783
+#: assets/js/caja.js:6895
 msgid "no deposit"
 msgstr "sin anticipo"
 
-#: assets/js/caja.js:6784
+#: assets/js/caja.js:6896
 msgid "left %s"
 msgstr "falta %s"
 
@@ -5343,11 +5343,11 @@ msgstr "Prenda: %s"
 msgid "%s in the group"
 msgstr "%s en el grupo"
 
-#: assets/js/caja.js:5602
+#: assets/js/caja.js:5714
 msgid "A single actual size: all the units are of that size."
 msgstr "Una sola talla real: todas las unidades son de esa talla."
 
-#: assets/js/caja.js:5603
+#: assets/js/caja.js:5715
 msgid "Not split yet: write how many pieces carry each size on their tag."
 msgstr "Sin repartir: escribe cuántas prendas llevan cada talla en la etiqueta."
 
@@ -5355,11 +5355,11 @@ msgstr "Sin repartir: escribe cuántas prendas llevan cada talla en la etiqueta.
 msgid "Piece"
 msgstr "Prenda"
 
-#: assets/js/caja.js:5514
+#: assets/js/caja.js:5626
 msgid "Pieces by actual size"
 msgstr "Prendas por talla real"
 
-#: assets/js/caja.js:5518
+#: assets/js/caja.js:5630
 #, javascript-format
 msgid "Pieces with the %s tag"
 msgstr "Prendas con etiqueta %s"
@@ -5377,12 +5377,12 @@ msgstr "Etiqueta"
 msgid "Tag: %s"
 msgstr "Etiqueta: %s"
 
-#: assets/js/caja.js:5605
+#: assets/js/caja.js:5717
 #, javascript-format
 msgid "They add up to %1$d and the group has %2$d. Check the numbers."
 msgstr "Suman %1$d y el grupo tiene %2$d. Revisa los números."
 
-#: assets/js/caja.js:5607
+#: assets/js/caja.js:5719
 #, javascript-format
 msgid "They add up to %d, the units of the group."
 msgstr "Suman %d, las unidades del grupo."
@@ -5391,7 +5391,7 @@ msgstr "Suman %d, las unidades del grupo."
 msgid "Which piece leaves"
 msgstr "Qué prenda sale"
 
-#: assets/js/caja.js:5602
+#: assets/js/caja.js:5714
 msgid "Write how many pieces carry each size on their tag."
 msgstr "Escribe cuántas prendas llevan cada talla en la etiqueta."
 
@@ -5414,14 +5414,14 @@ msgid_plural "%1$d with tag %2$s"
 msgstr[0] "%1$d con etiqueta %2$s"
 msgstr[1] "%1$d con etiqueta %2$s"
 
-#: assets/js/caja.js:5734
+#: assets/js/caja.js:5846
 #, javascript-format
 msgid "%d group of shared sizes is not split by actual size, or does not add up: the register will not know which piece leaves."
 msgid_plural "%d groups of shared sizes are not split by actual size, or do not add up: the register will not know which piece leaves."
 msgstr[0] "%d grupo de tallas compartidas está sin repartir por talla real, o no cuadra: la caja no sabrá qué prenda sale."
 msgstr[1] "%d grupos de tallas compartidas están sin repartir por talla real, o no cuadran: la caja no sabrá qué prenda sale."
 
-#: assets/js/caja.js:5901
+#: assets/js/caja.js:6013
 #, javascript-format
 msgid "Saved. %d group of shared sizes is not split by actual size, or does not add up."
 msgid_plural "Saved. %d groups of shared sizes are not split by actual size, or do not add up."
@@ -5844,7 +5844,7 @@ msgstr "Esa opción ya está en el producto."
 msgid "The attribute %1$s could not be created: %2$s"
 msgstr "No se ha podido crear el atributo %1$s: %2$s"
 
-#: assets/js/caja.js:5735
+#: assets/js/caja.js:5847
 msgid "The category marked %1$d values of %2$s. If the product does not come in all of them, go back and remove the extra ones."
 msgstr "La categoría ha marcado %1$d valores de %2$s. Si el producto no viene en todos, vuelve y quita los que sobran."
 
@@ -5892,7 +5892,7 @@ msgid_plural "%d values"
 msgstr[0] "%d valor"
 msgstr[1] "%d valores"
 
-#: assets/js/caja.js:5781
+#: assets/js/caja.js:5893
 msgid "The units it already has go to %s. Adding this option can only be undone in WooCommerce. Save the changes?"
 msgstr "Las unidades que ya tiene pasan a %s. Añadir esta opción solo se deshace en WooCommerce. ¿Guardar los cambios?"
 
@@ -6004,7 +6004,7 @@ msgstr "Elige por qué se dan de baja."
 msgid "%1$s only has %2$d in stock."
 msgstr "%1$s solo tiene %2$d en inventario."
 
-#: includes/stock-log.php assets/js/caja.js:6579
+#: includes/stock-log.php assets/js/caja.js:6691
 msgid "Written off"
 msgstr "Dado de baja"
 
@@ -6552,39 +6552,39 @@ msgstr "Restaurar un producto necesita conexión."
 msgid "%s restored."
 msgstr "Se restauró %s."
 
-#: assets/js/caja.js:5374
+#: assets/js/caja.js:5375
 msgid "It could not be restored"
 msgstr "No se pudo restaurar"
 
-#: assets/js/caja.js:5393
+#: assets/js/caja.js:5477
 msgid "What was removed in the last %d day, from the register or from WordPress. Restoring brings the product back as it was."
 msgid_plural "What was removed in the last %d days, from the register or from WordPress. Restoring brings the product back as it was."
 msgstr[0] "Lo que se quitó en el último día (%d), desde la caja o desde WordPress. Al restaurar, el producto vuelve como estaba."
 msgstr[1] "Lo que se quitó en los últimos %d días, desde la caja o desde WordPress. Al restaurar, el producto vuelve como estaba."
 
-#: assets/js/caja.js:5394
+#: assets/js/caja.js:5478
 msgid "The trash is empty."
 msgstr "La papelera está vacía."
 
-#: assets/js/caja.js:5400
+#: assets/js/caja.js:5487
 msgid "Removed by %1$s on %2$s"
 msgstr "Quitado por %1$s el %2$s"
 
-#: assets/js/caja.js:5400
+#: assets/js/caja.js:5487
 msgid "Removed on %s"
 msgstr "Quitado el %s"
 
-#: assets/js/caja.js:5403
+#: assets/js/caja.js:5490
 msgid "%d day left"
 msgid_plural "%d days left"
 msgstr[0] "queda %d día"
 msgstr[1] "quedan %d días"
 
-#: assets/js/caja.js:5409
+#: assets/js/caja.js:5496
 msgid "Restore"
 msgstr "Restaurar"
 
-#: assets/js/caja.js:5413
+#: assets/js/caja.js:5497
 msgid "Restoring…"
 msgstr "Restaurando…"
 
@@ -6592,11 +6592,11 @@ msgstr "Restaurando…"
 msgid "Search the trash"
 msgstr "Buscar en la papelera"
 
-#: assets/js/caja.js:5460
+#: assets/js/caja.js:5466
 msgid "See more"
 msgstr "Ver más"
 
-#: assets/js/caja.js:5402
+#: assets/js/caja.js:5489
 msgid "Scheduled"
 msgstr "Programado"
 
@@ -6781,7 +6781,7 @@ msgstr "Pide el DNI o NIF en los pedidos de la caja. Dox POS lo guarda en el mis
 msgid "Ask for customer ID / Tax ID in the register"
 msgstr "Pedir DNI / NIF en la caja"
 
-#: assets/js/caja.js:6170
+#: assets/js/caja.js:6282
 msgid "Attribute converted. You can edit this product now."
 msgstr "Atributo convertido. Ya puedes editar este producto."
 
@@ -6817,7 +6817,7 @@ msgstr "Elige al menos una talla o color para hacer variable este producto."
 msgid "Choose the sizes or colors below and tap Save. Keeps the photos, SKU, price and sales history."
 msgstr "Elige abajo las tallas o colores y pulsa Guardar. Conserva las fotos, el SKU, el precio y el historial de ventas."
 
-#: assets/js/caja.js:6164
+#: assets/js/caja.js:6276
 msgid "Convert and open"
 msgstr "Convertir y abrir"
 
@@ -6869,7 +6869,7 @@ msgstr "DNI / RUC"
 msgid "Discard “%s”? It was not recorded in the store."
 msgstr "¿Descartar “%s”? No se ha registrado en la tienda."
 
-#: assets/js/caja.js:6163
+#: assets/js/caja.js:6275
 msgid "Do you want to convert it to the store’s global attribute now so you can edit it here? Photos, SKU and sales history are kept."
 msgstr "¿Quieres convertirlo ahora al atributo global de la tienda para poder editarlo desde aquí? Se conservan las fotos, el SKU y el historial de ventas."
 
@@ -6993,11 +6993,11 @@ msgstr "Este registro anterior no se puede editar en Vender; usa Reintentar o De
 msgid "This product already has that global attribute: edit it in WooCommerce."
 msgstr "Este producto ya tiene ese atributo global: edítalo en WooCommerce."
 
-#: assets/js/caja.js:5793
+#: assets/js/caja.js:5905
 msgid "This product had %1$d units and you placed %2$d (%3$d will leave inventory). Convert it to variable?"
 msgstr "Este producto tenía %1$d unidades y has puesto %2$d (%3$d saldrán del inventario). ¿Convertirlo en variable?"
 
-#: assets/js/caja.js:5791
+#: assets/js/caja.js:5903
 msgid "This product had %d unit and the new sizes or colors are all at 0. Convert it to variable with 0 units?"
 msgid_plural "This product had %d units and the new sizes or colors are all at 0. Convert it to variable with 0 units?"
 msgstr[0] "Este producto tenía %d unidad y todas las tallas o colores nuevos están en 0. ¿Convertirlo en variable con 0 unidades?"
@@ -7021,7 +7021,7 @@ msgstr "Este producto usa un atributo personalizado \"%s\" creado a mano en WooC
 msgid "This product varies by \"%s\" (a custom attribute only on this product, not a global store attribute): edit it in WooCommerce."
 msgstr "Este producto varía por \"%s\" (un atributo personalizado solo en este producto, no un atributo global de la tienda): edítalo en WooCommerce."
 
-#: assets/js/caja.js:5794
+#: assets/js/caja.js:5906
 msgid "This product will change from one-size to variable (%d unit total). It keeps its photos, SKU, price and sales history. Save the changes?"
 msgid_plural "This product will change from one-size to variable (%d units total). It keeps its photos, SKU, price and sales history. Save the changes?"
 msgstr[0] "Este producto pasará de talla única a variable (%d unidad en total). Conserva fotos, SKU, precio e historial de ventas. ¿Guardar cambios?"
@@ -7043,7 +7043,7 @@ msgstr "Esperando conexión para enviarse."
 msgid "Write the customer’s %s."
 msgstr "Escribe el %s del cliente."
 
-#: assets/js/caja.js:5795
+#: assets/js/caja.js:5907
 msgid "Yes, convert and save"
 msgstr "Sí, convertir y guardar"
 
@@ -7076,7 +7076,7 @@ msgstr "Esa entrada de mercancía ya ha sido anulada."
 msgid "Learn more about Dox POS Pro"
 msgstr "Más información sobre Dox POS Pro"
 
-#: includes/products.php assets/js/caja.js:5638
+#: includes/products.php assets/js/caja.js:5750
 msgid "The sale price must be lower than the regular price."
 msgstr "El precio de oferta debe ser menor que el precio normal."
 
@@ -7208,7 +7208,7 @@ msgstr "Crear parecido"
 msgid "Classic backpack"
 msgstr "Mochila clásica"
 
-#: templates/caja.php assets/js/caja.js:5751
+#: templates/caja.php assets/js/caja.js:5863
 msgid "Sale price"
 msgstr "Oferta"
 
@@ -7296,39 +7296,39 @@ msgstr "Añadir todas con existencias (%d)"
 msgid "Add all (%d)"
 msgstr "Añadir todas (%d)"
 
-#: assets/js/caja.js:6230
+#: assets/js/caja.js:6342
 msgid "Different by size"
 msgstr "Distinto por talla"
 
-#: assets/js/caja.js:6235
+#: assets/js/caja.js:6347
 msgid "This sale price has scheduled dates in WooCommerce: changing the amount keeps those dates; clearing it removes them."
 msgstr "Esta oferta tiene fechas programadas en WooCommerce: cambiar el importe conserva esas fechas; borrarla las elimina."
 
-#: assets/js/caja.js:6238
+#: assets/js/caja.js:6350
 msgid "Different sale prices by size. Leave empty to keep them, enter a price for all, or enter 0 to clear them."
 msgstr "Ofertas distintas por talla. Déjalo vacío para conservarlas, escribe un precio para todas o escribe 0 para quitarlas."
 
-#: assets/js/caja.js:6319
+#: assets/js/caja.js:6431
 msgid "Pre-filled from %s. SKU, photos and units start blank."
 msgstr "Precargado desde %s. SKU, fotos y unidades empiezan en blanco."
 
-#: assets/js/caja.js:6327
+#: assets/js/caja.js:6439
 msgid "You have unsaved changes in the product that is open. Discard them and create a similar product?"
 msgstr "Tienes cambios sin guardar en el producto abierto. ¿Descartarlos y crear uno parecido?"
 
-#: assets/js/caja.js:6327
+#: assets/js/caja.js:6439
 msgid "You have a new product half done. Discard it and create a similar product?"
 msgstr "Tienes un producto nuevo a medias. ¿Descartarlo y crear uno parecido?"
 
-#: assets/js/caja.js:6327
+#: assets/js/caja.js:6439
 msgid "Yes, continue"
 msgstr "Sí, seguir"
 
-#: assets/js/caja.js:6976
+#: assets/js/caja.js:7088
 msgid "You have unsaved changes in this product. Create a similar product without saving them?"
 msgstr "Tienes cambios sin guardar en este producto. ¿Crear uno parecido sin guardarlos?"
 
-#: assets/js/caja.js:6976
+#: assets/js/caja.js:7088
 msgid "Yes, create similar"
 msgstr "Sí, crear parecido"
 
@@ -7525,7 +7525,7 @@ msgstr "Devolver en dinero · Pedido #%s"
 msgid "The customer’s store credit goes down by %1$s and this sale goes down by %1$s. Stock is not touched again (it already came back with the return)."
 msgstr "El saldo a favor del cliente baja %1$s y esta venta baja %1$s. El stock no se vuelve a tocar (ya regresó con la devolución)."
 
-#: assets/js/caja.js:6579 assets/js/ticket.js:106
+#: assets/js/caja.js:6691 assets/js/ticket.js:106
 msgctxt "order status"
 msgid "Returned"
 msgstr "Devuelto"
@@ -7546,11 +7546,11 @@ msgstr "Devolver %s en dinero"
 msgid "Store credit given back in money."
 msgstr "Saldo a favor devuelto en dinero."
 
-#: assets/js/caja.js:6518
+#: assets/js/caja.js:6630
 msgid "%s was taken off without money going out (never charged)."
 msgstr "Se descontaron %s sin salida de dinero (nunca se cobró)."
 
-#: assets/js/caja.js:6548
+#: assets/js/caja.js:6660
 msgid "%1$s was taken off in %2$d adjustment with no money going out (not included in the payment methods)."
 msgid_plural "%1$s was taken off in %2$d adjustments with no money going out (not included in the payment methods)."
 msgstr[0] "Se descontaron %1$s en %2$d ajuste sin salida de dinero (no entra en los métodos de pago)."
@@ -7563,15 +7563,15 @@ msgstr "Escribe un correo válido o déjalo vacío."
 msgid "Sales (no shipping)"
 msgstr "Ventas sin envío"
 
-#: assets/js/caja.js:6509
+#: assets/js/caja.js:6621
 msgid "Sales · no shipping"
 msgstr "Ventas · sin envío"
 
-#: assets/js/caja.js:6509
+#: assets/js/caja.js:6621
 msgid "Shipping: %s"
 msgstr "Envíos: %s"
 
-#: assets/js/caja.js:6452
+#: assets/js/caja.js:6564
 msgid "incl. shipping %s"
 msgstr "incl. envío %s"
 
@@ -7608,7 +7608,7 @@ msgstr "Pérdida total"
 msgid "Total loss: %s"
 msgstr "Pérdida total: %s"
 
-#: assets/js/caja.js:6472
+#: assets/js/caja.js:6584
 msgid "Total losses"
 msgstr "Pérdidas totales"
 
@@ -7652,47 +7652,47 @@ msgstr "Sin valor anotado"
 msgid "Write-off updated."
 msgstr "Baja actualizada."
 
-#: assets/js/caja.js:6467
+#: assets/js/caja.js:6579
 msgid "%d write-off with no value"
 msgid_plural "%d write-offs with no value"
 msgstr[0] "%d baja sin valor"
 msgstr[1] "%d bajas sin valor"
 
-#: assets/js/caja.js:6468
+#: assets/js/caja.js:6580
 msgid "Loss · %d unit written off"
 msgid_plural "Losses · %d units written off"
 msgstr[0] "Pérdida · %d unidad dada de baja"
 msgstr[1] "Pérdidas · %d unidades dadas de baja"
 
-#: assets/js/caja.js:6470
+#: assets/js/caja.js:6582
 msgid "Sales: %1$s · Write-offs: %2$s"
 msgstr "Ventas: %1$s · Bajas: %2$s"
 
-#: assets/js/caja.js:6471
+#: assets/js/caja.js:6583
 msgid "%d with no value"
 msgstr "%d sin valor"
 
-#: assets/js/caja.js:6478
+#: assets/js/caja.js:6590
 msgid "Inventory write-offs"
 msgstr "Bajas de inventario"
 
-#: assets/js/caja.js:6479
+#: assets/js/caja.js:6591
 msgid "Some write-offs have no loss value yet. Tap Set value so they add up to total losses."
 msgstr "Hay bajas sin valor de pérdida todavía. Pulsa Poner valor para que sumen al total de pérdidas."
 
-#: assets/js/caja.js:6485
+#: assets/js/caja.js:6597
 msgid "%s each"
 msgstr "%s c/u"
 
-#: assets/js/caja.js:6486
+#: assets/js/caja.js:6598
 msgid "no value"
 msgstr "sin valor"
 
-#: assets/js/caja.js:6488
+#: assets/js/caja.js:6600
 msgid "Set value"
 msgstr "Poner valor"
 
-#: assets/js/caja.js:6559
+#: assets/js/caja.js:6671
 msgid "%d unit written off"
 msgid_plural "%d units written off"
 msgstr[0] "%d dada de baja"
@@ -7710,11 +7710,11 @@ msgstr "Escribe una nota válida."
 msgid "Could not save the change. Try again."
 msgstr "No se pudo guardar el cambio. Inténtalo de nuevo."
 
-#: assets/js/caja.js:6487
+#: assets/js/caja.js:6599
 msgid "Edit loss for %s"
 msgstr "Editar pérdida de %s"
 
-#: assets/js/caja.js:6487
+#: assets/js/caja.js:6599
 msgid "Set loss for %s"
 msgstr "Poner pérdida de %s"
 
