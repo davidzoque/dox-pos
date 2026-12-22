@@ -327,6 +327,9 @@ add_action( 'woocommerce_variation_before_set_stock', 'dox_pos_pool_remember', 5
  * datos, para que la sincronía de abajo mueva a las hermanas la diferencia y no el número entero. Se lee
  * de la base y no del objeto porque, al guardar un producto, el objeto ya trae el valor nuevo.
  *
+ * Una talla de la bolsa puede no tener número (_stock en NULL): lo que hay de ella es lo de la bolsa, y desde ahí se
+ * cuenta. Partir de 0 dejaría a las hermanas con lo que entró y borraría lo que ya había.
+ *
  * @param WC_Product $v La variación.
  */
 function dox_pos_pool_remember( $v ) {
@@ -334,7 +337,20 @@ function dox_pos_pool_remember( $v ) {
 		return;
 	}
 	global $wpdb;
-	$before = $wpdb->get_var( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_stock' LIMIT 1", $v->get_id() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+	$row    = $wpdb->get_row( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_stock' LIMIT 1", $v->get_id() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+	$before = $row ? $row->meta_value : null;
+	$saving = array_key_exists( 'stock_quantity', $v->get_changes() ); // Se está guardando con el número nuevo: no hay que escribirlo antes.
+	if ( null === $before && ( $row || ! $saving ) ) { // Sin fila y guardando es una talla que se está creando.
+		dox_pos_pool_stock( 0, '', true );
+		$have = dox_pos_pool_stock( $v->get_parent_id(), dox_pos_pool_key( $v ) );
+		if ( ! $saving ) {
+			add_post_meta( $v->get_id(), '_stock', $have, true );
+			dox_pos_stock_run( $wpdb->prepare( "UPDATE {$wpdb->postmeta} SET meta_value = %d WHERE post_id = %d AND meta_key = '_stock' AND meta_value IS NULL", $have, $v->get_id() ), (int) $v->get_id() );
+			wp_cache_delete( $v->get_id(), 'post_meta' );
+		}
+		$before = $have;
+		$GLOBALS['dox_pos_stock_before'][ $v->get_id() ] = $have; // El kardex también parte de ahí.
+	}
 	$GLOBALS['dox_pos_pool_before'][ $v->get_id() ] = null === $before ? null : (int) $before;
 }
 
@@ -387,11 +403,12 @@ function dox_pos_pool_sync( $v ) {
 			if ( ! $s || dox_pos_pool_key( $s ) !== $key ) {
 				continue;
 			}
-			if ( null !== $delta ) {
+			$have = $s->get_stock_quantity();
+			if ( null !== $delta && null !== $have ) {
 				if ( 0 !== $delta ) {
 					wc_update_product_stock( $s, abs( $delta ), $delta > 0 ? 'increase' : 'decrease' );
 				}
-			} elseif ( (int) $s->get_stock_quantity() !== $n ) {
+			} elseif ( null === $have || (int) $have !== $n ) { // La que no tenía número tampoco tiene a qué sumarle la diferencia.
 				wc_update_product_stock( $s, $n, 'set' );
 			}
 		}

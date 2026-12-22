@@ -4,6 +4,7 @@
  * diferencia. Solo en una tienda local de pruebas: crea productos y pedidos, y al final los borra.
  *
  *   wp eval-file tools/test-stock-lock.php              Forzadas: otra conexión bloquea la fila.
+ *   wp eval-file tools/test-stock-lock.php null         Solo los productos sin número (_stock en NULL).
  *   wp eval-file tools/test-stock-lock.php race 10      Carrera libre: 10 rondas de 12 ventas y una edición a la vez.
  *
  * @package DoxPos
@@ -57,7 +58,7 @@ function t_product( $stock, $manage = true ) {
 	$p->set_regular_price( '10' );
 	$p->set_category_ids( array( t_cat() ) );
 	$p->set_manage_stock( $manage );
-	if ( $manage ) {
+	if ( $manage && null !== $stock ) {
 		$p->set_stock_quantity( $stock );
 	}
 	$p->save();
@@ -128,6 +129,96 @@ function t_sale( $id ) {
 
 function t_edit( $id, $qty, $base ) {
 	return dox_pos_update_product( $id, array( 'name' => get_post( $id )->post_title, 'publish' => true, 'price' => '10', 'categories' => array( t_cat() ), 'qty' => $qty, 'qty_base' => $base ) );
+}
+
+/** Deja un producto como lo deja "Gestionar inventario" en lote de WooCommerce: controla existencias y no tiene número. */
+function t_null( $id ) {
+	global $wpdb;
+	$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->postmeta} SET meta_value = NULL WHERE post_id = %d AND meta_key = '_stock'", $id ) );
+	clean_post_cache( $id );
+	dox_pos_pool_forget();
+}
+
+/** Lo que hay de verdad: "NULL" o el número. */
+function t_raw( $id ) {
+	global $wpdb;
+	$row = $wpdb->get_row( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_stock'", $id ) );
+	return ! $row ? 'none' : ( null === $row->meta_value ? 'NULL' : (string) (int) $row->meta_value );
+}
+
+/** Los movimientos del kardex desde la fila $from, separados por comas. */
+function t_deltas( $id, $from = 0 ) {
+	return implode( ',', array_slice( array_column( t_kardex( $id ), 'delta' ), $from ) );
+}
+
+function t_entry( $id, $qty ) {
+	$out = dox_pos_create_entry( array( 'lines' => array( array( 'id' => $id, 'qty' => $qty ) ) ) );
+	if ( ! is_wp_error( $out ) ) {
+		$GLOBALS['t_entries'][] = (int) $out['id'];
+	}
+	return $out;
+}
+
+/** Productos que controlan existencias sin tener número. */
+function t_null_cases( $assert ) {
+	echo "No number in _stock: editing\n";
+	$id = t_product( null ); // Así lo crea la API con manage_stock y sin cantidad.
+	$assert( 'simple product: it starts as NULL', 'NULL' === t_raw( $id ), t_raw( $id ) );
+	$out = t_edit( $id, array( '' => array( '0' => 7 ) ), array( '' => array( '0' => 0 ) ) );
+	$assert( 'simple product to 7: stored, in the lookup table, in stock, one ledger row of +7', ! is_wp_error( $out ) && '7' === t_raw( $id ) && 7 === t_lookup( $id ) && 'instock' === wc_get_product( $id )->get_stock_status() && '7' === t_deltas( $id ), t_raw( $id ) . ' ledger ' . t_deltas( $id ) );
+	t_edit( $id, array( '' => array( '0' => 9 ) ), array( '' => array( '0' => 7 ) ) );
+	$assert( 'and from there to 9', '9' === t_raw( $id ) && '7,2' === t_deltas( $id ), t_raw( $id ) . ' ledger ' . t_deltas( $id ) );
+
+	list( $pid, $vids, $terms ) = t_variable( 5, 'own' );
+	t_null( $vids[0] );
+	$model = dox_pos_product_model( wc_get_product( $pid ) );
+	$col   = (string) ( $model['variations'][0]['color'] ?? '' );
+	$out   = t_edit( $pid, array( $col => array( $terms[0] => 7, $terms[1] => 5 ) ), array( $col => array( $terms[0] => 0, $terms[1] => 5 ) ) );
+	$assert( 'variation to 7: stored, in stock, +7 in the ledger; the other stays at 5', ! is_wp_error( $out ) && '7' === t_raw( $vids[0] ) && 7 === t_lookup( $vids[0] ) && 'instock' === wc_get_product( $vids[0] )->get_stock_status() && '7' === t_deltas( $vids[0] ) && '5' === t_raw( $vids[1] ) && '' === t_deltas( $vids[1] ), t_raw( $vids[0] ) . '/' . t_raw( $vids[1] ) . ' ledger ' . t_deltas( $vids[0] ) . ( is_wp_error( $out ) ? $out->get_error_message() : '' ) );
+
+	echo "No number in _stock: everything else that adds or subtracts\n";
+	$id  = t_product( null );
+	$out = t_entry( $id, 5 );
+	$assert( 'stock entry of 5: 5 stored, +5', '5' === t_raw( $id ) && '5' === t_deltas( $id ) && 'instock' === wc_get_product( $id )->get_stock_status(), t_raw( $id ) . ' ledger ' . t_deltas( $id ) );
+	if ( ! is_wp_error( $out ) ) {
+		dox_pos_cancel_entry( (int) $out['id'] );
+	}
+	$assert( 'voiding it: back to 0, out of stock', '0' === t_raw( $id ) && 'outofstock' === wc_get_product( $id )->get_stock_status(), t_raw( $id ) );
+	$id = t_product( null );
+	wc_update_product_stock( wc_get_product( $id ), 2, 'decrease' );
+	wc_update_product_stock( wc_get_product( $id ), 2, 'increase' );
+	$assert( 'taking 2 and giving them back leaves 0', '0' === t_raw( $id ) && '-2,2' === t_deltas( $id ), t_raw( $id ) . ' ledger ' . t_deltas( $id ) );
+	list( $pid, $vids ) = t_variable( 0, 'parent' );
+	t_null( $pid );
+	t_entry( $vids[0], 5 );
+	$assert( 'stock entry when the parent carries the total', '5' === t_raw( $pid ), t_raw( $pid ) );
+
+	// En una bolsa, la talla sin número tiene lo de la bolsa.
+	foreach ( array( 'the size without a number' => 0, 'its sister' => 1 ) as $who => $i ) {
+		list( $pid, $vids ) = t_variable( 10, 'pool' );
+		t_null( $vids[0] );
+		t_entry( $vids[ $i ], 5 );
+		$assert( "shared pool of 10, entry of 5 on $who: 15 in both, +5", '15' === t_raw( $vids[0] ) && '15' === t_raw( $vids[1] ) && '5' === t_deltas( $vids[ $i ] ), t_raw( $vids[0] ) . '/' . t_raw( $vids[1] ) . ' ledger ' . t_deltas( $vids[ $i ] ) );
+	}
+	list( $pid, $vids ) = t_variable( 10, 'pool' );
+	t_null( $vids[0] );
+	$out = dox_pos_write_off( array( 'reason' => 'damaged', 'lines' => array( array( 'id' => $vids[1], 'qty' => 2 ) ) ) );
+	$assert( 'write-off of 2 on its sister: 8 in both', ! is_wp_error( $out ) && '8' === t_raw( $vids[0] ) && '8' === t_raw( $vids[1] ), t_raw( $vids[0] ) . '/' . t_raw( $vids[1] ) . ( is_wp_error( $out ) ? ' ' . $out->get_error_message() : '' ) );
+	list( $pid, $vids ) = t_variable( 10, 'pool' );
+	t_null( $vids[0] );
+	t_sale( $vids[1] );
+	$assert( 'sale of its sister: 9 in both', '9' === t_raw( $vids[0] ) && '9' === t_raw( $vids[1] ), t_raw( $vids[0] ) . '/' . t_raw( $vids[1] ) );
+	list( $pid, $vids ) = t_variable( 10, 'pool' );
+	t_null( $vids[0] );
+	$v = wc_get_product( $vids[0] );
+	$v->set_stock_quantity( 12 );
+	$v->save();
+	$assert( 'writing 12 on it: 12 in both, +2 in the ledger', '12' === t_raw( $vids[0] ) && '12' === t_raw( $vids[1] ) && '2' === t_deltas( $vids[0] ), t_raw( $vids[0] ) . '/' . t_raw( $vids[1] ) . ' ledger ' . t_deltas( $vids[0] ) );
+	list( $pid, $vids ) = t_variable( 10, 'pool' );
+	t_null( $vids[0] );
+	t_null( $vids[1] );
+	t_entry( $vids[0], 5 );
+	$assert( 'nobody in the pool has a number: 5 in both', '5' === t_raw( $vids[0] ) && '5' === t_raw( $vids[1] ), t_raw( $vids[0] ) . '/' . t_raw( $vids[1] ) );
 }
 
 /* ---------------------------------------------------------------------
@@ -230,6 +321,8 @@ try {
 			);
 		}
 		echo '  ' . wp_json_encode( $seen ) . "\n";
+	} elseif ( isset( $args[0] ) && 'null' === $args[0] ) {
+		t_null_cases( $assert );
 	} else {
 		// Otra conexión, que se queda con la fila de existencias.
 		$parts  = explode( ':', DB_HOST );
@@ -287,16 +380,110 @@ try {
 			$assert( "$op: returns $want and stores $want", $want === (int) $after && $want === t_stock( $id ) && $want === t_lookup( $id ), $after . '/' . t_stock( $id ) );
 		}
 
+		// La base rechaza la consulta de $id con $errno las primeras $times veces, sin que otra conexión tenga que chocar.
+		$reject = function ( $id, $errno, $times = 99 ) use ( $wpdb ) {
+			$n  = 0;
+			$fn = function ( $q ) use ( &$n, $id, $errno, $times, $wpdb ) {
+				if ( preg_match( "/^UPDATE {$wpdb->postmeta} SET meta_value = .* WHERE post_id = $id AND meta_key='_stock'/", $q ) && ++$n <= $times ) {
+					return "SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO = $errno, MESSAGE_TEXT = 'test'";
+				}
+				return $q;
+			};
+			add_filter( 'query', $fn );
+			return function () use ( &$n, $fn ) {
+				remove_filter( 'query', $fn );
+				return $n;
+			};
+		};
+		$id   = t_product( 100 );
+		$done = $reject( $id, 1213, 2 );
+		wc_update_product_stock( wc_get_product( $id ), 1, 'decrease' );
+		$tries = $done();
+		$assert( 'two deadlocks and the third attempt gets in', 3 === $tries && 99 === t_stock( $id ), $tries . '/' . t_stock( $id ) );
+
 		echo "All attempts fail\n";
+		foreach ( array( 1213 => 3, 1020 => 3, 1205 => 2 ) as $errno => $want ) {
+			$id               = t_product( 100 );
+			$GLOBALS['t_log'] = array();
+			$done             = $reject( $id, $errno );
+			wc_update_product_stock( wc_get_product( $id ), 1, 'decrease' );
+			$tries = $done();
+			$assert( "error $errno: $want attempts, and the log says so", $want === $tries && 100 === t_stock( $id ) && false !== strpos( (string) ( $GLOBALS['t_log'][0] ?? '' ), "after $want attempt" ), $tries . ' ' . wp_json_encode( $GLOBALS['t_log'] ) );
+		}
+		$id = t_product( 100 );
+		$wpdb->query( 'SET SESSION innodb_lock_wait_timeout = 21' );
+		$done = $block( $id, 99 );
+		$t0   = microtime( true );
+		wc_update_product_stock( wc_get_product( $id ), 1, 'decrease' );
+		$t0    = microtime( true ) - $t0;
+		$tries = $done();
+		$wpdb->query( 'SET SESSION innodb_lock_wait_timeout = 1' );
+		$assert( 'a wait of more than 20 s is not repeated', 1 === $tries && $t0 < 40, $tries . ' in ' . round( $t0 ) . ' s' );
 		$id               = t_product( 100 );
 		$GLOBALS['t_log'] = array();
 		$done             = $block( $id, 99 );
 		$out              = t_sale( $id );
 		$tries            = $done();
-		$assert( 'three attempts and no fourth one', 3 === $tries, (string) $tries );
+		$assert( 'row taken by somebody else: two attempts and no third one', 2 === $tries, (string) $tries );
 		$assert( 'the sale goes through, stock stays at 100', ! is_wp_error( $out ) && 100 === t_stock( $id ), (string) t_stock( $id ) );
 		$assert( 'no ledger row for a movement that did not happen', 1 === count( t_kardex( $id ) ), wp_json_encode( t_kardex( $id ) ) );
 		$assert( 'one line in the WooCommerce log with product and order', 1 === count( array_unique( $GLOBALS['t_log'] ) ) && false !== strpos( $GLOBALS['t_log'][0], "#$id (order #" ) && false !== strpos( $GLOBALS['t_log'][0], '1205' ), wp_json_encode( $GLOBALS['t_log'] ) );
+
+		echo "An order whose units could not be taken\n";
+		$marks = function ( $oid ) {
+			return implode( ',', array_map( fn( $i ) => (string) $i->get_meta( '_reduced_stock' ), array_values( wc_get_order( $oid )->get_items() ) ) );
+		};
+		$one   = t_product( 1 );
+		$other = t_product( 10 );
+		$done  = $reject( $one, 1213 );
+		$out   = dox_pos_create_order( array( 'lines' => array( array( 'id' => $one, 'qty' => 1 ), array( 'id' => $other, 'qty' => 2 ) ), 'payment' => 'efectivo', 'ref' => wp_generate_uuid4() ), false );
+		$done();
+		$oid                   = (int) $out['order']['id'];
+		$GLOBALS['t_orders'][] = $oid;
+		$notes                 = implode( ' | ', array_column( array_map( fn( $n ) => (array) $n, wc_get_order_notes( array( 'order_id' => $oid ) ) ), 'content' ) );
+		$assert( 'only the line that did move is marked as reduced', ',2' === $marks( $oid ) && 1 === t_stock( $one ) && 8 === t_stock( $other ), $marks( $oid ) . ' ' . t_stock( $one ) . '/' . t_stock( $other ) );
+		$assert( 'one note in the order names the product', 1 === substr_count( $notes, get_post( $one )->post_title . ' was NOT' ) + substr_count( $notes, get_post( $one )->post_title . ' NO se' ), $notes );
+		$assert( 'one unit left is not shown as out of stock', 'instock' === wc_get_product( $one )->get_stock_status() );
+		$status = wc_get_order( $oid )->get_status();
+		$go     = function ( $to ) use ( $oid ) {
+			$o = wc_get_order( $oid );
+			$o->update_status( $to );
+		};
+		$go( 'completed' === $status ? 'processing' : 'completed' );
+		$assert( 'another status that reduces does not take the units again', 1 === t_stock( $one ) && 8 === t_stock( $other ), t_stock( $one ) . '/' . t_stock( $other ) );
+		$go( 'cancelled' );
+		$assert( 'cancelling gives back only what was taken', 1 === t_stock( $one ) && 10 === t_stock( $other ) && '' === t_deltas( $one, 1 ), t_stock( $one ) . '/' . t_stock( $other ) . ' ledger ' . t_deltas( $one, 1 ) );
+		$go( 'processing' );
+		$assert( 'back to processing: each line is taken once', 0 === t_stock( $one ) && 8 === t_stock( $other ) && '1,2' === $marks( $oid ), t_stock( $one ) . '/' . t_stock( $other ) . ' ' . $marks( $oid ) );
+		$go( 'completed' );
+		$assert( 'and not twice when it is completed', 0 === t_stock( $one ) && 8 === t_stock( $other ), t_stock( $one ) . '/' . t_stock( $other ) );
+		$go( 'cancelled' );
+		$assert( 'cancelled again: everything is back', 1 === t_stock( $one ) && 10 === t_stock( $other ) && '-1,1' === t_deltas( $one, 1 ), t_stock( $one ) . '/' . t_stock( $other ) . ' ledger ' . t_deltas( $one, 1 ) );
+		list( $pid, $vids ) = t_variable( 3, 'parent' );
+		$done               = $reject( $pid, 1213 );
+		$out                = t_sale( $vids[0] );
+		$done();
+		$oid = (int) $out['order']['id'];
+		$go2 = wc_get_order( $oid );
+		$assert( 'the parent carries the total: the line is not marked either', '' === $marks( $oid ) && 3 === t_stock( $pid ), $marks( $oid ) . ' ' . t_stock( $pid ) );
+		$go2->update_status( 'cancelled' );
+		$assert( 'and cancelling leaves the total as it was', 3 === t_stock( $pid ), (string) t_stock( $pid ) );
+
+		list( $pid, $vids ) = t_variable( 10, 'pool' );
+		foreach ( $vids as $vid ) { // Las prendas de cada talla real: 5 y 5.
+			update_post_meta( $vid, DOX_POS_REAL_SIZE_META, 'yes' );
+			update_post_meta( $vid, DOX_POS_REAL_QTY_META, 5 );
+		}
+		dox_pos_pool_forget();
+		dox_pos_real_forget();
+		$pieces = fn() => implode( '/', array_map( fn( $i ) => get_post_meta( $i, DOX_POS_REAL_QTY_META, true ), $vids ) );
+		$done   = $reject( $vids[0], 1213 );
+		t_sale( $vids[0] );
+		$done();
+		$assert( 'actual sizes: no piece leaves if the units did not', '5/5' === $pieces() && 10 === t_stock( $vids[0] ), $pieces() . ' ' . t_stock( $vids[0] ) );
+		t_sale( $vids[0] );
+		$assert( 'and a normal sale takes one piece', '4/5' === $pieces() && 9 === t_stock( $vids[0] ) && 9 === t_stock( $vids[1] ), $pieces() . ' ' . t_stock( $vids[0] ) );
+
 		list( $pid, $vids ) = t_variable( 10, 'pool' );
 		$done               = $block( $vids[0], 99 );
 		wc_update_product_stock( wc_get_product( $vids[0] ), 1, 'decrease' );
@@ -317,7 +504,7 @@ try {
 		// La entrada de mercancía va en una transacción: con la fila ocupada (1205) y con un interbloqueo (1213).
 		foreach ( array( 1205, 1213 ) as $errno ) {
 			$a = t_product( 100 );
-			$b = t_product( 100 );
+			$b = t_product( 0 ); // Sin unidades: no puede quedar disponible.
 			wp_cache_flush();
 			$before = (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . dox_pos_entries_table() ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 			$mid_a = $row( $a );
@@ -353,11 +540,49 @@ try {
 				$holder->reap_async_query();
 				$holder->rollback();
 			}
+			$seen_b = wc_get_product( $b );
+			$seen_a = wc_get_product( $a );
+			$assert( "stock entry with error $errno: each product shows its real units and status", ! $seen_b->is_in_stock() && 0 === (int) $seen_b->get_stock_quantity() && $seen_a->is_in_stock() && 100 === (int) $seen_a->get_stock_quantity(), $seen_a->get_stock_quantity() . ' ' . $seen_a->get_stock_status() . ' / ' . $seen_b->get_stock_quantity() . ' ' . $seen_b->get_stock_status() );
 			wp_cache_flush();
+			$status = $wpdb->get_var( $wpdb->prepare( "SELECT CONCAT( m.meta_value, ' ', l.stock_status ) FROM {$wpdb->postmeta} m JOIN {$wpdb->prefix}wc_product_meta_lookup l ON l.product_id = m.post_id WHERE m.post_id = %d AND m.meta_key = '_stock_status'", $b ) );
+			$assert( "stock entry with error $errno: and so does the database", 'outofstock outofstock' === $status, (string) $status );
 			$after = (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . dox_pos_entries_table() ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
 			$assert( "stock entry with error $errno: it says nothing was saved", is_wp_error( $out ) && 'dox_pos_no_guardada' === $out->get_error_code() && false !== strpos( (string) ( $GLOBALS['t_log'][0] ?? '' ), "error $errno" ), wp_json_encode( array( is_wp_error( $out ) ? $out->get_error_code() : 'saved', $GLOBALS['t_log'] ) ) );
-			$assert( "stock entry with error $errno: and nothing was", 100 === t_stock( $a ) && 100 === t_stock( $b ) && $before === $after && 1 === count( t_kardex( $a ) ) && 1 === count( t_kardex( $b ) ), t_stock( $a ) . '/' . t_stock( $b ) . " entries $before/$after" );
+			$assert( "stock entry with error $errno: and nothing was", 100 === t_stock( $a ) && 0 === t_stock( $b ) && $before === $after && 1 === count( t_kardex( $a ) ) && 0 === count( t_kardex( $b ) ), t_stock( $a ) . '/' . t_stock( $b ) . " entries $before/$after" );
 		}
+
+		// La entrada que se deshace no deja números viejos en la caché de las hermanas ni del que lleva el total.
+		foreach ( array( 'pool', 'parent' ) as $mode ) {
+			list( $pid, $vids ) = t_variable( 10, $mode );
+			$b                  = t_product( 0 );
+			$done               = $reject( $b, 1205 );
+			$out                = dox_pos_create_entry( array( 'lines' => array( array( 'id' => $vids[0], 'qty' => 5 ), array( 'id' => $b, 'qty' => 5 ) ) ) );
+			$done();
+			$see = array_map( fn( $i ) => (int) wc_get_product( $i )->get_stock_quantity(), 'pool' === $mode ? $vids : array_merge( $vids, array( $pid ) ) );
+			$assert( "undone entry ($mode): 10 for everyone, without emptying the cache", is_wp_error( $out ) && array( 10 ) === array_values( array_unique( $see ) ), wp_json_encode( $see ) );
+		}
+		// Y la talla perdida de una bolsa, o de un total en el padre, vuelve a su estado con las demás.
+		foreach ( array( 'pool', 'parent' ) as $mode ) {
+			list( $pid, $vids ) = t_variable( 0, $mode );
+			$a                  = t_product( 100 );
+			$holder_id          = 'pool' === $mode ? $vids[1] : $pid; // En la bolsa se pierde la hermana.
+			$fn                 = function ( $q ) use ( $wpdb, $holder_id ) { // Como un interbloqueo: la transacción entera se deshace y da el error.
+				if ( preg_match( "/^UPDATE {$wpdb->postmeta} SET meta_value = .* WHERE post_id = $holder_id AND meta_key='_stock'/", $q ) ) {
+					mysqli_query( $wpdb->dbh, 'ROLLBACK' ); // phpcs:ignore WordPress.DB.RestrictedFunctions.mysql_mysqli_query
+					return "SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO = 1213, MESSAGE_TEXT = 'test'";
+				}
+				return $q;
+			};
+			add_filter( 'query', $fn );
+			$out = dox_pos_create_entry( array( 'lines' => array( array( 'id' => $a, 'qty' => 5 ), array( 'id' => $vids[0], 'qty' => 5 ) ) ) );
+			remove_filter( 'query', $fn );
+			WC_Product_Variable::sync( $pid ); // Lo que WooCommerce deja para el final de la petición.
+			wp_cache_flush();
+			$see = array_map( fn( $i ) => get_post_meta( $i, '_stock_status', true ), array_merge( $vids, array( $pid ) ) );
+			$assert( "deadlock in the entry ($mode): sizes and product out of stock with 0", is_wp_error( $out ) && array( 'outofstock' ) === array_values( array_unique( $see ) ) && 100 === t_stock( $a ), wp_json_encode( $see ) );
+		}
+
+		t_null_cases( $assert );
 
 		echo "Editing moves the difference\n";
 		// Una venta entra entre la comprobación de la edición y su escritura: otra conexión resta 1.
@@ -428,6 +653,9 @@ try {
 		$holder->close();
 	}
 } finally {
+	foreach ( $GLOBALS['t_entries'] ?? array() as $eid ) {
+		$wpdb->delete( dox_pos_entries_table(), array( 'id' => $eid ) );
+	}
 	foreach ( array_unique( $GLOBALS['t_orders'] ) as $oid ) {
 		$o = wc_get_order( $oid );
 		if ( $o ) {

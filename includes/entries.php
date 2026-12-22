@@ -187,10 +187,11 @@ function dox_pos_create_entry( $data ) {
 		if ( ! $ok || ! $entry_id ) {
 			wc_transaction_query( 'rollback' );
 			dox_pos_stock_context_end( $ctx );
-			dox_pos_pool_forget();
-			foreach ( $lines as $l ) { // Lo que se leyó de la base durante la transacción ya no vale.
-				clean_post_cache( $l['product']->get_id() );
-				wc_delete_product_transients( $l['product']->get_id() );
+			$touched = dox_pos_entry_forget( $lines ); // Lo que se leyó de la base durante la transacción ya no vale.
+			if ( $lost ) {
+				// Un interbloqueo ya había deshecho la transacción: lo que WooCommerce guardó después en esa misma llamada
+				// quedó suelto, y el producto saldría disponible con 0 unidades.
+				dox_pos_stock_recheck_status( $touched );
 			}
 			return new WP_Error( 'dox_pos_no_guardada', __( 'The stock entry could not be saved. Nothing was changed.', 'dox-pos' ) );
 		}
@@ -208,6 +209,42 @@ function dox_pos_create_entry( $data ) {
 			$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $ref_lock ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		}
 	}
+}
+
+/**
+ * Olvida lo recordado de todo lo que pudo mover una entrada: cada línea, quien lleva sus existencias, su producto y
+ * las demás tallas de su bolsa.
+ *
+ * @param array $lines Las líneas de la entrada, con su producto.
+ * @return int[] Los ids, primero las tallas y después los productos.
+ */
+function dox_pos_entry_forget( $lines ) {
+	dox_pos_pool_forget();
+	if ( function_exists( 'dox_pos_real_forget' ) ) {
+		dox_pos_real_forget();
+	}
+	$ids     = array();
+	$parents = array();
+	foreach ( $lines as $l ) {
+		$p     = $l['product'];
+		$ids[] = (int) $p->get_id();
+		if ( ! empty( $l['real'] ) ) {
+			$ids[] = (int) $l['real'];
+		}
+		if ( $p->is_type( 'variation' ) ) {
+			$parents[] = (int) $p->get_parent_id(); // El que lleva las existencias, si la talla no lleva las suyas.
+			$pool      = dox_pos_pool_key( $p );
+			if ( '' !== $pool ) {
+				$ids = array_merge( $ids, dox_pos_pool_members( $p->get_parent_id(), $pool ) );
+			}
+		}
+	}
+	$ids = array_values( array_unique( array_filter( array_merge( $ids, $parents ) ) ) );
+	foreach ( $ids as $id ) {
+		clean_post_cache( $id );
+		wc_delete_product_transients( $id );
+	}
+	return $ids;
 }
 
 /**
