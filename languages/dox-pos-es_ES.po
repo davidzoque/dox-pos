@@ -7944,3 +7944,15 @@ msgstr "¿Liberar el apartado de %s? El producto vuelve al inventario. Lo abonad
 #: includes/app-api.php
 msgid "Cancel order #%s? The stock goes back. The deposits stay as store credit; anything else they paid is not refunded here."
 msgstr "¿Anular el pedido #%s? El inventario vuelve. Los abonos quedan como saldo a favor; lo demás que haya pagado no se devuelve aquí."
+
+#: includes/app.php:415
+msgid "a deleted user"
+msgstr "un usuario borrado"
+
+#: includes/app.php:881
+msgid "A connected phone already works as its own user: it does not use the PIN."
+msgstr "Un teléfono conectado ya actúa como su propio usuario: no usa el PIN."
+
+#: assets/js/app-qr.js:149
+msgid "Signing out of sessions does not disconnect phones: use Disconnect."
+msgstr "Cerrar las sesiones no desconecta los teléfonos: usa Desconectar."
