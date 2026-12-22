@@ -6588,12 +6588,13 @@ msgstr "Restaurar"
 msgid "Restoring…"
 msgstr "Restaurando…"
 
-# Papelera: ajustes de revision (0.64.0)
-#: assets/js/caja.js:5424
-msgid "And %d more is not shown here. Restore one and it appears."
-msgid_plural "And %d more are not shown here. Restore some and they appear."
-msgstr[0] "Y %d más no se muestra aquí. Restaura uno y aparece."
-msgstr[1] "Y %d más no se muestran aquí. Restaura algunos y aparecen."
+# Papelera: buscador y "Ver más"
+msgid "Search the trash"
+msgstr "Buscar en la papelera"
+
+#: assets/js/caja.js:5460
+msgid "See more"
+msgstr "Ver más"
 
 #: assets/js/caja.js:5402
 msgid "Scheduled"

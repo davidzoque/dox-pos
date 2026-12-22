@@ -5365,8 +5365,9 @@
 			toast(sprintf(__("%s restored.", "dox-pos"), nombre));
 			refrescarStock().catch(() => {});
 			if (pr.modo === "editar" && !pr.edit) {
-				if (pr.papelera) abrirPapelera(); else buscarProductos(pr.ppage || 1);
+				if (!pr.papelera) buscarProductos(pr.ppage || 1);
 			}
+			if (pr.papelera) quitarDePapelera(id);
 			return true;
 		} catch (e) {
 			if (e.red) toast(__("No signal. Try again when the connection is back.", "dox-pos"));
@@ -5377,53 +5378,146 @@
 			return false;
 		}
 	}
+	// La lista llega de 50 en 50 (el más reciente primero). Se busca en el servidor, en toda la papelera, y "Ver más"
+	// sigue desde un cursor. seq: la respuesta de una petición vieja no pisa lo que se pidió después.
+	const tr = { q: "", items: [], next: "", total: 0, found: 0, days: 0, seq: 0, cargando: "", restaurando: new Set() };
+	let trTimer = null;
+	const rutaPapelera = (q, after) => {
+		const args = [q ? "q=" + encodeURIComponent(q) : "", after ? "after=" + encodeURIComponent(after) : ""].filter(Boolean).join("&");
+		return "products/trash" + (args ? (cfg.rest.includes("?") ? "&" : "?") + args : "");
+	};
 	async function abrirPapelera() {
 		pr.papelera = true;
 		pintarModo();
+		clearTimeout(trTimer);
+		$("#p-trash-q").value = "";
+		$("#p-trash-search").hidden = true; // Hasta saber que hay algo dentro.
+		await cargarPapelera();
+	}
+	function programarBusquedaPapelera() {
+		clearTimeout(trTimer);
+		tr.seq++; // Lo que venía en camino era de lo escrito antes.
+		tr.cargando = "nueva";
+		pintarMasPapelera();
+		trTimer = setTimeout(cargarPapelera, 300);
+	}
+	// La primera tanda de lo que diga el buscador.
+	async function cargarPapelera() {
+		clearTimeout(trTimer);
+		const q = $("#p-trash-q").value.trim();
+		const n = ++tr.seq;
+		tr.cargando = "nueva";
+		pintarMasPapelera();
 		const ul = $("#p-trashlist");
-		if (!ul.children.length) ul.innerHTML = vacio(__("Searching…", "dox-pos"));
-		try { pintarPapelera(await api("products/trash")); } catch (e) {
+		ul.innerHTML = vacio(q ? __("Searching\u2026", "dox-pos") : __("Loading\u2026", "dox-pos"));
+		try {
+			const d = await api(rutaPapelera(q, ""));
+			if (n !== tr.seq) return;
+			Object.assign(tr, { q: q, items: d.items || [], next: d.next || "", total: d.total, found: d.found, days: d.days, cargando: "" });
+			pintarEnlacePapelera(d.total);
+			$("#p-trash-search").hidden = !(d.total > 0) && !q;
+			pintarPapelera();
+		} catch (e) {
+			if (n !== tr.seq || e.message === "sesion") return;
+			Object.assign(tr, { items: [], next: "", cargando: "" });
+			ul.innerHTML = vacio(e.red ? __("No signal. Try again when the connection is back.", "dox-pos") : e.message);
+			const b = document.createElement("button");
+			b.type = "button";
+			b.className = "mini";
+			b.textContent = __("Retry", "dox-pos");
+			b.onclick = cargarPapelera;
+			ul.firstChild.appendChild(b);
+		}
+	}
+	async function masPapelera() {
+		if (tr.cargando || !tr.next) return;
+		const n = ++tr.seq;
+		tr.cargando = "mas";
+		pintarMasPapelera();
+		try {
+			const d = await api(rutaPapelera(tr.q, tr.next));
+			if (n !== tr.seq) return;
+			const nuevos = (d.items || []).filter((p) => !tr.items.some((x) => x.id === p.id));
+			const conFoco = document.activeElement === $("#p-trash-more");
+			const filas = nuevos.map(filaPapelera);
+			filas.forEach((li) => $("#p-trashlist").appendChild(li));
+			Object.assign(tr, { items: tr.items.concat(nuevos), next: d.next || "", total: d.total, found: d.found, cargando: "" });
+			pintarEnlacePapelera(d.total);
+			pintarMasPapelera();
+			// Si el botón se va (no hay más), el foco del teclado sigue en el primero de los que llegaron.
+			if (conFoco && !tr.next && filas.length) filas[0].querySelector("button").focus();
+		} catch (e) {
+			if (n !== tr.seq) return;
+			tr.cargando = "";
+			pintarMasPapelera();
 			if (e.message !== "sesion") toast(e.red ? __("No signal. Try again when the connection is back.", "dox-pos") : e.message);
 		}
 	}
-	function pintarPapelera(d) {
+	function pintarMasPapelera() {
+		const wrap = $("#p-trash-more-wrap"), b = $("#p-trash-more");
+		wrap.hidden = tr.cargando === "nueva" || !tr.next;
+		b.setAttribute("aria-busy", tr.cargando === "mas" ? "true" : "false"); // Sin disabled, para no perder el foco.
+		b.querySelector("span").textContent = tr.cargando === "mas" ? __("Loading more\u2026", "dox-pos") : __("See more", "dox-pos");
+		const faltan = tr.found - tr.items.length;
+		b.querySelector("b").hidden = faltan <= 0;
+		b.querySelector("b").textContent = faltan;
+	}
+	function pintarPapelera() {
 		const ul = $("#p-trashlist");
 		ul.innerHTML = "";
-		pintarEnlacePapelera(d.total);
-		$("#p-trash-hint").textContent = sprintf(_n("What was removed in the last %d day, from the register or from WordPress. Restoring brings the product back as it was.", "What was removed in the last %d days, from the register or from WordPress. Restoring brings the product back as it was.", d.days, "dox-pos"), d.days);
-		if (!d.items.length) { ul.innerHTML = vacio(__("The trash is empty.", "dox-pos")); return; }
-		const mas = d.total - d.items.length; // La lista llega recortada: se dice cuántos faltan por verse.
-		d.items.forEach((p) => {
-			const li = document.createElement("li");
-			const row = document.createElement("div");
-			row.className = "prod trashrow";
-			const quien = p.by ? sprintf(__("Removed by %1$s on %2$s", "dox-pos"), p.by, p.date) : (p.date ? sprintf(__("Removed on %s", "dox-pos"), p.date) : "");
-			const uds = p.units > 0 ? " · " + sprintf(_n("%d unit", "%d units", p.units, "dox-pos"), p.units) : "";
-			const estado = p.was && p.was !== "publish" ? '<i class="oculto">' + esc(p.hidden ? __("Hidden", "dox-pos") : (p.was === "future" ? __("Scheduled", "dox-pos") : __("Draft", "dox-pos"))) + "</i>" : "";
-			const dias = p.days_left !== null ? "<i>" + esc(sprintf(_n("%d day left", "%d days left", p.days_left, "dox-pos"), p.days_left)) + "</i>" : "";
-			row.innerHTML = '<span class="n">' + esc(p.name) + "<i>" + esc(p.sku || __("no SKU", "dox-pos")) + esc(uds) + "</i>" + (quien ? "<i>" + esc(quien) + "</i>" : "") + dias + estado + "</span>";
-			row.prepend(miniatura(p));
-			const b = document.createElement("button");
-			b.type = "button";
-			b.className = "mini main";
-			b.textContent = __("Restore", "dox-pos");
-			b.onclick = async () => {
-				if (b.disabled) return;
-				b.disabled = true;
-				const soltar = ocupar(b, __("Restoring…", "dox-pos"));
-				const ok = await restaurarProducto(p.id, p.name);
-				if (!ok) { soltar(); b.disabled = false; }
-			};
-			row.appendChild(b);
-			li.appendChild(row);
-			ul.appendChild(li);
-		});
-		if (mas > 0) {
-			const li = document.createElement("li");
-			li.className = "trashmore";
-			li.textContent = sprintf(_n("And %d more is not shown here. Restore one and it appears.", "And %d more are not shown here. Restore some and they appear.", mas, "dox-pos"), mas);
-			ul.appendChild(li);
+		$("#p-trash-hint").textContent = sprintf(_n("What was removed in the last %d day, from the register or from WordPress. Restoring brings the product back as it was.", "What was removed in the last %d days, from the register or from WordPress. Restoring brings the product back as it was.", tr.days, "dox-pos"), tr.days);
+		if (!tr.items.length) ul.innerHTML = vacio(tr.q && tr.total ? __("Nothing matches. Try one word or the SKU.", "dox-pos") : __("The trash is empty.", "dox-pos"));
+		tr.items.forEach((p) => ul.appendChild(filaPapelera(p)));
+		pintarMasPapelera();
+	}
+	function filaPapelera(p) {
+		const li = document.createElement("li");
+		li.dataset.id = p.id;
+		const row = document.createElement("div");
+		row.className = "prod trashrow";
+		const quien = p.by ? sprintf(__("Removed by %1$s on %2$s", "dox-pos"), p.by, p.date) : (p.date ? sprintf(__("Removed on %s", "dox-pos"), p.date) : "");
+		const uds = p.units > 0 ? " · " + sprintf(_n("%d unit", "%d units", p.units, "dox-pos"), p.units) : "";
+		const estado = p.was && p.was !== "publish" ? '<i class="oculto">' + esc(p.hidden ? __("Hidden", "dox-pos") : (p.was === "future" ? __("Scheduled", "dox-pos") : __("Draft", "dox-pos"))) + "</i>" : "";
+		const dias = p.days_left !== null ? "<i>" + esc(sprintf(_n("%d day left", "%d days left", p.days_left, "dox-pos"), p.days_left)) + "</i>" : "";
+		row.innerHTML = '<span class="n">' + esc(p.name) + "<i>" + esc(p.sku || __("no SKU", "dox-pos")) + esc(uds) + "</i>" + (quien ? "<i>" + esc(quien) + "</i>" : "") + dias + estado + "</span>";
+		row.prepend(miniatura(p));
+		const b = document.createElement("button");
+		b.type = "button";
+		b.className = "mini main";
+		b.textContent = __("Restore", "dox-pos");
+		const esperar = () => { b.disabled = true; return ocupar(b, __("Restoring…", "dox-pos")); };
+		if (tr.restaurando.has(p.id)) esperar(); // Se repintó mientras se restauraba.
+		b.onclick = async () => {
+			if (b.disabled) return;
+			const soltar = esperar();
+			tr.restaurando.add(p.id);
+			const ok = await restaurarProducto(p.id, p.name);
+			tr.restaurando.delete(p.id);
+			if (!ok) { soltar(); b.disabled = false; }
+		};
+		row.appendChild(b);
+		li.appendChild(row);
+		return li;
+	}
+	// Uno que volvió (con su botón o con "Deshacer"): sale de la lista sin recargarla, con lo ya cargado y el cursor.
+	function quitarDePapelera(id) {
+		const i = tr.items.findIndex((p) => p.id === id);
+		if (tr.cargando === "nueva" || i < 0) { cargarPapelera(); return; }
+		tr.seq++; // Un "Ver más" en camino se pidió antes de restaurar: sus cuentas ya no valen.
+		tr.cargando = "";
+		tr.items.splice(i, 1);
+		tr.found--;
+		const li = $('#p-trashlist li[data-id="' + id + '"]');
+		if (li) {
+			const vecina = li.nextElementSibling || li.previousElementSibling;
+			const conFoco = li.contains(document.activeElement) || document.activeElement === document.body;
+			li.remove();
+			if (conFoco && vecina) vecina.querySelector("button").focus({ preventScroll: true });
 		}
+		pintarEnlacePapelera(--tr.total);
+		if (tr.items.length) pintarMasPapelera();
+		else if (tr.q && !tr.next) pintarPapelera();
+		else cargarPapelera(); // Se vació lo cargado: se pide otra vez desde el principio.
 	}
 
 	// Unidades: una casilla por talla y color. Empiezan vacías (0): lo que no se escribe no existe.
@@ -7016,6 +7110,8 @@
 			if ($("#p-trash")) $("#p-trash").onclick = papeleraProducto;
 			if ($("#p-trashlink")) $("#p-trashlink").onclick = abrirPapelera;
 			if ($("#p-trash-back")) $("#p-trash-back").onclick = () => { pr.papelera = false; pintarModo(); buscarProductos(pr.ppage || 1); };
+			if ($("#p-trash-q")) $("#p-trash-q").addEventListener("input", programarBusquedaPapelera);
+			if ($("#p-trash-more")) $("#p-trash-more").onclick = masPapelera;
 			pintarModo();
 			$("#p-q").addEventListener("input", programarBusquedaProducto);
 		}

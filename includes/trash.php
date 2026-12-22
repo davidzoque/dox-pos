@@ -373,18 +373,59 @@ function dox_pos_trash_done( $ids, $action ) {
 }
 
 /**
- * Los productos de la papelera (los del idioma principal), el que se fue hace menos tiempo primero.
+ * La condición SQL de la papelera: productos del idioma principal y, con algo escrito, los que lo llevan en el
+ * nombre, en su código o en el de una de sus tallas (WooCommerce manda las variaciones a la papelera con el producto
+ * y les deja el código). Las tildes no cuentan: lo resuelve el cotejamiento de la base.
  *
- * @param int $limit Cuántos como máximo.
+ * @param string $q Lo que se escribió; vacío, toda la papelera.
+ * @return string Ya preparada.
+ */
+function dox_pos_trash_where( $q = '' ) {
+	global $wpdb;
+	$where = "p.post_type = 'product' AND p.post_status = 'trash'" . dox_pos_lang_where( 'p' );
+	if ( '' === $q ) {
+		return $where;
+	}
+	$like = '%' . $wpdb->esc_like( $q ) . '%';
+	return $where . $wpdb->prepare( " AND ( p.post_title LIKE %s OR EXISTS ( SELECT 1 FROM {$wpdb->postmeta} s WHERE s.post_id = p.ID AND s.meta_key = '_sku' AND s.meta_value LIKE %s ) OR p.ID IN ( SELECT v.post_parent FROM {$wpdb->posts} v JOIN {$wpdb->postmeta} vm ON vm.post_id = v.ID AND vm.meta_key = '_sku' AND vm.meta_value LIKE %s WHERE v.post_type = 'product_variation' ) )", $like, $like, $like );
+}
+
+/**
+ * Los productos de la papelera (los del idioma principal), el que se fue hace menos tiempo primero; entre los que
+ * se fueron en el mismo segundo, el de id mayor. Se sigue desde un cursor (hora e id del último que ya se tiene) y
+ * no desde un número de fila: restaurar uno a mitad de la lista no salta ni repite ninguno.
+ *
+ * @param int    $limit Cuántos como máximo.
+ * @param string $q     Nombre o código; vacío, todos.
+ * @param string $after Cursor "hora-id"; vacío, desde el principio.
+ * @param string $next  Sale con el cursor para los siguientes, o '' si no hay más.
  * @return array[]
  */
-function dox_pos_trashed_products( $limit = 50 ) {
+function dox_pos_trashed_products( $limit = 50, $q = '', $after = '', &$next = '' ) {
 	global $wpdb;
-	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- $lang lo arma dox_pos_lang_where().
-	$ids = $wpdb->get_col( $wpdb->prepare( "SELECT p.ID FROM {$wpdb->posts} p LEFT JOIN {$wpdb->postmeta} t ON t.post_id = p.ID AND t.meta_key = '_wp_trash_meta_time' WHERE p.post_type = 'product' AND p.post_status = 'trash'" . dox_pos_lang_where( 'p' ) . ' GROUP BY p.ID ORDER BY MAX( CAST( t.meta_value AS UNSIGNED ) ) DESC, p.ID DESC LIMIT %d', max( 1, (int) $limit ) ) );
+	$limit  = max( 1, (int) $limit );
+	$having = '';
+	if ( preg_match( '/^(\d+)-(\d+)$/', (string) $after, $m ) ) {
+		$having = $wpdb->prepare( ' HAVING ( stamp < %d OR ( stamp = %d AND p.ID < %d ) )', $m[1], $m[1], $m[2] );
+	}
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- Las partes variables salen ya preparadas de dox_pos_trash_where() y de arriba.
+	$rows = $wpdb->get_results( "SELECT p.ID, COALESCE( MAX( CAST( t.meta_value AS UNSIGNED ) ), 0 ) AS stamp FROM {$wpdb->posts} p LEFT JOIN {$wpdb->postmeta} t ON t.post_id = p.ID AND t.meta_key = '_wp_trash_meta_time' WHERE " . dox_pos_trash_where( $q ) . " GROUP BY p.ID{$having} ORDER BY stamp DESC, p.ID DESC LIMIT " . ( $limit + 1 ) );
+	$next = '';
+	if ( count( $rows ) > $limit ) { // Se pide uno de más solo para saber si hay siguientes.
+		$rows = array_slice( $rows, 0, $limit );
+		$last = end( $rows );
+		$next = (int) $last->stamp . '-' . (int) $last->ID;
+	}
+	$ids = array_map( 'intval', wp_list_pluck( $rows, 'ID' ) );
+	// Todo de una vez (entradas, metas, términos y miniaturas), sin consultas por fila.
+	_prime_post_caches( $ids, true, true );
+	$thumbs = array_filter( array_map( fn( $pid ) => (int) get_post_meta( $pid, '_thumbnail_id', true ), $ids ) );
+	if ( $thumbs ) {
+		_prime_post_caches( array_values( array_unique( $thumbs ) ), false, true );
+	}
 	$out = array();
 	$now = time();
-	foreach ( array_map( 'intval', $ids ) as $pid ) {
+	foreach ( $ids as $pid ) {
 		$p = wc_get_product( $pid );
 		if ( ! $p ) {
 			continue;
@@ -414,22 +455,31 @@ function dox_pos_trashed_products( $limit = 50 ) {
 }
 
 /**
- * La lista de la papelera para la caja, con los días que WordPress la guarda.
+ * La lista de la papelera para la caja, con los días que WordPress la guarda. total es toda la papelera y found lo
+ * que coincide con la búsqueda; next, el cursor para "Ver más".
  *
+ * @param string $q     Nombre o código; vacío, todos.
+ * @param string $after Cursor de la página anterior.
  * @return array
  */
-function dox_pos_trash_list() {
-	$items = dox_pos_trashed_products();
-	return array( 'items' => $items, 'total' => max( count( $items ), dox_pos_trash_count() ), 'shown' => count( $items ), 'days' => (int) EMPTY_TRASH_DAYS );
+function dox_pos_trash_list( $q = '', $after = '' ) {
+	$q     = mb_substr( trim( (string) $q ), 0, 100 );
+	$next  = '';
+	$items = dox_pos_trashed_products( 50, $q, $after, $next );
+	$total = max( count( $items ), dox_pos_trash_count() );
+	$found = '' === $q ? $total : dox_pos_trash_count( $q );
+	return array( 'items' => $items, 'total' => $total, 'shown' => count( $items ), 'days' => (int) EMPTY_TRASH_DAYS, 'found' => $found, 'next' => $next );
 }
 
 /**
- * Cuántos productos hay en la papelera (para el aviso "Papelera (3)" de la lista de Productos).
+ * Cuántos productos hay en la papelera (para el aviso "Papelera (3)" de la lista de Productos), o cuántos de ellos
+ * coinciden con una búsqueda.
  *
+ * @param string $q Nombre o código; vacío, todos.
  * @return int
  */
-function dox_pos_trash_count() {
+function dox_pos_trash_count( $q = '' ) {
 	global $wpdb;
-	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- La parte de idiomas la arma dox_pos_lang_where().
-	return (int) $wpdb->get_var( "SELECT COUNT( DISTINCT p.ID ) FROM {$wpdb->posts} p WHERE p.post_type = 'product' AND p.post_status = 'trash'" . dox_pos_lang_where( 'p' ) );
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- La condición sale ya preparada de dox_pos_trash_where().
+	return (int) $wpdb->get_var( "SELECT COUNT( DISTINCT p.ID ) FROM {$wpdb->posts} p WHERE " . dox_pos_trash_where( $q ) );
 }

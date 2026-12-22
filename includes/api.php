@@ -555,8 +555,13 @@ function dox_pos_rest_trash_permission( WP_REST_Request $request ) {
 	return true;
 }
 
-function dox_pos_rest_trash_list() {
-	return rest_ensure_response( dox_pos_trash_list() );
+/**
+ * La lista de la papelera: q busca por nombre o código en toda ella y after sigue desde un cursor.
+ */
+function dox_pos_rest_trash_list( WP_REST_Request $request ) {
+	$q     = $request->get_param( 'q' );
+	$after = $request->get_param( 'after' );
+	return rest_ensure_response( dox_pos_trash_list( is_scalar( $q ) ? (string) $q : '', is_scalar( $after ) ? (string) $after : '' ) );
 }
 
 /**
