@@ -161,12 +161,13 @@ function dox_pos_site_url( $hash = '' ) {
 
 /**
  * ¿Tiene el Pro lo de las tiendas internacionales (idiomas y monedas, desde la 0.42.0)? Con uno más viejo el
- * aviso de la caja sigue saliendo, porque ese Pro no hace nada de eso.
+ * aviso de la caja sigue saliendo, porque ese Pro no hace nada de eso. Tampoco cuenta uno instalado que no está
+ * trabajando: su constante existe, pero no cargó las monedas.
  *
  * @return bool
  */
 function dox_pos_pro_has_international() {
-	return defined( 'DOX_POS_PRO_VERSION' ) && version_compare( (string) DOX_POS_PRO_VERSION, '0.42.0', '>=' );
+	return defined( 'DOX_POS_PRO_VERSION' ) && version_compare( (string) DOX_POS_PRO_VERSION, '0.42.0', '>=' ) && function_exists( 'dox_pos_pro_currency' );
 }
 
 /**

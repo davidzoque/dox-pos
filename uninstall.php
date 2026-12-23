@@ -32,6 +32,7 @@ foreach ( is_multisite() ? get_sites( array( 'fields' => 'ids', 'number' => 0 ) 
 	$GLOBALS['wpdb']->query( $GLOBALS['wpdb']->prepare( 'DROP TABLE IF EXISTS %i', $GLOBALS['wpdb']->prefix . 'dox_pos_app_codes' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	$GLOBALS['wpdb']->query( $GLOBALS['wpdb']->prepare( 'DROP TABLE IF EXISTS %i', $GLOBALS['wpdb']->prefix . 'dox_pos_app_phones' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	delete_option( 'dox_pos_app_db' );
+	delete_option( 'dox_pos_app_holder' );
 	if ( $dox_pos_switched ) {
 		restore_current_blog();
 	}

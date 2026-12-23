@@ -16,7 +16,7 @@
  *    como siempre, con contraseña o con código por correo, y pulsa "Conectar este teléfono". La caja
  *    vuelve a la app (doxpos://connected) con el código, que solo vale junto al verificador que la
  *    app guardó: si otra app del teléfono se queda con el enlace, no le sirve. La sesión que la persona
- *    abrió en ese navegador solo para conectar se cierra al canjear el código; una que ya estaba abierta, no.
+ *    abrió en ese navegador para conectar la app se cierra al canjear el código; una que ya estaba abierta, no.
  * 2. Con un QR: la caja abierta en el computador enseña un código que la app escanea. Con el PIN del Pro
  *    la caja es compartida y no crea códigos: su QR solo lleva la dirección de la tienda (camino 1).
  *
@@ -34,6 +34,11 @@
  * (2 minutos el QR, 10 el de la app) y se gasta con un UPDATE atómico (dos canjes a la vez: solo uno
  * afecta la fila), y muere antes si se cierra la sesión que lo creó o cambia la contraseña de quien lo
  * creó o de a quien conecta.
+ *
+ * La app la usa una persona por tienda, con un teléfono: el titular (dox_pos_app_holder). Lo elige un
+ * administrador en la ventana del teléfono; sin elegir, es el administrador que lo conectó primero. Se
+ * comprueba al dar el código, al canjearlo y en cada petición. Un añadido puede dejar entrar a más gente con
+ * el filtro dox_pos_app_access; cuando deja de hacerlo, vuelve a decidir el titular.
  *
  * De fábrica está APAGADO (la app todavía no existe): ver dox_pos_app_enabled().
  *
@@ -230,6 +235,15 @@ function dox_pos_app_db_error() {
 }
 
 /**
+ * El código no sirve: caducó, ya se usó o quien lo creó no puede crearlo.
+ *
+ * @return WP_Error
+ */
+function dox_pos_app_code_error() {
+	return new WP_Error( 'dox_pos_app_code', __( 'This code is no longer valid. Make a new one in the register.', 'dox-pos' ), array( 'status' => 400 ) );
+}
+
+/**
  * La huella de la sesión abierta en este navegador, para no anular los códigos de otra caja.
  *
  * @return string
@@ -254,8 +268,9 @@ function dox_pos_app_session_alive( $user_id, $hash ) {
 
 /**
  * Cierra la sesión del navegador que se abrió para esta petición de la app: el teléfono ya tiene su llave y esa
- * sesión se quedaría abierta sin que nadie la use. Solo si lleva la marca de esta misma petición
- * (dox_pos_app_mark_session): una que ya estaba abierta, o abierta para otra, no se toca.
+ * sesión se quedaría abierta sin que nadie la use. Solo si lleva la marca de una petición de la app
+ * (dox_pos_app_mark_session): la de esta o la de otra que quedó a medias en el mismo navegador. Una sin marca,
+ * que ya estaba abierta, no se toca nunca.
  *
  * @param int    $user_id El usuario de la sesión.
  * @param string $hash    Su huella, como la guarda WordPress.
@@ -266,11 +281,14 @@ function dox_pos_app_close_session( $user_id, $hash, $request ) {
 		return;
 	}
 	$manager = WP_Session_Tokens::get_instance( $user_id );
+	// Las sesiones van todas en un solo dato y se guarda la lista entera: se lee otra vez justo antes, para no
+	// borrar una que se abrió mientras tanto.
+	wp_cache_delete( $user_id, 'user_meta' );
 	// Como en dox_pos_app_session_alive(): sin el token, solo se llega por la huella.
 	$close = Closure::bind(
-		function ( $verifier ) use ( $request ) {
+		function ( $verifier ) {
 			$session = $this->get_session( $verifier );
-			if ( $session && hash_equals( $request, (string) ( $session['dox_pos_app'] ?? '' ) ) ) {
+			if ( $session && ! empty( $session['dox_pos_app'] ) ) {
 				$this->update_session( $verifier, null );
 			}
 		},
@@ -320,7 +338,7 @@ function dox_pos_app_qr_text( $code = '' ) {
  */
 function dox_pos_app_claim( $code, $verifier, $device ) {
 	global $wpdb;
-	$bad = new WP_Error( 'dox_pos_app_code', __( 'This code is no longer valid. Make a new one in the register.', 'dox-pos' ), array( 'status' => 400 ) );
+	$bad    = dox_pos_app_code_error();
 	$status = dox_pos_app_status(); // Antes de gastar el código: sin HTTPS no se entrega ninguna llave.
 	if ( ! $status['ok'] ) {
 		return new WP_Error( 'dox_pos_app_' . $status['reason'], $status['message'], array( 'status' => 400 ) );
@@ -348,6 +366,30 @@ function dox_pos_app_claim( $code, $verifier, $device ) {
 			return $bad;
 		}
 	}
+	// De uno en uno: dos canjes a la vez no pueden dejar dos teléfonos. Sin candado no se gasta el código.
+	if ( ! dox_pos_app_lock() ) {
+		return dox_pos_app_db_error();
+	}
+	try {
+		return dox_pos_app_redeem( $row, $device );
+	} finally {
+		dox_pos_app_unlock();
+	}
+}
+
+/**
+ * La segunda mitad del canje, con el candado puesto: gasta el código, comprueba a todos y crea el teléfono.
+ *
+ * @param array  $row    La fila del código, ya comprobada.
+ * @param string $device El nombre del teléfono.
+ * @return array|WP_Error
+ */
+function dox_pos_app_redeem( $row, $device ) {
+	global $wpdb;
+	$bad   = dox_pos_app_code_error();
+	$table = dox_pos_app_table();
+	$hash  = $row['code_hash'];
+	$now   = gmdate( 'Y-m-d H:i:s' );
 	// Se gasta antes de crear nada: si dos peticiones llegan a la vez, solo una cambia la fila.
 	$spent = $wpdb->query( $wpdb->prepare( 'UPDATE %i SET used_at = %s WHERE code_hash = %s AND used_at IS NULL AND expires_at >= %s', $table, $now, $hash, $now ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	if ( false === $spent ) {
@@ -383,6 +425,10 @@ function dox_pos_app_claim( $code, $verifier, $device ) {
 	if ( ! $status['ok'] ) {
 		return new WP_Error( 'dox_pos_app_' . $status['reason'], $status['message'], array( 'status' => 400 ) );
 	}
+	dox_pos_app_holder( true ); // Con el candado puesto manda lo que dice la base, no la caché.
+	if ( ! dox_pos_app_can_take( $user ) ) {
+		return dox_pos_app_access_error();
+	}
 	$device = trim( preg_replace( '/[^\p{L}\p{N} ._\'’()-]/u', '', is_string( $device ) ? $device : '' ) );
 	$device = '' !== $device ? mb_substr( $device, 0, 60 ) : __( 'Phone', 'dox-pos' );
 	$id     = wp_generate_uuid4();
@@ -402,6 +448,10 @@ function dox_pos_app_claim( $code, $verifier, $device ) {
 		)
 	);
 	if ( ! $made ) {
+		return dox_pos_app_db_error();
+	}
+	if ( ! dox_pos_app_taken( $user, $id ) ) {
+		$wpdb->delete( dox_pos_app_phones_table(), array( 'id' => $id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		return dox_pos_app_db_error();
 	}
 	dox_pos_app_close_session( (int) $row['created_by'], (string) $row['session_hash'], (string) ( $row['request'] ?? '' ) );
@@ -500,6 +550,245 @@ function dox_pos_app_devices( $user_id ) {
 	return $out;
 }
 
+/* ------------------------------------- Quién usa la app: una persona, un teléfono */
+
+/**
+ * Un turno para cambiar quién usa la app. Se puede pedir dentro de otro: solo lo suelta el de fuera.
+ *
+ * @return bool
+ */
+function dox_pos_app_lock() {
+	global $wpdb;
+	$depth = (int) ( $GLOBALS['dox_pos_app_lock'] ?? 0 );
+	if ( ! $depth && '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK( %s, 5 )', dox_pos_app_lock_name() ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return false;
+	}
+	$GLOBALS['dox_pos_app_lock'] = $depth + 1;
+	return true;
+}
+
+function dox_pos_app_unlock() {
+	global $wpdb;
+	$GLOBALS['dox_pos_app_lock'] = max( 0, (int) ( $GLOBALS['dox_pos_app_lock'] ?? 0 ) - 1 );
+	if ( ! $GLOBALS['dox_pos_app_lock'] ) {
+		$wpdb->query( $wpdb->prepare( 'DO RELEASE_LOCK( %s )', dox_pos_app_lock_name() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	}
+}
+
+// Uno por tienda: los candados de MySQL son de todo el servidor.
+function dox_pos_app_lock_name() {
+	global $wpdb;
+	return 'dox_pos_app_' . md5( DB_NAME . $wpdb->prefix );
+}
+
+/**
+ * ¿Un añadido deja entrar a esta persona? Solo cuenta un true; con cualquier otra cosa decide el titular.
+ *
+ * @param WP_User $user La persona.
+ * @return bool
+ */
+function dox_pos_app_granted( $user ) {
+	return true === apply_filters( 'dox_pos_app_access', null, $user );
+}
+
+/**
+ * El titular: quién usa la app en esta tienda y con qué teléfono. user 0 = libre (nadie, o alguien que ya no
+ * existe o perdió la caja). Si nunca se eligió, es el administrador que conectó su teléfono primero.
+ *
+ * @param bool $fresh Leerlo de la base y no de la caché.
+ * @return array{user:int,phone:string}
+ */
+function dox_pos_app_holder( $fresh = false ) {
+	if ( $fresh ) {
+		dox_pos_app_forget_holder();
+	}
+	$saved = get_option( 'dox_pos_app_holder', null );
+	if ( ! is_array( $saved ) ) {
+		$saved = dox_pos_app_first_holder();
+	}
+	$user = get_userdata( (int) ( $saved['user'] ?? 0 ) );
+	if ( ! $user || ! user_can( $user, DOX_POS_CAP ) || ( is_multisite() && ! is_user_member_of_blog( $user->ID ) ) ) {
+		return array(
+			'user'  => 0,
+			'phone' => '',
+		);
+	}
+	return array(
+		'user'  => $user->ID,
+		'phone' => (string) ( $saved['phone'] ?? '' ),
+	);
+}
+
+// Quita al titular de la caché, también de la lista de opciones que no existen.
+function dox_pos_app_forget_holder() {
+	wp_cache_delete( 'dox_pos_app_holder', 'options' );
+	$none = wp_cache_get( 'notoptions', 'options' );
+	if ( is_array( $none ) && isset( $none['dox_pos_app_holder'] ) ) {
+		unset( $none['dox_pos_app_holder'] );
+		wp_cache_set( 'notoptions', $none, 'options' );
+	}
+}
+
+/**
+ * Guarda al titular. Siempre con el candado puesto.
+ *
+ * @param int    $user_id La persona.
+ * @param string $phone   Su teléfono, o vacío si todavía no hay.
+ * @return bool
+ */
+function dox_pos_app_save_holder( $user_id, $phone = '' ) {
+	$holder = array(
+		'user'  => (int) $user_id,
+		'phone' => (string) $phone,
+	);
+	dox_pos_app_forget_holder();
+	update_option( 'dox_pos_app_holder', $holder, false );
+	dox_pos_app_forget_holder();
+	return get_option( 'dox_pos_app_holder' ) === $holder; // Leído de la base: update_option() también da false si no cambió nada.
+}
+
+/**
+ * Nadie ha elegido todavía: el administrador con un teléfono conectado que lo conectó primero. Se guarda una
+ * vez. Si no hay ninguno no se guarda nada y queda libre.
+ *
+ * @return array{user:int,phone:string}
+ */
+function dox_pos_app_first_holder() {
+	global $wpdb;
+	$found = array(
+		'user'  => 0,
+		'phone' => '',
+	);
+	$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i WHERE revoked_at IS NULL AND COALESCE(last_used_at, created_at) >= %s ORDER BY created_at, id', dox_pos_app_phones_table(), dox_pos_app_idle_cutoff() ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	foreach ( (array) $rows as $row ) {
+		$user = get_userdata( (int) $row['user_id'] );
+		if ( $user && user_can( $user, 'manage_options' ) && user_can( $user, DOX_POS_CAP ) && hash_equals( $row['pass_mark'], dox_pos_app_pass_mark( $user ) ) && dox_pos_app_maker_ok( $row, $user ) ) {
+			$found['user'] = $user->ID;
+			break;
+		}
+	}
+	if ( ! $found['user'] || ! dox_pos_app_lock() ) {
+		return $found; // Sin candado vale igual para esta petición: la siguiente lo guarda.
+	}
+	dox_pos_app_forget_holder();
+	$saved = get_option( 'dox_pos_app_holder', null );
+	if ( is_array( $saved ) ) {
+		$found = $saved; // Otra petición llegó antes.
+	} else {
+		dox_pos_app_save_holder( $found['user'] );
+	}
+	dox_pos_app_unlock();
+	return $found;
+}
+
+/**
+ * El teléfono con el que entra el titular. Si el guardado ya no está conectado, vale el que usó más
+ * recientemente de los que le queden.
+ *
+ * @param array $holder Lo de dox_pos_app_holder().
+ * @return string
+ */
+function dox_pos_app_holder_phone( $holder ) {
+	$last  = -1;
+	$phone = '';
+	foreach ( dox_pos_app_devices( $holder['user'] ) as $d ) {
+		if ( $d['uuid'] === $holder['phone'] ) {
+			return $holder['phone'];
+		}
+		$used = max( (int) $d['last_used'], $d['created'] );
+		if ( ! $d['paused'] && $used > $last ) {
+			$last  = $used;
+			$phone = $d['uuid'];
+		}
+	}
+	if ( '' !== $phone && dox_pos_app_lock() ) {
+		if ( dox_pos_app_holder( true ) === $holder ) {
+			dox_pos_app_save_holder( $holder['user'], $phone );
+		}
+		dox_pos_app_unlock();
+	}
+	return $phone;
+}
+
+/**
+ * ¿Puede esta persona usar la app, y con este teléfono?
+ *
+ * @param WP_User $user  La persona.
+ * @param string  $phone El teléfono, o vacío para mirar solo a la persona.
+ * @return bool
+ */
+function dox_pos_app_access( $user, $phone = '' ) {
+	if ( dox_pos_app_granted( $user ) ) {
+		return true;
+	}
+	$holder = dox_pos_app_holder();
+	return $holder['user'] === $user->ID && ( '' === $phone || $phone === $holder['phone'] || $phone === dox_pos_app_holder_phone( $holder ) );
+}
+
+/**
+ * ¿Puede esta persona conectar un teléfono? El titular o, si no hay, un administrador.
+ *
+ * @param WP_User $user La persona.
+ * @return bool
+ */
+function dox_pos_app_can_take( $user ) {
+	if ( dox_pos_app_granted( $user ) ) {
+		return true;
+	}
+	$holder = dox_pos_app_holder();
+	return $holder['user'] === $user->ID || ( ! $holder['user'] && user_can( $user, 'manage_options' ) );
+}
+
+/**
+ * Se conectó un teléfono. Es el del titular, y los que tuviera antes se desconectan. A quien deja entrar un
+ * añadido no se le desconecta nada, y solo se apunta si ya era el titular.
+ *
+ * @param WP_User $user  La persona.
+ * @param string  $phone El teléfono nuevo.
+ * @return bool
+ */
+function dox_pos_app_taken( $user, $phone ) {
+	global $wpdb;
+	if ( dox_pos_app_granted( $user ) ) {
+		$saved = get_option( 'dox_pos_app_holder', null );
+		return ! is_array( $saved ) || (int) ( $saved['user'] ?? 0 ) !== $user->ID || dox_pos_app_save_holder( $user->ID, $phone );
+	}
+	if ( ! dox_pos_app_save_holder( $user->ID, $phone ) ) {
+		return false;
+	}
+	$wpdb->query( $wpdb->prepare( 'UPDATE %i SET revoked_at = %s WHERE user_id = %d AND id <> %s AND revoked_at IS NULL', dox_pos_app_phones_table(), gmdate( 'Y-m-d H:i:s' ), $user->ID, $phone ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	return true;
+}
+
+/**
+ * Cambia quién usa la app. Los teléfonos y los códigos pendientes de la persona anterior dejan de valer.
+ *
+ * @param int $user_id La persona nueva.
+ * @return true|WP_Error
+ */
+function dox_pos_app_set_holder( $user_id ) {
+	if ( ! dox_pos_app_lock() ) {
+		return dox_pos_app_db_error();
+	}
+	$old  = dox_pos_app_holder( true );
+	$done = $old['user'] === (int) $user_id || dox_pos_app_save_holder( $user_id );
+	$prev = $done && $old['user'] && $old['user'] !== (int) $user_id ? get_userdata( $old['user'] ) : null;
+	if ( $prev && ! dox_pos_app_granted( $prev ) ) {
+		dox_pos_app_revoke( $prev->ID );
+	}
+	dox_pos_app_unlock();
+	return $done ? true : dox_pos_app_db_error();
+}
+
+/**
+ * Esta persona no usa la app en esta tienda. 403 y no 401: la app conserva su llave, porque puede volver a valer.
+ *
+ * @return WP_Error
+ */
+function dox_pos_app_access_error() {
+	return new WP_Error( 'dox_pos_app_access', __( 'This store has not turned on app access for you. Talk to whoever manages it.', 'dox-pos' ), array( 'status' => 403 ) );
+}
+
 /**
  * Deja el correo para después de responder: el servidor de correo puede tardar y el teléfono está
  * esperando. Con PHP-FPM o LiteSpeed se cierra la respuesta y se manda; si no, lo manda Action Scheduler.
@@ -595,17 +884,6 @@ function dox_pos_app_revoke( $user_id, $given = false ) {
 	}
 	$wpdb->query( $wpdb->prepare( 'UPDATE %i SET revoked_at = %s WHERE ( user_id = %d OR created_by = %d ) AND revoked_at IS NULL', dox_pos_app_phones_table(), gmdate( 'Y-m-d H:i:s' ), $user_id, $given ? $user_id : 0 ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	$wpdb->query( $wpdb->prepare( 'UPDATE %i SET used_at = %s WHERE used_at IS NULL AND (user_id = %d OR created_by = %d OR actor_id = %d)', dox_pos_app_table(), gmdate( 'Y-m-d H:i:s' ), $user_id, $user_id, $user_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-}
-
-/**
- * Quién tiene algún teléfono conectado en este sitio. Se sacan de la tabla, no por el permiso: quien lo
- * perdió también tiene que salir en la lista.
- *
- * @return int[]
- */
-function dox_pos_app_users() {
-	global $wpdb;
-	return array_map( 'intval', (array) $wpdb->get_col( $wpdb->prepare( 'SELECT DISTINCT user_id FROM %i WHERE revoked_at IS NULL', dox_pos_app_phones_table() ) ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 }
 
 /**
@@ -752,6 +1030,22 @@ function dox_pos_app_routes() {
 			'permission_callback' => 'dox_pos_rest_permission',
 		)
 	);
+	// Quién usa la app en esta tienda: lo elige un administrador.
+	register_rest_route(
+		$ns,
+		'/app/holder',
+		array(
+			'methods'             => WP_REST_Server::CREATABLE,
+			'callback'            => 'dox_pos_rest_app_holder',
+			'permission_callback' => 'dox_pos_rest_permission',
+			'args'                => array(
+				'user' => array(
+					'type'     => 'integer',
+					'required' => true,
+				),
+			),
+		)
+	);
 	register_rest_route(
 		$ns,
 		'/app/devices',
@@ -876,7 +1170,7 @@ function dox_pos_app_authenticate( $result ) {
 		$status = dox_pos_app_status();
 		return new WP_Error( 'dox_pos_app_https', $status['message'], array( 'status' => 403 ) );
 	}
-	$phone = dox_pos_app_check_key( sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_DOX_APP_KEY'] ) ) );
+	$phone = dox_pos_app_check_key( sanitize_text_field( wp_unslash( $_SERVER['HTTP_X_DOX_APP_KEY'] ) ), $route );
 	if ( is_wp_error( $phone ) ) {
 		return $phone;
 	}
@@ -888,10 +1182,11 @@ function dox_pos_app_authenticate( $result ) {
 /**
  * Comprueba una llave ("id.secreto") contra la tabla de este sitio y contra su usuario.
  *
- * @param string $key La llave.
+ * @param string $key   La llave.
+ * @param string $route La ruta que pide: sin acceso a la app, un teléfono solo puede desconectarse a sí mismo.
  * @return array|WP_Error La fila del teléfono.
  */
-function dox_pos_app_check_key( $key ) {
+function dox_pos_app_check_key( $key, $route = '' ) {
 	global $wpdb;
 	$bad = new WP_Error( 'dox_pos_app_key', __( 'This phone is no longer connected. Connect it again from the register.', 'dox-pos' ), array( 'status' => 401 ) );
 	// No hay tope de intentos: adivinar un secreto de 256 bits no es posible, y un tope solo podría dejar
@@ -930,12 +1225,33 @@ function dox_pos_app_check_key( $key ) {
 	if ( ! dox_pos_app_maker_ok( $row, $user ) ) {
 		return $wpdb->last_error ? dox_pos_app_db_error() : $bad;
 	}
+	// No es quien usa la app en esta tienda, o no es su teléfono. La llave sigue guardada por si vuelve a valer.
+	if ( ! dox_pos_app_access( $user, $row['id'] ) ) {
+		if ( $wpdb->last_error ) {
+			return dox_pos_app_db_error();
+		}
+		if ( strtolower( untrailingslashit( $route ) ) !== dox_pos_app_own_route( $row ) ) {
+			return dox_pos_app_access_error();
+		}
+		$row['leaving'] = true; // dox_pos_app_fence() no le deja otra cosa.
+		return $row;
+	}
 	// El último uso se apunta como mucho cada 5 minutos.
 	$now = time();
 	if ( null === $row['last_used_at'] || strtotime( $row['last_used_at'] . ' UTC' ) < $now - 5 * MINUTE_IN_SECONDS ) {
 		$wpdb->update( $table, array( 'last_used_at' => gmdate( 'Y-m-d H:i:s', $now ) ), array( 'id' => $row['id'] ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	}
 	return $row;
+}
+
+/**
+ * La ruta con la que un teléfono se desconecta a sí mismo.
+ *
+ * @param array $row La fila del teléfono.
+ * @return string
+ */
+function dox_pos_app_own_route( $row ) {
+	return '/dox-pos/v1/app/devices/' . (int) $row['user_id'] . '/' . $row['id'];
 }
 
 /**
@@ -989,6 +1305,10 @@ function dox_pos_app_fence( $result, $unused, $request ) {
 	if ( isset( $GLOBALS['dox_pos_app_phone'] ) && preg_match( '#^/+dox-pos/v1/+counter/+unlock[\s/\\\\]*$#i', (string) $request->get_route() ) ) {
 		return new WP_Error( 'dox_pos_app_pin', __( 'A connected phone already works as its own user: it does not use the PIN.', 'dox-pos' ), array( 'status' => 403 ) );
 	}
+	// Sin acceso a la app, el teléfono solo puede desconectarse a sí mismo.
+	if ( ! empty( $GLOBALS['dox_pos_app_phone']['leaving'] ) && ( 'DELETE' !== $request->get_method() || strtolower( untrailingslashit( (string) $request->get_route() ) ) !== dox_pos_app_own_route( $GLOBALS['dox_pos_app_phone'] ) ) ) {
+		return dox_pos_app_access_error();
+	}
 	if ( ! isset( $GLOBALS['dox_pos_app_phone'] ) || dox_pos_app_is_route( $request->get_route() ) ) {
 		return $result;
 	}
@@ -1033,7 +1353,32 @@ function dox_pos_app_lift_pin( $result, $server, $request ) {
 	return preg_match( '#^/dox-pos/v1/app/(info|claim)$#', $route ) || dox_pos_app_skips_pin() ? null : $result;
 }
 
+// El código es para quien lo pide. Un administrador que no usa la app lo pide para quien sí: así le enseña el
+// QR a la persona que eligió.
 function dox_pos_rest_app_code( WP_REST_Request $request ) {
+	$uid  = (int) $request->get_param( 'user' );
+	$me   = dox_pos_actor_id(); // Con PIN, quien lo puso; sin PIN, la sesión.
+	$user = $me ? get_userdata( $me ) : null;
+	if ( $user && ! dox_pos_app_granted( $user ) && dox_pos_app_can_choose() ) {
+		$holder = dox_pos_app_holder();
+		$user   = $holder['user'] ? get_userdata( $holder['user'] ) : $user;
+	}
+	// Quien nombra a alguien espera un código para esa persona: nunca se le da el de otra.
+	if ( $user && $uid && $uid !== $user->ID && ! isset( $GLOBALS['dox_pos_app_phone'] ) ) {
+		return dox_pos_app_access_error();
+	}
+	$out = dox_pos_app_make_code( $user );
+	return is_wp_error( $out ) ? $out : rest_ensure_response( $out );
+}
+
+/**
+ * Hace en la caja el código del teléfono de una persona, con todas las comprobaciones: quién lo pide, para
+ * quién y desde dónde.
+ *
+ * @param WP_User|null $user De quién queda el teléfono.
+ * @return array|WP_Error
+ */
+function dox_pos_app_make_code( $user ) {
 	// Los códigos se hacen en la caja: un teléfono no conecta otros (uno perdido no se reproduce).
 	if ( isset( $GLOBALS['dox_pos_app_phone'] ) ) {
 		return new WP_Error( 'dox_pos_app_code_web', __( 'Make the code in the register, not from a phone.', 'dox-pos' ), array( 'status' => 403 ) );
@@ -1046,40 +1391,37 @@ function dox_pos_rest_app_code( WP_REST_Request $request ) {
 	if ( '' === wp_get_session_token() ) {
 		return new WP_Error( 'dox_pos_app_code_web', __( 'Make the code in the register, not from a phone.', 'dox-pos' ), array( 'status' => 403 ) );
 	}
-	$uid = (int) $request->get_param( 'user' );
-	$me  = dox_pos_actor_id(); // Con PIN, quien lo puso; sin PIN, la sesión.
+	$me = dox_pos_actor_id();
 	if ( ! $me ) {
 		return new WP_Error( 'dox_pos_pin', __( 'Enter your PIN to carry on.', 'dox-pos' ), array( 'status' => 423 ) );
 	}
-	if ( $uid && $uid !== $me ) {
+	if ( ! $user || $user->ID !== $me ) {
 		// El QR de otra persona (una cajera): solo quien gestiona la tienda, y para alguien que pueda usar la caja.
 		if ( ! dox_pos_app_can_manage() ) {
 			return new WP_Error( 'dox_pos_sin_permiso', __( 'Your user does not have access to the register.', 'dox-pos' ), array( 'status' => 403 ) );
 		}
-		$user = get_userdata( $uid );
 		if ( ! $user || ! user_can( $user, DOX_POS_CAP ) ) {
 			return new WP_Error( 'dox_pos_app_user', __( 'That user does not have access to the register.', 'dox-pos' ), array( 'status' => 400 ) );
 		}
-	} else {
-		$user = get_userdata( $me );
 	}
-	if ( ! $user || ! dox_pos_app_allowed( $user ) ) {
+	if ( ! dox_pos_app_allowed( $user ) ) {
 		return new WP_Error( 'dox_pos_sin_permiso', __( 'That user can do more than you, or more than the account this register is signed in with: they have to connect their own phone.', 'dox-pos' ), array( 'status' => 403 ) );
 	}
 	$status = dox_pos_app_status( $user );
 	if ( ! $status['ok'] ) {
 		return new WP_Error( 'dox_pos_app_' . $status['reason'], $status['message'], array( 'status' => 400 ) );
 	}
+	if ( ! dox_pos_app_can_take( $user ) ) {
+		return dox_pos_app_access_error();
+	}
 	$code = dox_pos_app_new_code( $user->ID, '', $me );
 	if ( is_wp_error( $code ) ) {
 		return $code;
 	}
-	return rest_ensure_response(
-		array(
-			'qr'         => dox_pos_app_qr_text( $code ),
-			'expires_in' => DOX_POS_APP_QR_TTL,
-			'user'       => $user->display_name,
-		)
+	return array(
+		'qr'         => dox_pos_app_qr_text( $code ),
+		'expires_in' => DOX_POS_APP_QR_TTL,
+		'user'       => $user->display_name,
 	);
 }
 
@@ -1107,7 +1449,8 @@ function dox_pos_rest_app_me() {
 	if ( $no_pin ) {
 		remove_filter( 'option_dox_pos_counter_pro', 'dox_pos_app_without_pin' );
 	}
-	unset( $cfg['nonce'], $cfg['logout'] ); // ...sin lo que solo sirve con la sesión del navegador.
+	// ...sin lo que solo sirve con la sesión del navegador ni lo de las cuentas y ajustes de quien administra.
+	unset( $cfg['nonce'], $cfg['logout'], $cfg['license_state'], $cfg['license_settings_url'], $cfg['account_url'], $cfg['ai_settings_url'] );
 	return rest_ensure_response(
 		array(
 			'user' => array(
@@ -1131,47 +1474,94 @@ function dox_pos_app_without_pin( $settings ) {
 	return $settings;
 }
 
+/**
+ * ¿Puede quien está en la caja elegir quién usa la app? Un administrador: la cuenta abierta en el equipo y, con
+ * PIN, también quien lo puso. Nunca desde un teléfono.
+ *
+ * @return bool
+ */
+function dox_pos_app_can_choose() {
+	return ! isset( $GLOBALS['dox_pos_app_phone'] ) && current_user_can( 'manage_options' ) && dox_pos_actor_can( 'manage_options' );
+}
+
+function dox_pos_rest_app_holder( WP_REST_Request $request ) {
+	if ( ! dox_pos_app_can_choose() ) {
+		return new WP_Error( 'dox_pos_sin_permiso', __( 'Your user does not have access to the register.', 'dox-pos' ), array( 'status' => 403 ) );
+	}
+	$user = get_userdata( (int) $request->get_param( 'user' ) );
+	if ( ! $user || ! user_can( $user, DOX_POS_CAP ) || ( is_multisite() && ! is_user_member_of_blog( $user->ID ) ) ) {
+		return new WP_Error( 'dox_pos_app_user', __( 'That person does not have access to the register.', 'dox-pos' ), array( 'status' => 400 ) );
+	}
+	$done = dox_pos_app_set_holder( $user->ID );
+	return is_wp_error( $done ) ? $done : rest_ensure_response(
+		array(
+			'holder' => array(
+				'id'   => $user->ID,
+				'name' => $user->display_name,
+			),
+		)
+	);
+}
+
 function dox_pos_rest_app_devices() {
-	$manage = dox_pos_app_can_manage();
 	$me     = dox_pos_actor_id();
-	$ids    = $manage ? array_unique( array_merge( array( $me ), dox_pos_app_users() ) ) : array( $me );
-	$out    = array();
-	foreach ( $ids as $id ) {
-		$devices = dox_pos_app_devices( (int) $id );
-		if ( $devices ) {
-			$u     = get_userdata( (int) $id );
-			$out[] = array(
-				'user'    => (int) $id,
-				'name'    => $u ? $u->display_name : '',
-				'devices' => $devices,
+	$self   = $me ? get_userdata( $me ) : null;
+	$pin    = (bool) apply_filters( 'dox_pos_counter_pin_active', false );
+	$ids    = array( $me );
+	$holder = null;
+	$people = array();
+	// Quien administra ve también el teléfono del titular, y un administrador puede elegir a otro. A quien deja
+	// entrar un añadido no le hace falta nada de eso.
+	if ( $self && ! dox_pos_app_granted( $self ) && dox_pos_app_can_manage() ) {
+		$saved  = dox_pos_app_holder();
+		$user   = $saved['user'] ? get_userdata( $saved['user'] ) : null;
+		$holder = array(
+			'id'   => $user ? $user->ID : 0,
+			'name' => $user ? $user->display_name : '',
+		);
+		if ( $user ) {
+			$ids[] = $user->ID;
+		}
+		if ( dox_pos_app_can_choose() ) {
+			$found = get_users(
+				array(
+					'capability' => DOX_POS_CAP,
+					'fields'     => 'ID',
+					'number'     => 200,
+				)
 			);
+			foreach ( array_unique( array_merge( $ids, array_map( 'intval', $found ) ) ) as $id ) {
+				$u = get_userdata( $id );
+				if ( $u && user_can( $u, DOX_POS_CAP ) && ( ! is_multisite() || is_user_member_of_blog( $id ) ) ) {
+					$people[] = array(
+						'id'   => (int) $id,
+						'name' => $u->display_name,
+					);
+				}
+			}
 		}
 	}
-	$pin    = (bool) apply_filters( 'dox_pos_counter_pin_active', false );
-	$people = array();
-	if ( $manage && ! $pin ) { // Para el selector "Conectar el teléfono de…": quienes pueden usar la caja.
-		$can_use = get_users(
-			array(
-				'capability' => DOX_POS_CAP,
-				'fields'     => 'ID',
-				'number'     => 200,
-			)
-		);
-		foreach ( array_unique( array_merge( array( $me ), array_map( 'intval', $can_use ) ) ) as $id ) {
-			$u = get_userdata( $id );
-			if ( $u && user_can( $u, DOX_POS_CAP ) && dox_pos_app_allowed( $u ) ) {
-				$people[] = array(
-					'id'   => (int) $id,
-					'name' => $u->display_name,
-				);
-			}
+	$out = array();
+	foreach ( array_unique( $ids ) as $id ) {
+		$devices = dox_pos_app_devices( $id );
+		foreach ( $devices as $i => $d ) { // También está en pausa el de quien hoy no usa la app en esta tienda.
+			$devices[ $i ]['paused'] = $d['paused'] || ! dox_pos_app_access( get_userdata( $id ), $d['uuid'] );
+		}
+		if ( $devices ) {
+			$out[] = array(
+				'user'    => $id,
+				'name'    => get_userdata( $id )->display_name,
+				'devices' => $devices,
+			);
 		}
 	}
 	return rest_ensure_response(
 		array(
 			'me'      => $me,
 			'users'   => $out,
-			'people'  => $people,
+			'holder'  => $holder, // null: no le toca verlo.
+			'choices' => $people, // A quién se puede elegir; vacío si no puede.
+			'team'    => $people && ! dox_pos_pro_active(), // El aviso de que el equipo va con el Pro.
 			'pin'     => $pin, // La caja pide PIN: no se crean códigos y el QR lleva solo la dirección.
 			'address' => dox_pos_app_qr_text(),
 		)
@@ -1179,7 +1569,20 @@ function dox_pos_rest_app_devices() {
 }
 
 function dox_pos_rest_app_disconnect( WP_REST_Request $request ) {
-	$uid = (int) $request['user'];
+	$done = dox_pos_app_disconnect( (int) $request['user'], (string) $request['uuid'] );
+	return is_wp_error( $done ) ? $done : rest_ensure_response( array( 'ok' => true ) );
+}
+
+/**
+ * Desconecta un teléfono: el propio, o el de otra persona si quien está en la caja gestiona la tienda y puede
+ * todo lo que ella.
+ *
+ * @param int    $uid  De quién es.
+ * @param string $uuid El teléfono.
+ * @return true|WP_Error
+ */
+function dox_pos_app_disconnect( $uid, $uuid ) {
+	global $wpdb;
 	if ( dox_pos_actor_id() !== $uid && ! dox_pos_app_can_manage() ) {
 		return new WP_Error( 'dox_pos_sin_permiso', __( 'Your user does not have access to the register.', 'dox-pos' ), array( 'status' => 403 ) );
 	}
@@ -1187,12 +1590,11 @@ function dox_pos_rest_app_disconnect( WP_REST_Request $request ) {
 	if ( $target && ! ( dox_pos_app_covers( wp_get_current_user(), $target ) && dox_pos_app_covers( dox_pos_actor(), $target ) ) ) {
 		return new WP_Error( 'dox_pos_sin_permiso', __( 'That user can do more than you, or more than the account this register is signed in with: they have to disconnect their own phone.', 'dox-pos' ), array( 'status' => 403 ) );
 	}
-	global $wpdb;
-	$done = $wpdb->query( $wpdb->prepare( 'UPDATE %i SET revoked_at = %s WHERE id = %s AND user_id = %d AND revoked_at IS NULL', dox_pos_app_phones_table(), gmdate( 'Y-m-d H:i:s' ), (string) $request['uuid'], $uid ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	$done = $wpdb->query( $wpdb->prepare( 'UPDATE %i SET revoked_at = %s WHERE id = %s AND user_id = %d AND revoked_at IS NULL', dox_pos_app_phones_table(), gmdate( 'Y-m-d H:i:s' ), $uuid, $uid ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	if ( ! $done ) {
 		return new WP_Error( 'dox_pos_app_device', __( 'That phone is no longer connected.', 'dox-pos' ), array( 'status' => 404 ) );
 	}
-	return rest_ensure_response( array( 'ok' => true ) );
+	return true;
 }
 
 /* ------------------------------------------------- "Conectar este teléfono" */
@@ -1369,6 +1771,10 @@ function dox_pos_app_connect_screen( $pending ) {
 			$error        = __( 'This register asks for a PIN, so sign in again to connect this phone. Tap "Use another account" and sign in with your own.', 'dox-pos' );
 			$status['ok'] = false;
 		}
+	}
+	if ( $status['ok'] && ! dox_pos_app_can_take( $user ) ) {
+		$error        = dox_pos_app_access_error()->get_error_message();
+		$status['ok'] = false;
 	}
 	$choice = isset( $_POST['dox_pos_app'] ) ? sanitize_key( wp_unslash( $_POST['dox_pos_app'] ) ) : '';
 	if ( '' !== $choice ) {

@@ -5,9 +5,13 @@
  *   caduca a los 2 minutos: la ventana lo renueva sola dos veces y luego pide un toque, y al cerrarla
  *   se anula (DELETE /app/code). Se dibuja aquí mismo con qrcode-generator; no se manda a ningún sitio.
  * - Si la caja pide PIN no hay códigos: el QR lleva solo la dirección de la tienda.
- * - Quien administra elige de quién es el teléfono ("Conectar el teléfono de…"), para las cajeras.
- * - Los teléfonos conectados, con "Desconectar". Cada uno ve los suyos; quien administra, los de todas.
+ * - "Quién usa la app": una persona por tienda. Lo ve y lo cambia solo un administrador, y el código que se
+ *   enseña es el de esa persona.
+ * - Los teléfonos conectados, con "Desconectar": los propios y, para quien administra, el de quien usa la app.
  *   Uno en pausa (perdió un permiso) también sale: vuelve a entrar solo si se le devuelve.
+ * - Un añadido puede poner lo suyo con DoxPOS.appWindow = { before(box, ctx), after(box, ctx) }: antes y después
+ *   de los teléfonos. ctx trae la respuesta de app/devices, un hueco (ctx.sel) encima del código, fila() para
+ *   pintar un teléfono, desconectar() y pintarQR(fn), que enseña el código que pida fn.
  *
  * @package DoxPos
  */
@@ -19,7 +23,8 @@
 	const { $, esc, api, post, modal, cerrarModal, toast } = D;
 	const RENOVACIONES = 2;
 	let timer = 0;
-	let para = 0; // de quién es el teléfono que se conecta: 0 = quien está en la caja
+	const pedirSuyo = () => post("app/code", {});
+	let pedir = pedirSuyo; // de dónde sale el código; un añadido puede pedirlo a otra ruta
 	let pedido = 0; // número de la última petición de código: las respuestas anteriores se descartan
 	let renovadas = 0;
 	let cola = Promise.resolve(); // de una en una: un código nuevo anula el anterior, el orden importa
@@ -60,8 +65,9 @@
 		cola = cola.then(anular);
 	}
 
-	function pintarQR(sola) {
+	function pintarQR(sola, fn) {
 		clearTimeout(timer);
+		if (fn) pedir = fn;
 		if (!abierta()) return;
 		if (!sola) renovadas = 0;
 		const n = ++pedido;
@@ -72,7 +78,7 @@
 	async function pedirQR(n) {
 		if (n !== pedido || !abierta()) return;
 		try {
-			const r = await post("app/code", para ? { user: para } : {});
+			const r = await pedir();
 			if (n !== pedido || !abierta()) return;
 			$("#aq-code").innerHTML = '<div class="aq-qr">' + svg(r.qr) + "</div>";
 			$("#aq-quien").textContent = sprintf(__("The code connects the phone as %s, works once and lasts 2 minutes.", "dox-pos"), r.user);
@@ -123,36 +129,57 @@
 			if (r.pin) pintarDireccion(r.address);
 			else pintarQR();
 		}
-		// El selector, solo para quien administra y si hay alguien más que pueda usar la caja.
-		// Con el PIN, puede que la sesión no alcance para quien lo puso: se empieza por el primero que sí.
-		const yo = (r.people || []).some((p) => p.id === r.me);
-		if (r.people && r.people.length && (r.people.length > 1 || !yo) && !$("#aq-para")) {
-			const opts = r.people.map((p) => '<option value="' + p.id + '"' + (p.id === r.me ? " selected" : "") + ">" + esc(p.name) + "</option>").join("");
-			$("#aq-sel").innerHTML = '<div class="field"><label for="aq-para">' + esc(__("Connect the phone of", "dox-pos")) + '</label><select id="aq-para">' + opts + "</select></div>";
-			$("#aq-para").onchange = (ev) => {
-				const v = parseInt(ev.target.value, 10);
-				para = v === r.me ? 0 : v;
-				pintarQR();
-			};
-			if (!yo) {
-				para = r.people[0].id;
-				pintarQR();
-			}
-		}
+		const mas = D.appWindow || {};
+		const ctx = { r, sel: $("#aq-sel"), fila, desconectar, pintarQR: (fn) => pintarQR(false, fn), repintar: () => pintarTelefonos() };
+		if (mas.before) mas.before(box, ctx);
+		pintarTitular(r);
 		const filas = [];
-		(r.users || []).forEach((u) => {
-			u.devices.forEach((d) => {
-				const quien = (u.user === r.me ? "" : esc(u.name) + " · ") + (d.by ? esc(sprintf(__("connected by %s", "dox-pos"), d.by)) + " · " : "");
-				const usado = d.last_used ? sprintf(__("used %s", "dox-pos"), fecha(d.last_used)) : __("not used yet", "dox-pos");
-				filas.push('<li><span><b>' + esc(d.name) + "</b><small>" + quien + esc(sprintf(__("connected %s", "dox-pos"), fecha(d.created))) + " · " + esc(usado) + "</small>" + (d.paused ? "<small>" + esc(__("Paused: it will work again if the missing permission is given back.", "dox-pos")) + "</small>" : "") + '</span><button type="button" class="mini" data-u="' + u.user + '" data-id="' + esc(d.uuid) + '">' + esc(__("Disconnect", "dox-pos")) + "</button></li>");
-			});
-		});
+		(r.users || []).forEach((u) => u.devices.forEach((d) => filas.push(fila(u, d, r.me))));
 		box.innerHTML = filas.length ? "<h4>" + esc(__("Connected phones", "dox-pos")) + '</h4><ul class="aq-lista">' + filas.join("") + '</ul><p class="mp">' + esc(__("Signing out of sessions does not disconnect phones: use Disconnect.", "dox-pos")) + "</p>" : "";
+		desconectar(box, "app/devices/");
+		if (mas.after) mas.after(box, ctx);
+	}
+
+	// "Quién usa la app": sin nadie elegido, el código es el de quien administra.
+	function pintarTitular(r) {
+		const gente = r.choices || [];
+		if (!gente.length || $("#aq-titular")) return;
+		const actual = (r.holder && r.holder.id) || 0;
+		const opts = gente.map((p) => '<option value="' + p.id + '"' + (p.id === actual ? " selected" : "") + ">" + esc(p.name) + "</option>").join("");
+		$("#aq-sel").innerHTML =
+			'<div class="field"><label for="aq-titular">' + esc(__("Who uses the app", "dox-pos")) + '</label><select id="aq-titular">' +
+			(actual ? "" : '<option value="" selected disabled>' + esc(__("Choose a person", "dox-pos")) + "</option>") + opts + "</select>" +
+			'<p class="mp">' + esc(actual ? __("If you change the person, the previous one's phone is disconnected.", "dox-pos") : "") + " " + esc(__("Connecting another phone disconnects the previous one.", "dox-pos")) + "</p>" +
+			(r.team ? '<p class="mp">' + esc(__("One person uses the app here. With Dox POS Pro the whole team can, each with their own user.", "dox-pos")) + "</p>" : "") +
+			"</div>";
+		$("#aq-titular").onchange = async (ev) => {
+			const sel = ev.target;
+			sel.disabled = true;
+			try {
+				const q = await post("app/holder", { user: parseInt(sel.value, 10) });
+				toast(sprintf(__("Done. %s now uses the app.", "dox-pos"), q.holder.name));
+			} catch (e) {
+				toast(e.message);
+			}
+			if (!abierta()) return;
+			$("#aq-sel").innerHTML = ""; // se pinta otra vez con lo que quedó guardado
+			pintarTelefonos(true);
+		};
+	}
+
+	function fila(u, d, yo) {
+		const quien = (u.user === yo ? "" : esc(u.name) + " · ") + (d.by ? esc(sprintf(__("connected by %s", "dox-pos"), d.by)) + " · " : "");
+		const usado = d.last_used ? sprintf(__("used %s", "dox-pos"), fecha(d.last_used)) : __("not used yet", "dox-pos");
+		return '<li><span><b>' + esc(d.name) + "</b><small>" + quien + esc(sprintf(__("connected %s", "dox-pos"), fecha(d.created))) + " · " + esc(usado) + "</small>" + (d.paused ? "<small>" + esc(__("Paused: it will work again if the missing permission is given back.", "dox-pos")) + "</small>" : "") + '</span><button type="button" class="mini" data-u="' + u.user + '" data-id="' + esc(d.uuid) + '">' + esc(__("Disconnect", "dox-pos")) + "</button></li>";
+	}
+
+	// Los botones de una lista de fila(). ruta: a dónde se pide.
+	function desconectar(box, ruta) {
 		box.querySelectorAll("button[data-id]").forEach((b) => {
 			b.onclick = async () => {
 				b.disabled = true;
 				try {
-					await api("app/devices/" + b.dataset.u + "/" + b.dataset.id, { method: "DELETE" });
+					await api(ruta + b.dataset.u + "/" + b.dataset.id, { method: "DELETE" });
 					toast(__("The phone was disconnected.", "dox-pos"));
 					pintarTelefonos();
 				} catch (e) {
@@ -164,7 +191,7 @@
 	}
 
 	function abrir() {
-		para = 0;
+		pedir = pedirSuyo;
 		modal(
 			"<h3>" + esc(__("Use it on your phone", "dox-pos")) + "</h3>" +
 			'<ol class="aq-pasos">' +
