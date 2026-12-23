@@ -131,6 +131,10 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 * Changed: the setting "Offer a size only if there is a piece with an actual size close to it" now also works in groups with a single actual size: the sizes too far from it show as out of stock. A size whose name is not recognised is not marked.
 * Improved: actual sizes now understand preemie and newborn, 2T to 12T, 6X, Small/Medium/Large, S/M and L/XL.
 * Improved: the register says when there is no piece with a tag close to a size.
+* Fix: when several sales or cancellations of the same product come in at the same moment, the prices of its sizes no longer end up repeated or out of order. The store could show the wrong "from" price, or sort and filter the product by it. It also covers products whose sizes have their own units, and a product that sells out keeps its price.
+* Fix: on a phone, one tap is now enough on every button of the register while a field is active. Before, the first tap on "Save changes" or "Paid: record the sale" could be lost because the bottom bar came back and moved the button.
+* Fix: in Orders, purchases made on the website no longer show the size twice.
+* Improved: with "Offer a size only if there is a piece with an actual size close to it" on, each size in the register says how many pieces can be sold in that size ("3 left"), and the product page on the website shows that same number instead of the units of the whole group.
 
 = 0.74.0 =
 * New: a search box in the product trash. Find a removed product by name, SKU or the SKU of one of its sizes, across the whole trash and not only what is on screen.

@@ -1663,8 +1663,9 @@ function dox_pos_search_order_ids( $q ) {
 
 /**
  * El nombre de una línea con lo que eligió la clienta. La caja ya guarda "Producto · talla · color", pero
- * WooCommerce, en los pedidos de la web, deja solo el nombre del producto y los valores en metas aparte:
- * sin esto, quien empaca no sabe qué talla sacar (unas baletas sin talla, Rosella 24/10/2026).
+ * WooCommerce, en los pedidos de la web, a veces deja solo el nombre del producto y los valores en metas aparte
+ * (sin esto, quien empaca no sabe qué talla sacar: unas baletas sin talla, Rosella 24/10/2026) y a veces ya los
+ * pone, como "Producto - talla, color": entonces no se repiten.
  */
 function dox_pos_order_line_name( $item ) {
 	$name = $item->get_name();
@@ -1681,7 +1682,9 @@ function dox_pos_order_line_name( $item ) {
 			}
 		}
 	}
-	$parts = array_map( 'strtolower', array_map( 'trim', explode( ' · ', $name ) ) );
+	// Solo lo que va detrás del nombre del producto: una talla "4" no está en "Conjunto 2 - 4".
+	$base  = $v ? (string) $v->get_title() : '';
+	$added = '' !== $base && 0 === strpos( $name, $base ) ? substr( $name, strlen( $base ) ) : $name;
 	foreach ( $keys as $key ) {
 		$val = (string) $item->get_meta( $key );
 		if ( '' === $val ) {
@@ -1691,8 +1694,8 @@ function dox_pos_order_line_name( $item ) {
 			$term = get_term_by( 'slug', $val, $key );
 			$val  = $term ? $term->name : $val;
 		}
-		// Comparado contra los trozos del nombre, no como texto suelto: una talla "S" no está en "Sirenita".
-		if ( ! in_array( strtolower( $val ), $parts, true ) ) {
+		// Entre separadores, no como texto suelto: una talla "S" no está en "Sirenita".
+		if ( ! preg_match( '/(?: · | - |, )' . preg_quote( $val, '/' ) . '(?= · | - |, |$)/iu', $added ) ) {
 			$name .= ' · ' . $val;
 		}
 	}

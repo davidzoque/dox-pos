@@ -595,7 +595,7 @@ try {
 	$v->set_regular_price( '999' );
 	$v->set_status( 'private' );
 	$priv = $v->save();
-	$check( 'precios: solo de variaciones publicadas', ! in_array( '999', dox_pos_stock_prices( array_merge( array_values( $ids ), array( $priv ) ) ), true ) );
+	$check( 'precios: solo de variaciones publicadas', ! in_array( '999', dox_pos_stock_prices( $pid ), true ) );
 
 	echo "=== Consultas (D, E) y sin precio (H) ===\n";
 	$many = array();

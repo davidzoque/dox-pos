@@ -395,9 +395,10 @@
 	// El grupo lleva prendas por talla real (0.52.0): el número es del grupo, y se dice de qué etiqueta hay.
 	// Las prendas de una talla real que quedan, sin las que ya van en esta venta.
 	const piezasLibres = (r) => r.qty - st.lineas.reduce((a, l) => a + (l.real === r.id ? l.n : 0), 0);
-	function textoReparto(v, n) {
+	function textoReparto(v, n, modo) {
 		const s = v.split;
-		let t = sprintf(__("%s in the group", "dox-pos"), "<b>" + n + "</b>");
+		// Con el tope de distancia, lo que se puede vender de esta talla no es lo que hay en el grupo.
+		let t = sprintf(modo === "venta" && typeof s.max === "number" ? __("%s left", "dox-pos") : __("%s in the group", "dox-pos"), "<b>" + n + "</b>");
 		if (s.state === "unsplit") return t + " · " + esc(__("not split by actual size yet", "dox-pos"));
 		const mia = s.reals.find((r) => r.id === v.id) || s.reals.find((r) => s.picks.includes(r.id) && piezasLibres(r) > 0) || s.reals.find((r) => r.id === s.picks[0]);
 		const quedan = mia ? Math.max(0, piezasLibres(mia)) : 0;
@@ -413,7 +414,7 @@
 		if (v.far && modo === "venta") return esc(__("no piece with a tag close to this size", "dox-pos"));
 		const n = modo === "venta" ? libres(v) : v.stock;
 		if (n <= 0) return __("none left", "dox-pos");
-		if (v.split) return textoReparto(v, n);
+		if (v.split) return textoReparto(v, n, modo);
 		if (v.shared && v.pool && v.pool !== "*") return sprintf(__("%1$s left for all %2$s sizes", "dox-pos"), "<b>" + n + "</b>", esc(v.pool_name || ""));
 		if (v.shared) return sprintf(v.talla ? __("%s left for all sizes", "dox-pos") : __("%s left for all options", "dox-pos"), "<b>" + n + "</b>");
 		return sprintf(__("%s left", "dox-pos"), "<b>" + n + "</b>");
@@ -1422,6 +1423,31 @@
 		});
 		// En una tableta no caben todas: la elegida se desliza a la vista.
 		on("pestaña", (t) => { const b = document.querySelector('#tabs button[data-t="' + t + '"]'); if (b) b.scrollIntoView({ block: "nearest", inline: "nearest" }); });
+	}
+	// En el teléfono la barra de abajo se aparta mientras se escribe. Al tocar un botón, el campo soltaba el foco al
+	// bajar el dedo, la barra volvía, el botón se corría y el toque caía en otro sitio. Aquí el campo lo suelta cuando el
+	// toque ya es un clic de ese botón: antes de su acción (lo escrito queda anotado) y sin que nada se mueva a medias.
+	function armarUnSoloToque() {
+		const PULSABLE = "button,a[href],label,summary,[role=button],[role=option],tr[data-abre],input[type=checkbox],input[type=radio],input[type=file]";
+		const CAMPO = "input:not([type=checkbox]):not([type=radio]):not([type=file]),textarea,select";
+		let campo = null;
+		document.addEventListener("mousedown", (e) => {
+			campo = null;
+			const a = document.activeElement;
+			if (e.defaultPrevented || e.button !== 0 || $("#app").clientWidth > 620 || !a || !a.matches(CAMPO)) return;
+			const b = e.target.closest(PULSABLE);
+			if (!b || b.contains(a) || e.target.closest(CAMPO)) return;
+			e.preventDefault();
+			campo = a;
+		});
+		document.addEventListener("click", (e) => {
+			const a = campo;
+			campo = null;
+			if (!a || document.activeElement !== a) return;
+			const b = e.target.closest("button,a[href],summary,[tabindex],input");
+			a.blur();
+			if (b) b.focus({ preventScroll: true }); // Como al pulsarlo de siempre: el teclado y el lector siguen desde ahí.
+		}, true);
 	}
 	function armarBarraMovil() {
 		const nav = $("#tabbar"), tabs = Array.from(document.querySelectorAll("#tabs button")).filter((b) => !b.hidden); // Las escondidas (el cajero de mostrador) no bajan.
@@ -7297,6 +7323,7 @@
 			window.visualViewport.addEventListener("resize", kb);
 			window.addEventListener("orientationchange", () => setTimeout(kb, 250));
 		}
+		armarUnSoloToque();
 		mostrarTop(); // Lo más vendido, mientras no se busque nada.
 		listaDe("entrada").innerHTML = vacio(__("Search what arrived by name or SKU.", "dox-pos"));
 		cargarPedidos();

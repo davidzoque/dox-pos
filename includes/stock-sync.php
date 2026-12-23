@@ -143,19 +143,28 @@ function dox_pos_stock_has_child_in_stock( $p ) {
 }
 
 /**
- * Los precios distintos que tienen guardados unas variaciones publicadas, de menor a mayor: WooCommerce toma el
- * primer _price del producto como el mínimo y el último como el máximo.
+ * Los precios que le tocan a un producto variable, de menor a mayor: los distintos de sus tallas publicadas a la
+ * vista, igual que los reúne WooCommerce. Si no queda ninguna a la vista, los de todas: agotado no es sin precio.
  *
- * @param int[] $ids Variaciones.
+ * @param int $product_id Producto variable.
  * @return string[]
  */
-function dox_pos_stock_prices( $ids ) {
+function dox_pos_stock_prices( $product_id ) {
 	global $wpdb;
-	if ( ! $ids ) {
-		return array();
-	}
-	$in = implode( ',', array_map( 'intval', $ids ) );
-	$prices = $wpdb->get_col( "SELECT DISTINCT m.meta_value FROM {$wpdb->postmeta} m INNER JOIN {$wpdb->posts} v ON v.ID = m.post_id AND v.post_status = 'publish' WHERE m.meta_key = '_price' AND m.meta_value <> '' AND m.post_id IN ( $in )" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+	$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->prepare(
+			"SELECT m.meta_value AS price, MAX( NOT EXISTS (
+				SELECT 1 FROM {$wpdb->term_relationships} tr
+				INNER JOIN {$wpdb->term_taxonomy} tt ON tt.term_taxonomy_id = tr.term_taxonomy_id AND tt.taxonomy = 'product_visibility'
+				INNER JOIN {$wpdb->terms} t ON t.term_id = tt.term_id AND t.slug = 'outofstock'
+				WHERE tr.object_id = v.ID ) ) AS visible
+			FROM {$wpdb->posts} v INNER JOIN {$wpdb->postmeta} m ON m.post_id = v.ID AND m.meta_key = '_price' AND m.meta_value <> ''
+			WHERE v.post_parent = %d AND v.post_type = 'product_variation' AND v.post_status = 'publish' GROUP BY m.meta_value",
+			$product_id
+		)
+	);
+	$seen   = 'yes' === get_option( 'woocommerce_hide_out_of_stock_items' ) ? array_filter( $rows, fn( $row ) => (int) $row->visible > 0 ) : $rows;
+	$prices = wp_list_pluck( $seen ? $seen : $rows, 'price' );
 	sort( $prices, SORT_NUMERIC );
 	return $prices;
 }
@@ -202,7 +211,11 @@ function dox_pos_stock_sync( $product_id, $force = false ) {
 	dox_pos_pool_forget();
 	dox_pos_real_forget();
 	$p = wc_get_product( $product_id );
-	if ( ! $p || ! $p->is_type( 'variable' ) || ! dox_pos_stock_needs_check( $p ) ) {
+	if ( ! $p || ! $p->is_type( 'variable' ) ) {
+		return;
+	}
+	if ( ! dox_pos_stock_needs_check( $p ) ) {
+		dox_pos_stock_fix_price( $product_id );
 		return;
 	}
 	if ( ! $p->managing_stock() ) { // Su estado puede estar aún por recalcular (WooCommerce lo deja para el final).
@@ -212,7 +225,7 @@ function dox_pos_stock_sync( $product_id, $force = false ) {
 	// Un producto agotado entero no se toca: con "ocultar agotados" se quedaría sin tallas visibles y sin precio. Si las
 	// tallas llevan sus existencias (una bolsa), WooCommerce ya se lo quitó al vender la última: se le devuelve.
 	if ( 'outofstock' === $p->get_stock_status() && ! dox_pos_stock_has_child_in_stock( $p ) ) {
-		dox_pos_stock_keep_price( $product_id, $ids );
+		dox_pos_stock_fix_price( $product_id );
 		return;
 	}
 	if ( $p->managing_stock() ) { // Las que heredan el total, con el estado del producto.
@@ -223,16 +236,12 @@ function dox_pos_stock_sync( $product_id, $force = false ) {
 	}
 	_prime_post_caches( $ids );
 	$changed = false;
-	$visible = array();
 	foreach ( $ids as $vid ) {
 		$v = wc_get_product( $vid );
 		if ( ! $v ) {
 			continue;
 		}
 		$out = 'outofstock' === $v->get_stock_status(); // En vista: con la talla real ya contada.
-		if ( ! $out || 'yes' !== get_option( 'woocommerce_hide_out_of_stock_items' ) ) {
-			$visible[] = $vid;
-		}
 		if ( $out === has_term( 'outofstock', 'product_visibility', $vid ) ) {
 			continue;
 		}
@@ -243,30 +252,15 @@ function dox_pos_stock_sync( $product_id, $force = false ) {
 		}
 		$changed = true;
 	}
-	// De a una petición por producto: dos rehaciendo el precio a la vez lo dejarían repetido.
-	$lock   = array( 'dox_pos_price_' . (int) $product_id );
-	$locked = dox_pos_pool_lock_acquire( $lock, 5 );
-	try {
-		clean_post_cache( $product_id ); // Otra pudo cambiar el precio mientras se esperaba.
-		// Sin precio teniendo tallas a la vista con precio también se rehace, aunque los términos ya estén bien.
-		$had  = '' !== (string) get_post_meta( $product_id, '_price', true );
-		$redo = $changed || ( ! $had && dox_pos_stock_prices( $visible ) );
-		if ( $redo ) {
-			wc_delete_product_transients( $product_id );
-			WC_Product_Variable::sync( $product_id );
-		}
-		// Nunca dejar sin precio a un producto que lo tenía: se queda con los de todas sus tallas.
-		if ( $had ) {
-			dox_pos_stock_keep_price( $product_id, $ids );
-		}
-		if ( $redo ) {
-			wc_delete_product_transients( $product_id );
-			do_action( 'litespeed_purge_post', $product_id );
-		}
-	} finally {
-		if ( $locked ) {
-			dox_pos_pool_lock_release( $lock );
-		}
+	if ( $changed ) {
+		clean_post_cache( $product_id ); // Otra petición pudo cambiar el precio mientras tanto.
+		wc_delete_product_transients( $product_id );
+		WC_Product_Variable::sync( $product_id );
+	}
+	dox_pos_stock_fix_price( $product_id );
+	if ( $changed ) {
+		wc_delete_product_transients( $product_id );
+		do_action( 'litespeed_purge_post', $product_id );
 	}
 	// El filtro por talla guarda su propio "en existencia": WooCommerce rehace las filas del producto en segundo plano.
 	if ( ( $changed || $force ) && dox_pos_real_size_ids( $product_id ) && 'yes' === get_option( 'woocommerce_attribute_lookup_enabled' ) ) {
@@ -278,36 +272,116 @@ function dox_pos_stock_sync( $product_id, $force = false ) {
 }
 
 /**
- * Si el producto se quedó sin precio, le pone los de sus tallas publicadas. Si lo tiene, quita los repetidos y
- * comprueba que la tabla de precios de WooCommerce no se quedara en 0. Lee de la base y con candado: otra petición
- * puede estar en lo mismo.
+ * Los productos con el precio rehecho en esta petición, para la última comprobación.
  *
- * @param int   $product_id Producto variable.
- * @param int[] $ids        Sus tallas.
+ * @param int  $product_id Uno más (0: ninguno).
+ * @param bool $take       Devolverlos y vaciar la lista.
+ * @return int[]
  */
-function dox_pos_stock_keep_price( $product_id, $ids ) {
+function dox_pos_stock_repriced( $product_id = 0, $take = false ) {
+	static $ids = array();
+	if ( $product_id > 0 ) {
+		$ids[ (int) $product_id ] = (int) $product_id;
+	}
+	$out = array_values( $ids );
+	if ( $take ) {
+		$ids = array();
+	}
+	return $out;
+}
+
+add_action( 'woocommerce_updated_product_price', 'dox_pos_stock_price_synced', 5 ); // Antes de que WooCommerce (10) olvide sus respuestas guardadas.
+/**
+ * WooCommerce acaba de rehacer el precio de un producto: borra los _price y los pone uno a uno, sin candado. Con
+ * varias ventas a la vez se cruzan y quedan repetidos, desordenados o a medias.
+ *
+ * @param int $product_id Producto variable (o agrupado: ese no se toca).
+ */
+function dox_pos_stock_price_synced( $product_id ) {
+	if ( 'variable' === WC_Product_Factory::get_product_type( $product_id ) ) {
+		dox_pos_stock_repriced( $product_id );
+		dox_pos_stock_fix_price( $product_id );
+	}
+}
+
+add_action( 'shutdown', 'dox_pos_stock_price_last_look', 30 );
+/**
+ * Al final de la petición, otra mirada: después de rehacer el precio WooCommerce guarda el producto y con él la tabla,
+ * y pudo leer los precios a medio escribir por otra petición. En una importación grande basta con la primera.
+ */
+function dox_pos_stock_price_last_look() {
+	$ids = dox_pos_stock_repriced( 0, true );
+	if ( count( $ids ) <= 20 ) {
+		array_map( 'dox_pos_stock_fix_price', $ids );
+	}
+}
+
+/**
+ * El precio guardado de un producto y su fila en la tabla de precios, de una sola consulta.
+ *
+ * @param int $product_id Producto.
+ * @return array {rows: [meta_id => precio], min, max (null: sin fila en la tabla)}
+ */
+function dox_pos_stock_price_saved( $product_id ) {
 	global $wpdb;
+	$rows = $wpdb->get_results( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->prepare(
+			"SELECT m.meta_id, m.meta_value, l.min_price, l.max_price FROM {$wpdb->posts} p
+			LEFT JOIN {$wpdb->wc_product_meta_lookup} l ON l.product_id = p.ID
+			LEFT JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_price'
+			WHERE p.ID = %d ORDER BY m.meta_id",
+			$product_id
+		)
+	);
+	return array(
+		'rows' => array_column( array_filter( $rows, fn( $row ) => null !== $row->meta_id ), 'meta_value', 'meta_id' ),
+		'min'  => $rows[0]->min_price ?? null,
+		'max'  => $rows[0]->max_price ?? null,
+	);
+}
+
+/**
+ * Deja el _price de un producto variable en orden, completo y sin repetir (WooCommerce toma el primero como el mínimo
+ * y el último como el máximo), y su tabla de precios con ese mínimo y ese máximo. Si ya está bien son dos consultas.
+ * Si no, escribe con candado y vuelve a mirar: WooCommerce puede estar escribiendo lo mismo desde otra petición, sin él.
+ *
+ * @param int $product_id Producto variable.
+ */
+function dox_pos_stock_fix_price( $product_id ) {
+	$same   = fn( $a, $b ) => abs( (float) $a - (float) $b ) < 0.0001; // La tabla guarda cuatro decimales.
 	$lock   = array( 'dox_pos_price_' . (int) $product_id );
-	$locked = dox_pos_pool_lock_acquire( $lock, 5 );
+	$held   = false;
+	$locked = false;
+	// Lo recordado puede ser de cuando otra petición iba a medias, y con eso WooCommerce escribe la tabla al guardar.
+	wp_cache_delete( $product_id, 'post_meta' );
 	try {
-		$rows   = $wpdb->get_results( $wpdb->prepare( "SELECT meta_id, meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_price' ORDER BY meta_id", $product_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		$prices = array_unique( array_filter( wp_list_pluck( $rows, 'meta_value' ), fn( $price ) => '' !== (string) $price ) );
-		$extra  = array_diff_key( $rows, $prices ); // Repetidos y vacíos.
-		foreach ( $extra as $row ) {
-			delete_metadata_by_mid( 'post', (int) $row->meta_id );
-		}
-		if ( $prices ) {
-			$max = $wpdb->get_var( $wpdb->prepare( "SELECT max_price FROM {$wpdb->wc_product_meta_lookup} WHERE product_id = %d", $product_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-			if ( ! $extra && ( (float) $max > 0 || (float) max( $prices ) <= 0 ) ) {
-				return;
+		for ( $try = 0; $try < 6; $try++ ) {
+			$saved = dox_pos_stock_price_saved( $product_id );
+			$rows  = array_values( $saved['rows'] );
+			// Si otro plugin decide qué tallas se ven, vale lo que reunió WooCommerce: solo se ordena.
+			$prices = has_filter( 'woocommerce_get_children' ) || has_filter( 'woocommerce_variable_children_args' ) ? array() : dox_pos_stock_prices( $product_id );
+			if ( ! $prices ) {
+				$prices = array_values( array_unique( array_filter( $rows, fn( $price ) => '' !== (string) $price ) ) );
+				sort( $prices, SORT_NUMERIC );
 			}
-		} else {
-			$prices = dox_pos_stock_prices( $ids );
-			foreach ( $prices as $price ) {
-				add_post_meta( $product_id, '_price', $price );
+			$meta_ok  = count( $rows ) === count( $prices ) && ! array_filter( array_map( fn( $a, $b ) => '' === $a || ! $same( $a, $b ), $rows, $prices ) );
+			$table_ok = ! $prices || ( null !== $saved['min'] && null !== $saved['max'] && $same( $saved['min'], reset( $prices ) ) && $same( $saved['max'], end( $prices ) ) );
+			if ( $meta_ok && $table_ok ) {
+				break;
 			}
-		}
-		if ( $prices ) {
+			if ( ! $held ) { // Con el candado en la mano se vuelve a leer antes de escribir.
+				$held   = true;
+				$locked = dox_pos_pool_lock_acquire( $lock, 5 );
+				continue;
+			}
+			if ( ! $meta_ok ) {
+				foreach ( $prices as $price ) { // Primero los buenos y luego fuera los viejos: nunca se queda sin precio.
+					add_post_meta( $product_id, '_price', $price );
+				}
+				foreach ( array_keys( $saved['rows'] ) as $meta_id ) {
+					delete_metadata_by_mid( 'post', (int) $meta_id );
+				}
+			}
 			dox_pos_stock_refresh_lookup( $product_id, $prices );
 		}
 	} finally {
@@ -318,25 +392,24 @@ function dox_pos_stock_keep_price( $product_id, $ids ) {
 }
 
 /**
- * Pone al día la tabla de precios de WooCommerce con el _price que hay en la base. Antes se olvida lo recordado: si
- * WooCommerce cree que la fila ya está bien, no la escribe.
+ * Pone el mínimo y el máximo en la tabla de precios de WooCommerce. Solo esas dos columnas: rehacer la fila entera
+ * podría pisar las existencias que otra venta acaba de descontar.
  *
  * @param int      $product_id Producto.
- * @param string[] $prices     Sus precios.
+ * @param string[] $prices     Sus precios, de menor a mayor.
  */
 function dox_pos_stock_refresh_lookup( $product_id, $prices ) {
 	global $wpdb;
-	wp_cache_delete( $product_id, 'post_meta' );
-	wp_cache_delete( 'lookup_table', 'object_' . $product_id );
-	$store = WC_Data_Store::load( 'product' );
-	if ( method_exists( $store->get_current_class_name(), 'refresh_product_lookup_table' ) ) { // WooCommerce 10.8 en adelante.
-		$store->refresh_product_lookup_table( $product_id );
-		return;
-	}
-	$prices = array_map( 'floatval', $prices );
-	$wpdb->update( $wpdb->wc_product_meta_lookup, array( 'min_price' => min( $prices ), 'max_price' => max( $prices ) ), array( 'product_id' => $product_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-	wc_delete_product_transients( $product_id );
 	clean_post_cache( $product_id );
+	wp_cache_delete( 'lookup_table', 'object_' . $product_id ); // Si WooCommerce cree que la fila ya está bien, no la escribe.
+	if ( $prices ) {
+		$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->wc_product_meta_lookup} SET min_price = %f, max_price = %f WHERE product_id = %d", reset( $prices ), end( $prices ), $product_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$store = WC_Data_Store::load( 'product' );
+		if ( ! $wpdb->get_var( $wpdb->prepare( "SELECT product_id FROM {$wpdb->wc_product_meta_lookup} WHERE product_id = %d", $product_id ) ) && method_exists( $store->get_current_class_name(), 'refresh_product_lookup_table' ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$store->refresh_product_lookup_table( $product_id ); // Ni siquiera tenía fila (WooCommerce 10.8 en adelante).
+		}
+	}
+	do_action( 'litespeed_purge_post', $product_id );
 }
 
 /**
