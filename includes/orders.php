@@ -613,8 +613,15 @@ function dox_pos_create_order_locked( $data, $hold ) {
 		$ship_item->set_total( $ship_gross );
 		$order->add_item( $ship_item );
 	}
-	$order->set_address( $address, 'billing' );
-	$order->set_address( $address, 'shipping' );
+	// Campo por campo y no con set_address(), que los escribe antes de guardar: WooCommerce ya no ve ningún cambio y deja
+	// en blanco _billing_address_index, donde busca los pedidos por nombre y apellido juntos.
+	foreach ( array( 'billing', 'shipping' ) as $type ) {
+		foreach ( $address as $key => $value ) {
+			if ( is_callable( array( $order, "set_{$type}_{$key}" ) ) ) {
+				$order->{"set_{$type}_{$key}"}( $value );
+			}
+		}
+	}
 	if ( '' !== $email ) {
 		// Antes de cambiar el estado: así los correos de WooCommerce a la clienta salen con su dirección.
 		$order->set_billing_email( $email );
@@ -1625,6 +1632,7 @@ function dox_pos_search_order_ids( $q ) {
 	foreach ( $terms as $t ) {
 		$ids = array_merge( $ids, array_map( 'intval', (array) $store->search_orders( $t ) ) );
 	}
+	$ids = array_merge( $ids, dox_pos_search_order_ids_by_name( $q ) );
 	// Un teléfono guardado como "305 111 2233" o "+57 305-111-2233" no lo encuentra "3051112233": se buscan
 	// sus 4 últimos dígitos y se queda solo con los pedidos cuyo teléfono, sin signos, lleva todo lo escrito
 	// (o al revés: lo escrito con el +57 delante y el teléfono guardado sin él).
@@ -1667,9 +1675,45 @@ function dox_pos_search_order_ids( $q ) {
 }
 
 /**
+ * Los pedidos cuyo nombre lleva lo escrito, también el nombre y el apellido juntos. WooCommerce los busca en _billing_address_index, que las
+ * ventas de la caja anteriores a la 0.75.0 tienen en blanco: aquí se miran los dos campos.
+ *
+ * @param string $q Lo que se busca.
+ * @return int[]
+ */
+function dox_pos_search_order_ids_by_name( $q ) {
+	global $wpdb;
+	$q = trim( (string) preg_replace( '/\s+/u', ' ', $q ) );
+	if ( ! preg_match( '/\p{L}/u', $q ) ) {
+		return array(); // Un número o un teléfono.
+	}
+	$like = '%' . $wpdb->esc_like( $q ) . '%';
+	if ( class_exists( '\Automattic\WooCommerce\Utilities\OrderUtil' ) && \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled() ) {
+		$sql = $wpdb->prepare(
+			"SELECT a.order_id FROM {$wpdb->prefix}wc_order_addresses a
+			INNER JOIN {$wpdb->prefix}wc_orders o ON o.id = a.order_id AND o.type = 'shop_order'
+			WHERE a.address_type = 'billing' AND CONCAT( TRIM( COALESCE( a.first_name, '' ) ), ' ', TRIM( COALESCE( a.last_name, '' ) ) ) LIKE %s
+			ORDER BY a.order_id DESC LIMIT 400",
+			$like
+		);
+	} else {
+		$sql = $wpdb->prepare(
+			"SELECT p.ID FROM {$wpdb->posts} p
+			INNER JOIN {$wpdb->postmeta} f ON f.post_id = p.ID AND f.meta_key = '_billing_first_name'
+			INNER JOIN {$wpdb->postmeta} l ON l.post_id = p.ID AND l.meta_key = '_billing_last_name'
+			WHERE p.post_type = 'shop_order' AND CONCAT( TRIM( f.meta_value ), ' ', TRIM( l.meta_value ) ) LIKE %s
+			ORDER BY p.ID DESC LIMIT 400",
+			$like
+		);
+	}
+	return array_map( 'intval', $wpdb->get_col( $sql ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared
+}
+
+/**
  * El nombre de una línea con lo que eligió la clienta. La caja ya guarda "Producto · talla · color", pero
- * WooCommerce, en los pedidos de la web, deja solo el nombre del producto y los valores en metas aparte:
- * sin esto, quien empaca no sabe qué talla sacar (unas baletas sin talla, Rosella 24/10/2026).
+ * WooCommerce, en los pedidos de la web, a veces deja solo el nombre del producto y los valores en metas aparte
+ * (sin esto, quien empaca no sabe qué talla sacar: unas baletas sin talla, Rosella 24/10/2026) y a veces ya los
+ * pone, como "Producto - talla, color": entonces no se repiten.
  */
 function dox_pos_order_line_name( $item ) {
 	$name = $item->get_name();
@@ -1686,7 +1730,9 @@ function dox_pos_order_line_name( $item ) {
 			}
 		}
 	}
-	$parts = array_map( 'strtolower', array_map( 'trim', explode( ' · ', $name ) ) );
+	// Solo lo que va detrás del nombre del producto: una talla "4" no está en "Conjunto 2 - 4".
+	$base  = $v ? (string) $v->get_title() : '';
+	$added = '' !== $base && 0 === strpos( $name, $base ) ? substr( $name, strlen( $base ) ) : $name;
 	foreach ( $keys as $key ) {
 		$val = (string) $item->get_meta( $key );
 		if ( '' === $val ) {
@@ -1696,8 +1742,8 @@ function dox_pos_order_line_name( $item ) {
 			$term = get_term_by( 'slug', $val, $key );
 			$val  = $term ? $term->name : $val;
 		}
-		// Comparado contra los trozos del nombre, no como texto suelto: una talla "S" no está en "Sirenita".
-		if ( ! in_array( strtolower( $val ), $parts, true ) ) {
+		// Entre separadores, no como texto suelto: una talla "S" no está en "Sirenita".
+		if ( ! preg_match( '/(?: · | - |, )' . preg_quote( $val, '/' ) . '(?= · | - |, |$)/iu', $added ) ) {
 			$name .= ' · ' . $val;
 		}
 	}

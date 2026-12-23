@@ -295,11 +295,8 @@ try {
 	}
 
 	// Con esta opción (de fábrica desde MariaDB 11.6) la base deshace entera la transacción de una entrada si otra petición
-	// cambió a la vez cualquier otra tabla que toca, y la primera línea se queda sin sumar. Es de includes/entries.php, no de las prendas.
-	$snapshot = 'ON' === $wpdb->get_var( "SHOW GLOBAL VARIABLES LIKE 'innodb_snapshot_isolation'", 1 );
-	if ( $snapshot ) {
-		echo "innodb_snapshot_isolation is on: stock entries at the same moment are not tested\n";
-	}
+	// cambió a la vez cualquier otra tabla que toca: la entrada se repite (includes/entries.php).
+	echo 'innodb_snapshot_isolation: ' . ( $wpdb->get_var( "SHOW GLOBAL VARIABLES LIKE 'innodb_snapshot_isolation'", 1 ) ?? 'none' ) . "\n";
 	// Las prendas de cada talla real son 6 de la primera y 6 de la tercera, leídas de la base sin pasar por WooCommerce.
 	foreach ( array( 'parent', 'pool' ) as $mode ) {
 		foreach ( array( 0, 1 ) as $near ) {
@@ -331,9 +328,6 @@ try {
 				$assert( "round $round: the three cancelled while another size is sold", $fine( $r ) && '10: 6+4 (10)' === $count(), wp_json_encode( $r ) . ' ' . $count() );
 				$r = $race( $all( 'writeoff', array( $ids[0], $ids[2] ), array( 'qty' => 2 ) ) );
 				$assert( "round $round: two write-offs", $fine( $r ) && '6: 4+2 (6)' === $count(), wp_json_encode( $r ) . ' ' . $count() );
-				if ( $snapshot ) {
-					continue;
-				}
 				$r = $race( array_merge( $all( 'entry', array( $ids[0], $ids[2] ), array( 'qty' => 3 ) ), $all( 'writeoff', array( $ids[0] ), array( 'qty' => 2 ) ) ) );
 				$assert( "round $round: two stock entries and a write-off", $fine( $r ) && '10: 5+5 (10)' === $count(), wp_json_encode( $r ) . ' ' . $count() );
 				$r = $race( array_merge( $all( 'void', array_filter( array_column( $r, 'entry' ) ) ), $all( 'sale', array( $ids[0] ), array( 'qty' => 2 ) ) ) );

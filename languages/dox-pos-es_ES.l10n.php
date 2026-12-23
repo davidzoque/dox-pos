@@ -1252,6 +1252,7 @@ return array(
 		'Required to record the order' => 'Obligatorio para registrar el pedido',
 		'Rest of the layaway paid: %1$s (%2$s). Confirmed by %3$s.' => 'Resto del apartado pagado: %1$s (%2$s). Confirmado por %3$s.',
 		'Restore' => 'Restaurar',
+		'Restore order' => 'Restaurar pedido',
 		'Restore order #%1$s? It goes back to “%2$s”.' => '¿Restaurar el pedido #%1$s? Vuelve a “%2$s”.',
 		'Restored from trash' => 'Restaurado de la papelera',
 		'Restored the sale in progress.' => 'Se recuperó la venta en curso.',

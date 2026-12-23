@@ -62,6 +62,7 @@ function dox_pos_stock_run( $sql, $id ) {
 	global $wpdb;
 	// Ya se perdió una consulta en la transacción de una entrada: lo demás no se escribe, porque se va a deshacer
 	// y, si el interbloqueo ya la tumbó, quedaría suelto.
+	dox_pos_stock_tx_check();
 	if ( ! empty( $GLOBALS['dox_pos_stock_tx']['lost'] ) ) {
 		$GLOBALS['dox_pos_stock_lost'][ $id ] = true;
 		return true;
@@ -78,6 +79,11 @@ function dox_pos_stock_run( $sql, $id ) {
 			$errno = $wpdb->dbh instanceof mysqli ? mysqli_errno( $wpdb->dbh ) : 0; // phpcs:ignore WordPress.DB.RestrictedFunctions.mysql_mysqli_errno -- wpdb no da el número del error.
 			$error = (string) $wpdb->last_error;
 			if ( ! in_array( $errno, array( 1020, 1205, 1213 ), true ) ) {
+				dox_pos_stock_tx_check();
+				if ( ! empty( $GLOBALS['dox_pos_stock_tx']['lost'] ) ) { // No llegó a ejecutarse: la transacción ya estaba deshecha.
+					$GLOBALS['dox_pos_stock_lost'][ $id ] = true;
+					return true;
+				}
 				return false; // Otro error: WooCommerce la ejecuta como siempre y queda en el registro.
 			}
 			// Un interbloqueo responde al instante; una espera agotada ya tardó lo suyo (50 s de fábrica): se repite una
@@ -240,6 +246,38 @@ function dox_pos_stock_return_warning( $order_id ) {
 }
 
 /**
+ * ¿Sigue en pie la transacción de la entrada que se está guardando? La base puede deshacerla entera por un choque en
+ * cualquier tabla que toque (con innodb_snapshot_isolation, de fábrica desde MariaDB 11.6, basta que otra petición haya
+ * cambiado la misma fila de opciones: error 1020), y WordPress sigue como si nada.
+ */
+function dox_pos_stock_tx_check() {
+	if ( ! empty( $GLOBALS['dox_pos_stock_tx']['own'] ) && ! $GLOBALS['dox_pos_stock_tx']['lost'] && ! dox_pos_db_in_transaction() ) {
+		$GLOBALS['dox_pos_stock_tx']['lost'] = true;
+	}
+}
+
+/**
+ * Filtro query mientras se guarda una entrada (includes/entries.php): si su transacción se perdió, nada más se escribe,
+ * porque quedaría suelto y no se podría deshacer.
+ *
+ * @param string $sql La consulta.
+ * @return string La misma, o '' para que no se ejecute.
+ */
+function dox_pos_stock_tx_guard( $sql ) {
+	if ( empty( $GLOBALS['dox_pos_stock_tx']['own'] ) || ! preg_match( '/^\s*(INSERT|UPDATE|DELETE|REPLACE|START\s+TRANSACTION|BEGIN|COMMIT)\b/i', (string) $sql, $m ) ) {
+		return $sql;
+	}
+	dox_pos_stock_tx_check();
+	if ( $GLOBALS['dox_pos_stock_tx']['lost'] ) {
+		return '';
+	}
+	if ( ! in_array( strtoupper( $m[1] ), array( 'INSERT', 'UPDATE', 'DELETE', 'REPLACE' ), true ) ) {
+		$GLOBALS['dox_pos_stock_tx']['own'] = false; // Otro plugin abre o cierra la suya y con eso confirma esta: ya no hay qué vigilar.
+	}
+	return $sql;
+}
+
+/**
  * ¿Hay una transacción abierta, sea de quien sea? Un punto de guardado fuera de una transacción se olvida al
  * instante, así que soltarlo falla. Sirve igual en MySQL y MariaDB y no pide permisos.
  *
@@ -247,9 +285,8 @@ function dox_pos_stock_return_warning( $order_id ) {
  */
 function dox_pos_db_in_transaction() {
 	global $wpdb;
-	$suppress = $wpdb->suppress_errors( true );
-	$wpdb->query( 'SAVEPOINT dox_pos_probe' ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-	$open = false !== $wpdb->query( 'RELEASE SAVEPOINT dox_pos_probe' ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-	$wpdb->suppress_errors( $suppress );
-	return $open;
+	// Directo a la conexión: se pregunta también desde el filtro query, a mitad de otra consulta de $wpdb.
+	// phpcs:disable WordPress.DB.RestrictedFunctions.mysql_mysqli_query
+	return $wpdb->dbh instanceof mysqli && mysqli_query( $wpdb->dbh, 'SAVEPOINT dox_pos_probe' ) && mysqli_query( $wpdb->dbh, 'RELEASE SAVEPOINT dox_pos_probe' );
+	// phpcs:enable
 }

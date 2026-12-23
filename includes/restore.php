@@ -18,7 +18,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-const DOX_POS_CANCELLED_META = '_dox_pos_cancelled'; // En el pedido: de qué estado se canceló, cuándo y si había descontado {status, at, reduced}.
+const DOX_POS_CANCELLED_META = '_dox_pos_cancelled'; // En el pedido: de qué estado se canceló, cuándo y si había descontado {status, at, reduced, guess}.
+const DOX_POS_RESTORED_META  = '_dox_pos_restored'; // En el pedido: a qué estado lo devolvió la última restauración {status, reduced, guess}, mientras nadie lo cambie.
 
 /* =====================================================================
  * El candado por pedido
@@ -176,6 +177,9 @@ add_action( 'woocommerce_order_status_cancelled', 'dox_pos_cancel_remember', 2, 
 /**
  * Apunta de qué estado se cancela el pedido, para poder restaurarlo tal cual.
  *
+ * Al restaurar, el pedido pasa un instante por "pendiente": si WooCommerce lo leyó justo ahí y lo cancela después, dirá
+ * que venía de pendiente. Vale el estado al que lo devolvió la restauración.
+ *
  * @param int           $order_id   Pedido.
  * @param WC_Order|null $order      El pedido.
  * @param array         $transition {from, to, note, manual}.
@@ -187,12 +191,15 @@ function dox_pos_cancel_remember( $order_id, $order = null, $transition = array(
 	if ( ! $order instanceof WC_Order || ! $order->has_status( 'cancelled' ) || ! dox_pos_restore_status_ok( $from ) || $order->get_meta( DOX_POS_CANCELLED_META ) ) {
 		return;
 	}
+	$last = $order->get_meta( DOX_POS_RESTORED_META );
+	$last = 'pending' === $from && is_array( $last ) && dox_pos_restore_status_ok( $last['status'] ?? '' ) ? $last : null;
 	$order->update_meta_data(
 		DOX_POS_CANCELLED_META,
 		array(
-			'status'  => $from,
+			'status'  => $last ? (string) $last['status'] : $from,
 			'at'      => time(),
-			'reduced' => (bool) $order->get_data_store()->get_stock_reduced( $order->get_id() ),
+			'reduced' => $order->get_data_store()->get_stock_reduced( $order->get_id() ) || ( $last && ! empty( $last['reduced'] ) ), // Si la restauración no se completó, ya habían vuelto.
+			'guess'   => $last && ! empty( $last['guess'] ),
 		)
 	);
 	$order->save_meta_data();
@@ -200,19 +207,25 @@ function dox_pos_cancel_remember( $order_id, $order = null, $transition = array(
 
 add_action( 'woocommerce_order_status_changed', 'dox_pos_cancel_forget', 5, 3 );
 /**
- * Alguien sacó el pedido de cancelado a mano: lo apuntado ya no vale para la próxima vez.
+ * Alguien cambió el estado de verdad: el que dejó la última restauración ya no vale. Y si lo sacó de cancelado a mano,
+ * tampoco lo que se apuntó al cancelarlo.
  *
  * @param int    $order_id Pedido.
  * @param string $from     Estado anterior.
  * @param string $to       Estado nuevo.
  */
 function dox_pos_cancel_forget( $order_id, $from, $to ) {
-	if ( 'cancelled' !== $from || in_array( $to, array( 'cancelled', 'trash' ), true ) ) {
+	$order = wc_get_order( (int) $order_id );
+	if ( ! $order instanceof WC_Order ) {
 		return;
 	}
-	$order = wc_get_order( (int) $order_id );
-	if ( $order instanceof WC_Order && $order->get_meta( DOX_POS_CANCELLED_META ) ) {
-		$order->delete_meta_data( DOX_POS_CANCELLED_META );
+	$old = array( DOX_POS_RESTORED_META );
+	if ( 'cancelled' === $from && ! in_array( $to, array( 'cancelled', 'trash' ), true ) ) {
+		$old[] = DOX_POS_CANCELLED_META;
+	}
+	$old = array_filter( $old, fn( $key ) => (bool) $order->get_meta( $key ) );
+	if ( $old ) {
+		array_map( array( $order, 'delete_meta_data' ), $old );
 		$order->save_meta_data();
 	}
 }
@@ -232,37 +245,93 @@ function dox_pos_restore_status_ok( $status ) {
 }
 
 /**
+ * Cómo dice WooCommerce que un pedido cambió de estado y cómo se llama cada estado, en todos los idiomas instalados. Se
+ * lee de los archivos de idioma, sin cambiar el de la petición: la caja lo lleva fijado (dox_pos_force_locale) y
+ * switch_to_locale() no lo mueve.
+ *
+ * @return array {phrases: string[], names: array<string,string>} Las frases, con %1$s y %2$s; y nombre => estado, sin
+ *               los que en dos idiomas significan estados distintos.
+ */
+function dox_pos_order_status_words() {
+	static $words = null;
+	if ( null !== $words ) {
+		return $words;
+	}
+	$phrase = 'Order status changed from %1$s to %2$s.';
+	$core   = array(
+		'Pending payment' => 'pending',
+		'Processing'      => 'processing',
+		'On hold'         => 'on-hold',
+		'Completed'       => 'completed',
+		'Cancelled'       => 'cancelled',
+		'Refunded'        => 'refunded',
+		'Failed'          => 'failed',
+	);
+	$names  = array( 'Shipped' => array( 'enviado' ) ) + array_map( fn( $st ) => array( $st ), $core );
+	foreach ( wc_get_order_statuses() as $key => $name ) { // El idioma de ahora, con los estados y los nombres propios de la tienda.
+		$names[ $name ][] = substr( $key, 3 );
+	}
+	$phrases = array( $phrase, __( 'Order status changed from %1$s to %2$s.', 'woocommerce' ) ); // phpcs:ignore WordPress.WP.I18n.TextDomainMismatch, WordPress.WP.I18n.MissingTranslatorsComment -- El texto es de WooCommerce.
+
+	$texts = array( 'woocommerce' => array( $phrase => '' ), 'dox-pos' => array( "order status\4Shipped" => 'enviado' ) );
+	foreach ( $core as $name => $st ) {
+		$texts['woocommerce'][ "Order status\4" . $name ] = $st;
+	}
+	$dirs   = array( WP_LANG_DIR . '/plugins/', WP_LANG_DIR . '/woocommerce/', WP_LANG_DIR . '/loco/plugins/', WC_ABSPATH . 'i18n/languages/', DOX_POS_PATH . 'languages/' );
+	$dirs[] = defined( 'DOX_POS_PRO_PATH' ) ? DOX_POS_PRO_PATH . 'languages/dox-pos/' : '';
+	foreach ( array_filter( $dirs ) as $dir ) {
+		foreach ( $texts as $domain => $wanted ) {
+			$files = array();
+			foreach ( array( '.mo', '.l10n.php' ) as $ext ) { // Si están los dos, el .l10n.php, como WordPress.
+				foreach ( (array) glob( $dir . $domain . '-*' . $ext ) as $file ) {
+					$files[ substr( $file, 0, -strlen( $ext ) ) ] = $file;
+				}
+			}
+			foreach ( $files as $file ) {
+				$mo = WP_Translation_File::create( $file );
+				foreach ( $mo && ! $mo->error() ? $wanted : array() as $text => $st ) {
+					$said = $mo->translate( $text );
+					if ( ! is_string( $said ) || '' === $said ) {
+						continue;
+					}
+					if ( '' === $st ) {
+						$phrases[] = $said;
+					} else {
+						$names[ $said ][] = $st;
+					}
+				}
+			}
+		}
+	}
+	$words = array( 'phrases' => array_values( array_unique( $phrases ) ), 'names' => array() );
+	foreach ( $names as $name => $sts ) {
+		if ( 1 === count( array_unique( $sts ) ) ) {
+			$words['names'][ html_entity_decode( (string) $name, ENT_QUOTES, 'UTF-8' ) ] = $sts[0];
+		}
+	}
+	return $words;
+}
+
+/**
  * De qué estado se canceló un pedido de antes de la 0.75.0, por la nota que deja WooCommerce en cada cambio ("El
- * estado del pedido cambió de Procesando a Cancelado"). La nota está en el idioma de quien lo canceló: se prueba con
- * el de ahora, el de la tienda y el inglés.
+ * estado del pedido cambió de Procesando a Cancelado"), en el idioma de quien lo canceló. La frase y los nombres
+ * pueden venir en idiomas distintos: con la caja en español y sin el paquete de WooCommerce, dice "from Enviado to Cancelled".
  *
  * @param WC_Order $order Pedido.
  * @return array|null {status, at}
  */
 function dox_pos_restore_from_notes( $order ) {
-	$texts = array(); // Lo que diría la nota => el estado.
-	$add   = function () use ( &$texts ) {
-		foreach ( array_keys( wc_get_order_statuses() ) as $key ) {
-			$st = substr( $key, 3 );
-			if ( dox_pos_restore_status_ok( $st ) ) {
-				/* translators: 1: old order status 2: new order status */
-				$texts[ sprintf( __( 'Order status changed from %1$s to %2$s.', 'woocommerce' ), wc_get_order_status_name( $st ), wc_get_order_status_name( 'cancelled' ) ) ] = $st; // phpcs:ignore WordPress.WP.I18n.TextDomainMismatch -- El texto es de WooCommerce.
-			}
-		}
-	};
-	$add();
-	foreach ( array_unique( array( get_locale(), 'en_US' ) ) as $locale ) {
-		if ( determine_locale() !== $locale && switch_to_locale( $locale ) ) {
-			$add();
-			restore_previous_locale();
-		}
-	}
+	$words = dox_pos_order_status_words();
 	foreach ( wc_get_order_notes( array( 'order_id' => $order->get_id(), 'type' => 'internal', 'orderby' => 'id', 'order' => 'DESC' ) ) as $n ) {
 		$text = html_entity_decode( wp_strip_all_tags( (string) $n->content ), ENT_QUOTES, 'UTF-8' );
-		foreach ( $texts as $t => $st ) {
-			if ( false !== strpos( $text, html_entity_decode( $t, ENT_QUOTES, 'UTF-8' ) ) ) {
-				return array( 'status' => $st, 'at' => $n->date_created ? $n->date_created->getTimestamp() : 0 );
+		foreach ( $words['phrases'] as $phrase ) {
+			$regex = strtr( preg_quote( html_entity_decode( $phrase, ENT_QUOTES, 'UTF-8' ), '/' ), array( preg_quote( '%1$s', '/' ) => '(?<from>.+?)', preg_quote( '%2$s', '/' ) => '(?<to>.+?)' ) );
+			if ( false === strpos( $regex, '<from>' ) || false === strpos( $regex, '<to>' ) || ! preg_match( '/' . $regex . '\s*$/u', $text, $m ) ) {
+				continue;
 			}
+			// El último cambio de estado es el que vale: si no se entiende, no se usa uno más viejo.
+			$st = $words['names'][ $m['from'] ] ?? '';
+			return dox_pos_restore_status_ok( $st ) && 'cancelled' === ( $words['names'][ $m['to'] ] ?? '' ) ? array( 'status' => $st, 'at' => $n->date_created ? $n->date_created->getTimestamp() : 0 ) : null;
 		}
 	}
 	return null;
@@ -278,7 +347,7 @@ function dox_pos_restore_from_notes( $order ) {
 function dox_pos_restore_plan( $order ) {
 	$m = $order->get_meta( DOX_POS_CANCELLED_META );
 	if ( is_array( $m ) && dox_pos_restore_status_ok( $m['status'] ?? '' ) ) {
-		return array( 'status' => (string) $m['status'], 'at' => (int) ( $m['at'] ?? 0 ), 'reduced' => ! empty( $m['reduced'] ), 'guess' => false, 'known' => true );
+		return array( 'status' => (string) $m['status'], 'at' => (int) ( $m['at'] ?? 0 ), 'reduced' => ! empty( $m['reduced'] ), 'guess' => ! empty( $m['guess'] ), 'known' => true );
 	}
 	$note = dox_pos_restore_from_notes( $order );
 	if ( $note ) {
@@ -320,6 +389,18 @@ function dox_pos_can_cancel_from( $order, $status ) {
 }
 
 /**
+ * ¿Puede esta persona restaurarlo? Si el estado al que vuelve es una suposición, solo quien administra: pudo estar
+ * enviado, y volvería a salir en la lista de por enviar.
+ *
+ * @param WC_Order $order Pedido.
+ * @param array    $plan  Lo que devuelve dox_pos_restore_plan().
+ * @return bool
+ */
+function dox_pos_can_restore_to( $order, $plan ) {
+	return dox_pos_actor_can( 'manage_woocommerce' ) || ( ! $plan['guess'] && dox_pos_can_cancel_from( $order, $plan['status'] ) );
+}
+
+/**
  * ¿Se le ofrece Restaurar? (El botón de la lista y del detalle; lo demás se comprueba al abrirlo y al hacerlo.)
  *
  * @param WC_Order $order Pedido.
@@ -330,7 +411,7 @@ function dox_pos_can_restore( $order ) {
 		return false;
 	}
 	// A quien administra le vale cualquier estado: no hace falta buscarlo en las notas de cada pedido de la lista.
-	return dox_pos_actor_can( 'manage_woocommerce' ) || dox_pos_can_cancel_from( $order, dox_pos_restore_plan( $order )['status'] );
+	return dox_pos_actor_can( 'manage_woocommerce' ) || dox_pos_can_restore_to( $order, dox_pos_restore_plan( $order ) );
 }
 
 /* =====================================================================
@@ -578,7 +659,7 @@ function dox_pos_restore_order_locked( $order ) {
 	if ( ( ! $plan['known'] || $out ) && $changed > time() - MINUTE_IN_SECONDS ) {
 		return new WP_Error( 'dox_pos_ocupado', __( 'This order is being updated on another device. Try again in a moment.', 'dox-pos' ) );
 	}
-	if ( ! dox_pos_can_cancel_from( $order, $plan['status'] ) ) {
+	if ( ! dox_pos_can_restore_to( $order, $plan ) ) {
 		return new WP_Error( 'dox_pos_permiso', __( 'Only administrators and shop managers can restore this order.', 'dox-pos' ) );
 	}
 	$lines = dox_pos_restore_lines( $order );
@@ -593,6 +674,7 @@ function dox_pos_restore_order_locked( $order ) {
 		return $o->get_id() !== $id ? $items : array_filter( $items, fn( $i ) => ! $i instanceof WC_Order_Item_Product || (float) $i->get_meta( '_reduced_stock' ) <= 0 );
 	};
 	$err = null;
+	$order->update_meta_data( DOX_POS_RESTORED_META, array( 'status' => $plan['status'], 'reduced' => $plan['reduced'], 'guess' => $plan['guess'] ) ); // Por si WooCommerce lo lee ahora mismo (dox_pos_cancel_remember).
 	dox_pos_order_set_status_quietly( $order, 'pending' );
 	add_filter( 'woocommerce_order_get_items', $hide, 10, 2 );
 	try {
@@ -639,6 +721,7 @@ function dox_pos_restore_order_locked( $order ) {
 
 	$order = dox_pos_order_fresh( $id );
 	$order->delete_meta_data( DOX_POS_CANCELLED_META );
+	$order->update_meta_data( DOX_POS_RESTORED_META, array( 'status' => $plan['status'], 'reduced' => $plan['reduced'], 'guess' => false ) ); // Ya es su estado de verdad.
 	dox_pos_order_set_status_quietly( $order, $plan['status'] );
 	if ( 'pending' !== $plan['status'] ) {
 		wc_release_stock_for_order( $order ); // Sin pagar, la reserva se queda: es la que da WooCommerce mientras paga.

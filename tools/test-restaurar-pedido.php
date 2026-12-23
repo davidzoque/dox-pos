@@ -18,6 +18,7 @@ if ( ! defined( 'WP_CLI' ) || ! in_array( wp_parse_url( home_url(), PHP_URL_HOST
 
 global $wpdb;
 wp_set_current_user( 1 );
+dox_pos_force_locale( 'en_US' ); // Compara textos en inglés, también en una tienda en español.
 $GLOBALS['r_mails'] = array();
 add_filter(
 	'pre_wp_mail',
@@ -334,6 +335,88 @@ try {
 	$wpdb->query( "UPDATE {$wpdb->prefix}wc_orders SET date_updated_gmt = UTC_TIMESTAMP() WHERE id = $o" );
 	$wpdb->query( "UPDATE {$wpdb->posts} SET post_modified = NOW(), post_modified_gmt = UTC_TIMESTAMP() WHERE ID = $o" );
 	$assert( 'cancelled this very moment and nothing saved yet: wait', str_starts_with( $act( $o, 'restore' ), 'dox_pos_ocupado' ) );
+
+	echo "2: the note is in another language\n";
+	$uid     = wp_insert_user( array( 'user_login' => 'r_' . wp_generate_password( 8, false ), 'user_pass' => wp_generate_password(), 'role' => 'caja' ) );
+	$users[] = $uid;
+	$es      = array( '', '' ); // Cómo lo dice WooCommerce en español, de su archivo.
+	foreach ( array( '.l10n.php', '.mo' ) as $ext ) {
+		$file = WP_LANG_DIR . '/plugins/woocommerce-es_ES' . $ext;
+		if ( '' === $es[0] && is_readable( $file ) ) {
+			$mo = WP_Translation_File::create( $file );
+			$es = array( $mo->translate( 'Order status changed from %1$s to %2$s.' ), $mo->translate( "Order status\4Cancelled" ), $mo->translate( "Order status\4Processing" ) );
+		}
+	}
+	$assert( 'the store has WooCommerce in Spanish (needed below)', '' !== $es[0] );
+	$notes = array(
+		'English'                                => array( 'Order status changed from Shipped to Cancelled.', 'enviado' ),
+		'Spanish'                                => array( sprintf( $es[0], 'Enviado', $es[1] ), 'enviado' ),
+		'both mixed'                             => array( 'Order status changed from Enviado to Cancelled.', 'enviado' ),
+		'Spanish, to ship'                       => array( 'Cancelado por Ana. ' . sprintf( $es[0], $es[2], $es[1] ), 'processing' ),
+		'a language that is no longer installed' => array( 'Order status changed from Verzonden to Geannuleerd.', '' ),
+	);
+	foreach ( array( 'es_ES', 'en_US' ) as $locale ) {
+		foreach ( $notes as $k => $n ) {
+			$o = $sell( array( array( $simple( 5 ), 1 ) ) );
+			$act( $o, 'cancel' );
+			$old( $o, true ); // Queda la nota vieja de "Processing to Cancelled": la que vale es la última.
+			$order( $o )->add_order_note( $n[0] );
+			$old( $o, true );
+			dox_pos_force_locale( $locale );
+			$before = array( determine_locale(), get_locale(), __( 'Cancelled', 'woocommerce' ), __( 'Shipped', 'dox-pos' ), wp_date( 'F', 0 ), $GLOBALS['wp_locale']->month );
+			$plan   = array( dox_pos_restore_plan( $order( $o ) ), dox_pos_restore_plan( $order( $o ) ) );
+			$after  = array( determine_locale(), get_locale(), __( 'Cancelled', 'woocommerce' ), __( 'Shipped', 'dox-pos' ), wp_date( 'F', 0 ), $GLOBALS['wp_locale']->month );
+			wp_set_current_user( $uid );
+			$offer = dox_pos_can_restore( $order( $o ) );
+			$r     = 'processing' === $n[1] ? '' : $act( $o, 'restore' );
+			wp_set_current_user( 1 );
+			$admin = $act( $o, 'restore' );
+			dox_pos_force_locale( 'en_US' );
+			$assert( "register in $locale, note in $k: " . ( $n[1] ? "back to {$n[1]}" : 'it is a guess' ), $plan[0] === $plan[1] && ( $n[1] ? ! $plan[0]['guess'] && $n[1] === $plan[0]['status'] : $plan[0]['guess'] ), $plan );
+			$assert( "register in $locale, note in $k: the language stays as it was", $before === $after, array( array_slice( $before, 0, 5 ), array_slice( $after, 0, 5 ) ) );
+			$assert( "register in $locale, note in $k: " . ( 'processing' === $n[1] ? 'the cashier can' : 'only who manages the store can' ), 'processing' === $n[1] ? $offer : ! $offer && str_starts_with( $r, 'dox_pos_permiso' ), array( $offer, $r ) );
+			$assert( "register in $locale, note in $k: and the administrator does", 'ok' === $admin && $order( $o )->has_status( $n[1] ? $n[1] : 'processing' ), $admin );
+		}
+	}
+
+	echo "2: WooCommerce read the order while it was being restored\n";
+	foreach ( array( 'known', 'guess', 'refused' ) as $case ) {
+		$p = $simple( 5 );
+		$o = $sell( array( array( $p, 1 ) ) );
+		$act( $o, 'cancel' );
+		if ( 'known' !== $case ) {
+			$old( $o, false );
+		}
+		$stale = null;
+		$spy   = function ( $sql ) use ( &$stale, &$spy, $o, $case ) { // La reserva de unidades: el pedido está en su paso por pendiente.
+			if ( str_contains( $sql, 'wc_reserved_stock' ) && preg_match( '/^\s*INSERT/i', $sql ) ) {
+				remove_filter( 'query', $spy );
+				$stale = dox_pos_order_fresh( $o );
+				if ( 'refused' === $case ) {
+					throw new Exception( 'test' );
+				}
+			}
+			return $sql;
+		};
+		add_filter( 'query', $spy );
+		$log = ini_set( 'error_log', '/dev/null' );
+		$r   = $act( $o, 'restore' );
+		ini_set( 'error_log', $log );
+		remove_filter( 'query', $spy );
+		$assert( "$case: the case happens", $stale && $stale->has_status( 'pending' ) && ( 'refused' === $case ? 'ok' !== $r : 'ok' === $r ), array( $r, $stale ? $stale->get_status() : null ) );
+		if ( ! $stale ) {
+			continue;
+		}
+		$stale->update_status( 'cancelled' );
+		$plan = dox_pos_restore_plan( $order( $o ) );
+		$assert( "$case: it does not remember that step", 'processing' === $plan['status'] && ( 'refused' === $case ) === $plan['guess'] && 5 === $stock( $p ), array( $plan, $stock( $p ) ) );
+		$r = $act( $o, 'restore' );
+		$assert( "$case: and it goes back to where it was", 'ok' === $r && $order( $o )->has_status( 'processing' ) && 4 === $stock( $p ), array( $r, $order( $o )->get_status(), $stock( $p ) ) );
+	}
+	$order( $o )->update_status( 'pending' );
+	$order( $o )->update_status( 'cancelled' );
+	$plan = dox_pos_restore_plan( $order( $o ) );
+	$assert( 'one that really was pending goes back to pending', 'pending' === $plan['status'] && 'ok' === $act( $o, 'restore' ) && $order( $o )->has_status( 'pending' ), $plan );
 
 	echo "2: a layaway whose deadline passed\n";
 	$p = $simple( 2 );

@@ -593,6 +593,47 @@ try {
 			$assert( "deadlock in the entry ($mode): sizes and product out of stock with 0", is_wp_error( $out ) && array( 'outofstock' ) === array_values( array_unique( $see ) ) && 100 === t_stock( $a ), wp_json_encode( $see ) );
 		}
 
+		// La base deshace la transacción por otra tabla (error 1020): ninguna consulta de existencias falla, y sin más
+		// lo que ya se había sumado se perdería y el resto quedaría suelto.
+		$log_table = dox_pos_stock_log_table();
+		$moments   = array(
+			'after the first line' => "/^\s*INSERT INTO `?{$log_table}`?/",
+			'before the second'    => null, // Se llena abajo: la escritura de sus unidades.
+			'saving the entry'     => '/^\s*INSERT INTO `?' . dox_pos_entries_table() . '`?/',
+		);
+		foreach ( $moments as $when => $regex ) {
+			foreach ( array( 1, 99 ) as $times ) {
+				$a      = t_product( 100 );
+				$b      = t_product( 0 );
+				$regex  = 'before the second' === $when ? "/^UPDATE {$wpdb->postmeta} SET meta_value = .* WHERE post_id = $b AND meta_key='_stock'/" : $regex;
+				$before = (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . dox_pos_entries_table() ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+				$n      = 0;
+				$fn     = function ( $q ) use ( $wpdb, $regex, $times, &$n ) {
+					if ( $n < $times && preg_match( $regex, $q ) ) {
+						$n++;
+						mysqli_query( $wpdb->dbh, 'ROLLBACK' ); // phpcs:ignore WordPress.DB.RestrictedFunctions.mysql_mysqli_query
+					}
+					return $q;
+				};
+				add_filter( 'query', $fn );
+				$suppress = $wpdb->suppress_errors( true );
+				$out      = dox_pos_create_entry( array( 'lines' => array( array( 'id' => $a, 'qty' => 5 ), array( 'id' => $b, 'qty' => 5 ) ) ) );
+				$wpdb->suppress_errors( $suppress );
+				remove_filter( 'query', $fn );
+				$seen  = array( (int) wc_get_product( $a )->get_stock_quantity(), (int) wc_get_product( $b )->get_stock_quantity() );
+				$after = (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . dox_pos_entries_table() ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+				$have  = array( t_stock( $a ), t_stock( $b ), count( t_kardex( $a ) ), count( t_kardex( $b ) ), $after - $before, get_post_meta( $b, '_stock_status', true ) );
+				if ( 1 === $times ) {
+					if ( ! is_wp_error( $out ) ) {
+						$GLOBALS['t_entries'][] = (int) $out['id'];
+					}
+					$assert( "transaction undone once, $when: it tries again and everything is in, once", ! is_wp_error( $out ) && 1 === $n && array( 105, 5, 2, 1, 1, 'instock' ) === $have && array( 105, 5 ) === $seen, wp_json_encode( array( $out, $n, $have, $seen ) ) );
+				} else {
+					$assert( "transaction undone every time, $when: it says so and nothing is in", is_wp_error( $out ) && 'dox_pos_no_guardada' === $out->get_error_code() && 3 === $n && array( 100, 0, 1, 0, 0, 'outofstock' ) === $have && array( 100, 0 ) === $seen, wp_json_encode( array( $out, $n, $have, $seen ) ) );
+				}
+			}
+		}
+
 		t_null_cases( $assert );
 
 		echo "Editing moves the difference\n";

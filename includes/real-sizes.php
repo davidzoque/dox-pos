@@ -654,6 +654,7 @@ add_filter( 'woocommerce_product_variation_get_stock_status', 'dox_pos_real_stoc
 add_filter( 'woocommerce_quantity_input_max', 'dox_pos_real_max_purchase_qty', 20, 2 );
 add_filter( 'woocommerce_product_variation_get_max_purchase_quantity', 'dox_pos_real_max_purchase_qty', 20, 2 );
 add_filter( 'woocommerce_store_api_product_quantity_maximum', 'dox_pos_real_max_purchase_qty', 20, 2 );
+add_filter( 'woocommerce_get_availability_text', 'dox_pos_real_availability_text', 5, 2 );
 
 /**
  * @param int        $max Tope que calculó WooCommerce (-1 si ilimitado).
@@ -669,6 +670,29 @@ function dox_pos_real_max_purchase_qty( $max, $p ) {
 		return $max;
 	}
 	return $max < 0 ? $avail : min( (int) $max, $avail );
+}
+
+/**
+ * "3 disponibles" en la web, con las que se pueden comprar de esa talla y no con las del grupo entero.
+ *
+ * @param string     $text Lo que escribió WooCommerce.
+ * @param WC_Product $p    El producto.
+ * @return string
+ */
+function dox_pos_real_availability_text( $text, $p ) {
+	if ( '' === (string) $text || ! $p instanceof WC_Product || ! $p->is_type( 'variation' ) || ! $p->managing_stock() || ! $p->is_in_stock() || $p->is_on_backorder( 1 ) ) {
+		return $text;
+	}
+	$avail = dox_pos_real_available_qty( $p );
+	if ( null === $avail || $avail >= $p->get_stock_quantity() ) {
+		return $text;
+	}
+	// El mismo texto de WooCommerce (con el formato que eligió la tienda), contando las de esta talla.
+	$count = fn() => $avail;
+	add_filter( 'woocommerce_product_variation_get_stock_quantity', $count, 999 );
+	$text = wc_format_stock_for_display( $p );
+	remove_filter( 'woocommerce_product_variation_get_stock_quantity', $count, 999 );
+	return $text;
 }
 
 /**

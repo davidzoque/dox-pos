@@ -124,6 +124,7 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 = 0.75.0 =
 * New: "Restore" on cancelled orders. It asks first and says which status the order goes back to, takes its units out of the stock again (with the same actual sizes if they are still there) and uses the customer's store credit again. If a unit is missing, the credit was already spent or there is a refund, nothing changes and it says why. No emails are sent and it does not count as a new sale.
+* New: orders cancelled with an earlier version go back to the status in their notes, in any language the store has installed. If that status cannot be known, only administrators and shop managers can restore them.
 * New: a layaway restored after its deadline gets a new one, with the hours from the settings.
 * Fix: actual sizes no longer leave a product without a price or with sizes hidden after a sale, a cancellation or a change of the shared total. What was already saved wrong is corrected in the background after updating.
 * Fix: when several sales of the same product come in at the same moment and the database is busy, taking the units out of the stock is now tried up to three times. Before, the sale went through and the units stayed in the stock.
@@ -136,6 +137,12 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 * Changed: the setting "Offer a size only if there is a piece with an actual size close to it" now also works in groups with a single actual size: the sizes too far from it show as out of stock. A size whose name is not recognised is not marked.
 * Improved: actual sizes now understand preemie and newborn, 2T to 12T, 6X, Small/Medium/Large, S/M and L/XL.
 * Improved: the register says when there is no piece with a tag close to a size.
+* Fix: when several sales or cancellations of the same product come in at the same moment, the prices of its sizes no longer end up repeated or out of order. The store could show the wrong "from" price, or sort and filter the product by it. It also covers products whose sizes have their own units, and a product that sells out keeps its price.
+* Fix: on a phone, one tap is now enough on every button of the register while a field is active. Before, the first tap on "Save changes" or "Paid: record the sale" could be lost because the bottom bar came back and moved the button.
+* Fix: in Orders, purchases made on the website no longer show the size twice.
+* Fix: in Orders, searching by first and last name together now finds the sales made in the register, including the ones already saved.
+* Fix: a stock entry that the database undid halfway, because something else changed at the same moment (MariaDB 11.6 or newer), was shown as saved with units missing. Now it is tried again, and if it cannot be saved, it says so and nothing changes.
+* Improved: with "Offer a size only if there is a piece with an actual size close to it" on, each size in the register says how many pieces can be sold in that size ("3 left"), and the product page on the website shows that same number instead of the units of the whole group.
 
 = 0.74.0 =
 * New: a search box in the product trash. Find a removed product by name, SKU or the SKU of one of its sizes, across the whole trash and not only what is on screen.
