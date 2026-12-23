@@ -530,6 +530,13 @@ try {
 		}
 	}
 	update_option( 'woocommerce_hide_out_of_stock_items', 'yes' );
+	list( $pid, $ids ) = $make( 'Agotado con bolsa', 'pool', array( '6-12 meses', '12-18 meses' ), array( '6-12 meses' ), 1 );
+	$flush();
+	$o = $sell( $ids['6-12 meses'] );
+	$flush();
+	$check( 'bolsa: se vende la última y conserva el precio', 'outofstock' === wc_get_product( $pid )->get_stock_status() && '50/50' === $price( $pid ), $price( $pid ) );
+	dox_pos_order_action( $o, 'cancel' );
+	$ok( 'bolsa: repuesto, bien', $pid, $ids );
 	list( $pid, $ids ) = $make( 'Nunca sin precio', 'parent', array( '6-12 meses', '12-18 meses' ), array(), 3 );
 	$flush();
 	$all_out = fn( $st, $v ) => (int) $v->get_parent_id() === $pid ? 'outofstock' : $st;
@@ -653,7 +660,8 @@ try {
 			$o->delete( true );
 		}
 	}
-	foreach ( $made['products'] as $pid ) {
+	// Al editar desde la caja, con el Pro y Polylang se crea la ficha en el otro idioma: también se borra.
+	foreach ( array_merge( $made['products'], ...array_map( 'dox_pos_lang_translation_ids', $made['products'] ) ) as $pid ) {
 		$p = wc_get_product( $pid );
 		if ( $p ) {
 			foreach ( $p->get_children() as $vid ) {

@@ -205,11 +205,13 @@ function dox_pos_stock_sync( $product_id, $force = false ) {
 	if ( ! $p->managing_stock() ) { // Su estado puede estar aún por recalcular (WooCommerce lo deja para el final).
 		WC_Data_Store::load( 'product-variable' )->sync_stock_status( $p );
 	}
-	// Un producto agotado entero no se toca: con "ocultar agotados" se quedaría sin tallas visibles y sin precio.
+	$ids = array_map( 'intval', $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_parent = %d AND post_type = 'product_variation' AND post_status IN ('publish','private')", $product_id ) ) );
+	// Un producto agotado entero no se toca: con "ocultar agotados" se quedaría sin tallas visibles y sin precio. Si las
+	// tallas llevan sus existencias (una bolsa), WooCommerce ya se lo quitó al vender la última: se le devuelve.
 	if ( 'outofstock' === $p->get_stock_status() && ! dox_pos_stock_has_child_in_stock( $p ) ) {
+		dox_pos_stock_keep_price( $product_id, $ids );
 		return;
 	}
-	$ids = array_map( 'intval', $wpdb->get_col( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_parent = %d AND post_type = 'product_variation' AND post_status IN ('publish','private')", $product_id ) ) );
 	if ( $p->managing_stock() ) { // Las que heredan el total, con el estado del producto.
 		WC_Data_Store::load( 'product-variable' )->sync_managed_variation_stock_status( $p );
 	}
@@ -244,14 +246,8 @@ function dox_pos_stock_sync( $product_id, $force = false ) {
 		wc_delete_product_transients( $product_id );
 		WC_Product_Variable::sync( $product_id );
 		// Nunca dejar sin precio a un producto que lo tenía: se queda con los de todas sus tallas.
-		if ( $had && '' === (string) get_post_meta( $product_id, '_price', true ) ) {
-			$prices = dox_pos_stock_prices( $ids );
-			foreach ( $prices as $price ) {
-				add_post_meta( $product_id, '_price', $price );
-			}
-			if ( $prices ) {
-				dox_pos_stock_refresh_lookup( $product_id, $prices );
-			}
+		if ( $had ) {
+			dox_pos_stock_keep_price( $product_id, $ids );
 		}
 		wc_delete_product_transients( $product_id );
 		do_action( 'litespeed_purge_post', $product_id );
@@ -262,6 +258,25 @@ function dox_pos_stock_sync( $product_id, $force = false ) {
 		if ( class_exists( $store ) ) {
 			wc_get_container()->get( $store )->on_product_changed( $product_id );
 		}
+	}
+}
+
+/**
+ * Si el producto se quedó sin precio, le pone los de sus tallas publicadas.
+ *
+ * @param int   $product_id Producto variable.
+ * @param int[] $ids        Sus tallas.
+ */
+function dox_pos_stock_keep_price( $product_id, $ids ) {
+	if ( '' !== (string) get_post_meta( $product_id, '_price', true ) ) {
+		return;
+	}
+	$prices = dox_pos_stock_prices( $ids );
+	foreach ( $prices as $price ) {
+		add_post_meta( $product_id, '_price', $price );
+	}
+	if ( $prices ) {
+		dox_pos_stock_refresh_lookup( $product_id, $prices );
 	}
 }
 

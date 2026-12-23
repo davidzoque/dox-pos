@@ -124,6 +124,10 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 = 0.75.0 =
 * Fix: actual sizes no longer leave a product without a price or with sizes hidden after a sale, a cancellation or a change of the shared total. What was already saved wrong is corrected in the background after updating.
+* Fix: when several sales of the same product come in at the same moment, the units sold are no longer left in the stock because the database was busy. The change is tried again, up to three times.
+* Fix: if a unit still cannot be taken, the order gets a note that says which product to adjust by hand, and cancelling that order does not add back a unit that never left.
+* Fix: changing the units of a product in the register while it is being sold no longer overwrites that sale.
+* Fix: products that track stock but never had a number of units now count from zero when stock comes in or is sold, and a stock entry that could not be saved no longer leaves a product marked as available with nothing in stock.
 * Improved: actual sizes now understand preemie and newborn, 2T to 12T, 6X, Small/Medium/Large, S/M and L/XL. With a single actual size, a size that is not recognised is not marked as out of stock.
 * Improved: the register says when there is no piece with a tag close to a size.
 
@@ -150,4 +154,3 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 * Fix: hardened accounting, currency and concurrency edge cases across layaway refunds, partial-refund cancellations, Counter double-charge locks, tax recalculation, camera scanner cleanup and offline queue error handling.
 
 Full changelog: https://help.doxstudio.com/dox-pos-changelog/
-

@@ -112,6 +112,20 @@ function dox_pos_stock_lost( $product_id ) {
 	return ! empty( $GLOBALS['dox_pos_stock_lost'][ (int) $product_id ] );
 }
 
+add_action( 'woocommerce_product_before_set_stock', 'dox_pos_stock_lost_reset', 1 );
+add_action( 'woocommerce_variation_before_set_stock', 'dox_pos_stock_lost_reset', 1 );
+/**
+ * Empieza otro cambio: lo que se perdió antes ya no cuenta. Guardar un producto con su número escrito no pasa por la
+ * consulta de arriba y, sin esto, el kardex y la bolsa lo tomarían también por perdido.
+ *
+ * @param WC_Product $product Producto o variación.
+ */
+function dox_pos_stock_lost_reset( $product ) {
+	if ( $product instanceof WC_Product ) {
+		unset( $GLOBALS['dox_pos_stock_lost'][ (int) $product->get_id() ] );
+	}
+}
+
 add_action( 'woocommerce_product_set_stock', 'dox_pos_stock_lost_status', 20 );
 add_action( 'woocommerce_variation_set_stock', 'dox_pos_stock_lost_status', 20 );
 /**

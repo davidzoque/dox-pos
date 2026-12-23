@@ -1657,6 +1657,7 @@ return array(
 		'The sizes of this product do not all weigh or measure the same. Leave it empty to keep them as they are; what you type here goes to all of them.' => 'Las tallas de este producto no pesan o miden todas lo mismo. Déjalo vacío para que sigan como están; lo que escribas aquí va a todas.',
 		'The stock entry could not be saved. Nothing was changed.' => 'La entrada no se pudo guardar. No cambió nada.',
 		'The stock has already gone down.' => 'El inventario ya bajó.',
+		'The stock of %1$s was NOT reduced (quantity: %2$s) because the database was busy. Adjust it by hand. Cancelling this order will not add it back.' => 'Las unidades de %1$s NO se descontaron (cantidad: %2$s) porque la base de datos estaba ocupada. Ajústalas a mano. Si cancelas este pedido, no se suman de vuelta.',
 		'The store already has %s, which looks like the same thing. Use that one?' => 'La tienda ya tiene %s, que parece lo mismo. ¿Usas ese?',
 		'The store already has an attribute called %s.' => 'La tienda ya tiene un atributo llamado %s.',
 		'The store cannot read that file as a photo. JPG, PNG, WebP and HEIC work.' => 'Ese archivo no es una foto que la tienda sepa leer. Valen JPG, PNG, WebP y HEIC.',

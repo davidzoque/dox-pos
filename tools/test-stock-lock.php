@@ -490,6 +490,17 @@ try {
 		$done();
 		$assert( 'shared pool: if one size could not move, the others stay', 10 === t_stock( $vids[0] ) && 10 === t_stock( $vids[1] ), t_stock( $vids[0] ) . '/' . t_stock( $vids[1] ) );
 
+		// Lo perdido no se arrastra al cambio siguiente de la misma petición, aunque se guarde con el número escrito.
+		list( $pid, $vids ) = t_variable( 10, 'pool' );
+		dox_pos_pool_forget();
+		$done               = $reject( $vids[0], 1213 );
+		wc_update_product_stock( wc_get_product( $vids[0] ), 1, 'decrease' );
+		$done();
+		$v = wc_get_product( $vids[0] );
+		$v->set_stock_quantity( 4 );
+		$v->save();
+		$assert( 'a later save in the same request counts: both sizes at 4, -6 in the ledger', 4 === t_stock( $vids[0] ) && 4 === t_stock( $vids[1] ) && '-6' === t_deltas( $vids[0] ), t_stock( $vids[0] ) . '/' . t_stock( $vids[1] ) . ' ledger ' . t_deltas( $vids[0] ) );
+
 		echo "Inside a transaction\n";
 		$assert( 'detects no transaction', ! dox_pos_db_in_transaction() );
 		$id = t_product( 100 );
@@ -660,6 +671,12 @@ try {
 		$o = wc_get_order( $oid );
 		if ( $o ) {
 			$o->delete( true );
+		}
+	}
+	// Al editar desde la caja, con el Pro y Polylang se crea la ficha en el otro idioma: también se borra, con sus tallas.
+	foreach ( $GLOBALS['t_made'] as $mid ) {
+		foreach ( 'product' === get_post_type( $mid ) ? dox_pos_lang_translation_ids( $mid ) : array() as $tid ) {
+			$GLOBALS['t_made'] = array_merge( $GLOBALS['t_made'], get_children( array( 'post_parent' => $tid, 'post_type' => 'product_variation', 'fields' => 'ids' ) ), array( $tid ) );
 		}
 	}
 	foreach ( array_unique( $GLOBALS['t_made'] ) as $mid ) {
