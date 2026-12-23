@@ -18,14 +18,15 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-add_filter( 'woocommerce_update_product_stock_query', 'dox_pos_stock_query', PHP_INT_MAX, 2 ); // Al final: se ejecuta lo que hayan dejado los demás.
+add_filter( 'woocommerce_update_product_stock_query', 'dox_pos_stock_query', PHP_INT_MAX, 3 ); // Al final: se ejecuta lo que hayan dejado los demás.
 
 /**
  * @param string $sql        La consulta de WooCommerce, ya preparada.
  * @param int    $product_id El producto o la variación que lleva las existencias.
+ * @param mixed  $new_stock  Las existencias que WooCommerce calcula que quedarán.
  * @return string La misma consulta, o 'DO 0' si aquí ya se ejecutó o no se debe ejecutar.
  */
-function dox_pos_stock_query( $sql, $product_id ) {
+function dox_pos_stock_query( $sql, $product_id, $new_stock = null ) {
 	global $wpdb;
 	$id = (int) $product_id;
 	unset( $GLOBALS['dox_pos_stock_lost'][ $id ] );
@@ -36,6 +37,16 @@ function dox_pos_stock_query( $sql, $product_id ) {
 	// Un producto puede controlar existencias sin tener número (_stock en NULL): NULL + 7 sigue siendo NULL y la base
 	// no da error. Se suma o se resta desde 0, que es de donde parte WooCommerce al calcular lo que queda.
 	$sql = preg_replace( '/\bSET\s+meta_value\s*=\s*meta_value\s*(?=[+-])/i', 'SET meta_value = COALESCE( meta_value, 0 ) ', $sql, 1 );
+	// Lo de antes se leyó hace un momento y otro cambio pudo entrar en medio (dos pedidos que se cancelan a la vez): la
+	// diferencia saldría de más en las tallas de la misma bolsa y en el kardex. Es justo lo que esta consulta suma o resta.
+	if ( is_numeric( $new_stock ) && preg_match( '/\bSET\s+meta_value\s*=\s*COALESCE\( meta_value, 0 \)\s*([+-])\s*([\d.]+)\s+WHERE\b/i', $sql, $m ) ) {
+		$before = (float) $new_stock - (float) ( $m[1] . $m[2] );
+		foreach ( array( 'dox_pos_stock_before', 'dox_pos_pool_before' ) as $k ) {
+			if ( isset( $GLOBALS[ $k ][ $id ] ) ) {
+				$GLOBALS[ $k ][ $id ] = (int) $before;
+			}
+		}
+	}
 	return dox_pos_stock_run( $sql, $id ) ? 'DO 0' : $sql;
 }
 
@@ -178,6 +189,54 @@ function dox_pos_stock_lost_item( $item, $change, $order ) {
 	$item->save();
 	/* translators: 1: product, 2: units */
 	$order->add_order_note( sprintf( __( 'The stock of %1$s was NOT reduced (quantity: %2$s) because the database was busy. Adjust it by hand. Cancelling this order will not add it back.', 'dox-pos' ), dox_pos_item_name( $product ), $qty ) );
+}
+
+add_action( 'woocommerce_restore_order_item_stock', 'dox_pos_stock_lost_return', 5, 4 ); // Antes de que vuelvan las prendas reales (includes/real-sizes.php).
+/**
+ * Lo mismo al devolver: WooCommerce quita la marca de descontada aunque la base haya rechazado el cambio, y la unidad
+ * se quedaría fuera sin que nadie lo sepa. Con la marca puesta, restaurar el pedido no la descuenta otra vez, y volver a
+ * cancelarlo la devuelve.
+ *
+ * @param WC_Order_Item_Product $item      Línea.
+ * @param int                   $new_stock Las existencias que WooCommerce creyó dejar.
+ * @param int                   $old_stock Las de antes.
+ * @param WC_Order              $order     Pedido.
+ */
+function dox_pos_stock_lost_return( $item, $new_stock, $old_stock, $order ) {
+	$product = $item instanceof WC_Order_Item_Product ? $item->get_product() : null;
+	if ( ! $product || ! dox_pos_stock_lost( $product->get_stock_managed_by_id() ) ) {
+		return;
+	}
+	$qty = $new_stock - $old_stock;
+	$item->update_meta_data( '_reduced_stock', $qty );
+	$item->save();
+	$name = dox_pos_item_name( $product );
+	if ( $order->has_status( 'cancelled' ) ) {
+		/* translators: 1: product, 2: units */
+		$note = sprintf( __( 'The stock of %1$s did NOT go back (quantity: %2$s) because the database was busy. To put it back, restore this order from the register and cancel it again. Do not adjust it by hand.', 'dox-pos' ), $name, $qty );
+	} else {
+		/* translators: 1: product, 2: units */
+		$note = sprintf( __( 'The stock of %1$s did NOT go back (quantity: %2$s) because the database was busy. If the order goes ahead, leave it as it is: it will not be taken again.', 'dox-pos' ), $name, $qty );
+	}
+	$order->add_order_note( $note );
+}
+
+/**
+ * Lo que se le dice a quien acaba de cancelar si alguna unidad no volvió.
+ *
+ * @param int $order_id Pedido.
+ * @return string '' si volvió todo.
+ */
+function dox_pos_stock_return_warning( $order_id ) {
+	$order = wc_get_order( (int) $order_id );
+	foreach ( $order ? $order->get_items() : array() as $item ) {
+		$p = (float) $item->get_meta( '_reduced_stock' ) > 0 ? $item->get_product() : null;
+		if ( $p && $p->managing_stock() ) {
+			/* translators: %s: product */
+			return sprintf( __( 'Order cancelled, but the stock of %s did not go back because the database was busy. Restore the order and cancel it again.', 'dox-pos' ), dox_pos_item_name( $p ) );
+		}
+	}
+	return '';
 }
 
 /**

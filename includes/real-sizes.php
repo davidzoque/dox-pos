@@ -159,6 +159,22 @@ function dox_pos_real_lone_too_far( $v ) {
 }
 
 /**
+ * Lo que tiene apuntado una talla real ('' si no está puesto). WooCommerce guarda aparte los datos que ya leyó de un
+ * producto y clean_post_cache() no lo borra: quien esperó un candado seguiría viendo el número de antes de esperar, y
+ * al sumar o restar sobre él borraría lo que hizo el otro. Con un candado de existencias puesto se lee de la base.
+ *
+ * @param WC_Product $r     Variación de la talla real.
+ * @param bool       $fresh Leerlo de la base aunque no haya candado.
+ * @return mixed
+ */
+function dox_pos_real_qty_raw( $r, $fresh = false ) {
+	if ( $fresh || dox_pos_pool_lock_depth() ) {
+		$r->read_meta_data( true );
+	}
+	return $r->get_meta( DOX_POS_REAL_QTY_META, true, 'edit' );
+}
+
+/**
  * El reparto del grupo de una variación: sus tallas en orden (de la más pequeña a la más grande), sus tallas
  * reales con cuántas prendas tiene cada una, el total del grupo y cómo está. Null si la variación no está en un
  * grupo con dos o más tallas reales (ahí no hay nada que repartir).
@@ -217,7 +233,7 @@ function dox_pos_real_split( $v, $forget = false ) {
 	$unsplit = false;
 	foreach ( $reals as $rid ) {
 		$r   = wc_get_product( $rid );
-		$raw = $r ? $r->get_meta( DOX_POS_REAL_QTY_META, true, 'edit' ) : '';
+		$raw = $r ? dox_pos_real_qty_raw( $r ) : '';
 		$qty = '' === $raw || null === $raw ? null : max( 0, (int) $raw );
 		if ( null === $qty ) {
 			$unsplit = true;
@@ -370,7 +386,7 @@ function dox_pos_real_adjust( $rid, $delta, $sync_twins = true ) {
 	if ( ! $r ) {
 		return false;
 	}
-	$raw = $r->get_meta( DOX_POS_REAL_QTY_META, true, 'edit' );
+	$raw = dox_pos_real_qty_raw( $r, true );
 	if ( '' === $raw || null === $raw ) {
 		return false;
 	}
@@ -422,7 +438,7 @@ add_action( 'woocommerce_reduce_order_item_stock', 'dox_pos_real_on_reduce', 10,
  * @param WC_Order              $order Pedido.
  */
 function dox_pos_real_on_reduce( $item, $change, $order ) {
-	if ( ! $item instanceof WC_Order_Item_Product || $item->get_meta( DOX_POS_REAL_OUT_ITEM ) ) {
+	if ( ! $item instanceof WC_Order_Item_Product || array_filter( (array) $item->get_meta( DOX_POS_REAL_OUT_ITEM ) ) ) {
 		return;
 	}
 	$product = $item->get_product();
@@ -499,18 +515,24 @@ function dox_pos_real_on_restore( $item, $new_stock, $old_stock, $order ) {
 	if ( ! $item instanceof WC_Order_Item_Product ) {
 		return;
 	}
-	$out = (array) $item->get_meta( DOX_POS_REAL_OUT_ITEM );
+	$out = array_filter( (array) $item->get_meta( DOX_POS_REAL_OUT_ITEM ) );
 	if ( ! $out ) {
 		return;
 	}
 	$product = $item->get_product();
+	if ( $product && dox_pos_stock_lost( $product->get_stock_managed_by_id() ) ) { // Si las unidades no volvieron, las prendas tampoco.
+		return;
+	}
 	$locks   = $product && function_exists( 'dox_pos_pool_lock_names' ) ? dox_pos_pool_lock_names( array( $product ) ) : array();
 	$locked  = $locks && function_exists( 'dox_pos_pool_lock_acquire' ) ? dox_pos_pool_lock_acquire( $locks, 10 ) : false;
 	try {
 		dox_pos_real_forget();
 		$back = max( 0, (int) $new_stock - (int) $old_stock );
 		$back = $back ? $back : array_sum( $out );
-		dox_pos_real_give_back( $item, $back );
+		if ( dox_pos_real_give_back( $item, $back ) === array_sum( $out ) ) {
+			$item->update_meta_data( DOX_POS_REAL_PICK_ITEM, $out ); // Si el pedido se restaura, salen las mismas prendas si siguen ahí.
+			$item->save_meta_data();
+		}
 		if ( $product ) {
 			$log_pid = function_exists( 'dox_pos_lang_main_id' ) ? dox_pos_lang_main_id( (int) $product->get_id() ) : (int) $product->get_id();
 			/* translators: %s: actual size of the piece that came back */
@@ -573,7 +595,7 @@ function dox_pos_real_on_refund( $refund_id, $args ) {
  * @return int Las devueltas.
  */
 function dox_pos_real_give_back( $item, $n ) {
-	$out = (array) $item->get_meta( DOX_POS_REAL_OUT_ITEM );
+	$out = array_filter( (array) $item->get_meta( DOX_POS_REAL_OUT_ITEM ) );
 	if ( ! $out || $n < 1 ) {
 		return 0;
 	}

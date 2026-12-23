@@ -56,6 +56,7 @@ require_once DOX_POS_PATH . 'includes/settings.php';
 require_once DOX_POS_PATH . 'includes/shipping.php';
 require_once DOX_POS_PATH . 'includes/shipping-setup.php';
 require_once DOX_POS_PATH . 'includes/orders.php';
+require_once DOX_POS_PATH . 'includes/restore.php';
 require_once DOX_POS_PATH . 'includes/counter.php';
 require_once DOX_POS_PATH . 'includes/credit.php';
 require_once DOX_POS_PATH . 'includes/layaways.php';

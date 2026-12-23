@@ -123,9 +123,14 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 == Changelog ==
 
 = 0.75.0 =
+* New: "Restore" on cancelled orders. It asks first and says which status the order goes back to, takes its units out of the stock again (with the same actual sizes if they are still there) and uses the customer's store credit again. If a unit is missing, the credit was already spent or there is a refund, nothing changes and it says why. No emails are sent and it does not count as a new sale.
+* New: a layaway restored after its deadline gets a new one, with the hours from the settings.
 * Fix: actual sizes no longer leave a product without a price or with sizes hidden after a sale, a cancellation or a change of the shared total. What was already saved wrong is corrected in the background after updating.
 * Fix: when several sales of the same product come in at the same moment and the database is busy, taking the units out of the stock is now tried up to three times. Before, the sale went through and the units stayed in the stock.
 * Fix: if a unit still cannot be taken, the order gets a note that says which product to adjust by hand, and cancelling that order does not add back a unit that never left.
+* Fix: cancelling the same order at the same moment from the register and from WooCommerce no longer puts its units back in stock twice.
+* Fix: if the units of a cancelled order cannot go back to the stock because the database is busy, the order gets a note that says so. Restoring it and cancelling it again puts them back.
+* Fix: when several sales, cancellations, restores, stock entries or write-offs of sizes that share units come in at the same moment, the pieces of each actual size no longer drift away from the total, and every size of the group and the stock history keep the right number.
 * Fix: in the product form, changing the units of a product or a size that has its own units no longer overwrites a sale that comes in while it is being saved. When several sizes share the same units (the total of the product or a group), that can still happen: check the number after saving.
 * Fix: products that track stock but never had a number of units now count from zero when stock comes in or is sold (a size that shares the units of a group counts from what the group has). A stock entry that could not be saved no longer leaves a product marked as available with nothing in stock.
 * Changed: the setting "Offer a size only if there is a piece with an actual size close to it" now also works in groups with a single actual size: the sizes too far from it show as out of stock. A size whose name is not recognised is not marked.

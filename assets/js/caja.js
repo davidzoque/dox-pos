@@ -2130,6 +2130,19 @@
 			// Anular algo ya enviado solo lo puede quien administra (el servidor lo exige igual); tampoco si tiene devolución al saldo o ya no quedan unidades.
 			if (cfg.credit && cfg.credit.manage && !(p.credit_returned > 0) && !p.all_returned) btn(__("Cancel", "dox-pos"), true, () => confirmar(sprintf(p.paid && !p.cod ? __("Cancel order #%s? It was already shipped. The stock goes back. What they paid is not refunded here: give it back yourself if needed.", "dox-pos") : __("Cancel order #%s? It was already shipped. The stock goes back.", "dox-pos"), p.number), () => accion(p, "cancel")));
 			wa();
+		} else if (p.can_restore) {
+			btn(__("Restore", "dox-pos"), true, () => restaurarPedido(p));
+		}
+	}
+	// Restaurar un pedido cancelado: antes de preguntar, el servidor dice a qué estado vuelve y qué se mueve, o por qué no se puede.
+	async function restaurarPedido(p) {
+		try {
+			const r = (await api("orders/" + p.id)).restore;
+			if (r && r.ok) return confirmar(r.text, () => accion(p, "restore"));
+			modal("<h3>" + esc(sprintf(__("Order #%s", "dox-pos"), p.number)) + '</h3><p class="mp">' + esc(r ? r.text : __("Only a cancelled order can be restored.", "dox-pos")) + '</p><div class="mbtn"><button type="button" class="go alt" id="m-no">' + esc(__("Close", "dox-pos")) + "</button></div>");
+			$("#m-no").onclick = cerrarModal;
+		} catch (e) {
+			if (e.message !== "sesion") toast(e.red ? __("No signal: the order could not be loaded.", "dox-pos") : e.message);
 		}
 	}
 	// ----- el detalle de un pedido: se abre tocando el número o los productos -----
@@ -2504,7 +2517,7 @@
 				$("#m-no").onclick = cerrarModal;
 				return;
 			}
-			const msgs = { paid: __("Payment confirmed. It is now ready to ship.", "dox-pos"), release: __("Layaway released. The product goes back to stock.", "dox-pos"), shipped: __("Marked as shipped.", "dox-pos"), delivered: __("Delivered. The order is closed.", "dox-pos"), cancel: __("Order cancelled. The stock goes back.", "dox-pos") };
+			const msgs = { paid: __("Payment confirmed. It is now ready to ship.", "dox-pos"), release: __("Layaway released. The product goes back to stock.", "dox-pos"), shipped: __("Marked as shipped.", "dox-pos"), delivered: __("Delivered. The order is closed.", "dox-pos"), cancel: __("Order cancelled. The stock goes back.", "dox-pos"), restore: r && r.order ? sprintf(__("Order restored: %s.", "dox-pos"), r.order.label) : "" };
 			let msg = msgs[act];
 			const lo = r && r.order && r.order.layaway;
 			if (act === "paid" && p.status === "apartado") msg = __("Layaway paid. It is now ready to ship.", "dox-pos");

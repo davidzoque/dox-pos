@@ -311,6 +311,9 @@ a.mini{display:inline-block;text-decoration:none;line-height:1.4}
 td.acts{white-space:nowrap}
 td.items{max-width:280px}
 tr.off,li.off{opacity:.5}
+#tped tr.off{opacity:1} /* el pedido anulado va apagado, pero su botón de restaurar no */
+#tped tr.off>td:not(.acts){opacity:.5}
+#tped tr.off .mini.sec{border-color:var(--line);color:var(--ink)} /* es el único de su fila: con borde se ve que es un botón */
 #tped tr.abre{cursor:pointer} /* toda la fila abre el pedido */
 .tag.d{background:var(--sunk);color:var(--muted);text-decoration:line-through}
 .tag.y{background:var(--st-warn-soft);color:var(--st-warn)}

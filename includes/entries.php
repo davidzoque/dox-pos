@@ -354,7 +354,7 @@ function dox_pos_cancel_entry( $id ) {
 							$rid = (int) $l['real'];
 							clean_post_cache( $rid );
 							$r    = wc_get_product( $rid );
-							$have = $r ? max( 0, (int) $r->get_meta( DOX_POS_REAL_QTY_META, true, 'edit' ) ) : 0;
+							$have = $r ? max( 0, (int) dox_pos_real_qty_raw( $r ) ) : 0;
 							$take = min( $have, $qty );
 							if ( $take > 0 ) {
 								dox_pos_real_adjust( $rid, -$take );
