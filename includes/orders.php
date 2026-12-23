@@ -2271,7 +2271,12 @@ function dox_pos_ship_notify( $order ) {
 	$email = sanitize_email( (string) $order->get_billing_email() );
 	if ( $email && dox_pos_ship_email_on() && ! $out['demo'] ) {
 		$out['email'] = $email;
-		$out['sent']  = dox_pos_ship_email( $order );
+		dox_pos_mail_locale_start(); // El correo entero en el idioma de la tienda, no en el del teléfono.
+		try {
+			$out['sent'] = dox_pos_ship_email( $order );
+		} finally {
+			dox_pos_mail_locale_end();
+		}
 		/* translators: %s: email address */
 		$order->add_order_note( $out['sent'] ? sprintf( __( 'Shipping notice emailed to %s.', 'dox-pos' ), $email ) : sprintf( __( 'The shipping notice could not be emailed to %s.', 'dox-pos' ), $email ) );
 	}

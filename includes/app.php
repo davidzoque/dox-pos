@@ -833,6 +833,7 @@ function dox_pos_app_notify( $user_id, $creator_id, $device, $when ) {
 	$plain = fn() => 'text/plain';
 	add_filter( 'wp_mail_content_type', $plain, PHP_INT_MAX );
 	ob_start(); // Un plugin de correo que imprima avisos no tiene dónde.
+	dox_pos_mail_locale_start(); // Cada aviso en el idioma de quien lo recibe o de la tienda, no en el del teléfono nuevo.
 	try {
 		foreach ( array_unique( array( (int) $user->ID, (int) $creator_id ) ) as $id ) {
 			$to = get_userdata( $id );
@@ -868,6 +869,7 @@ function dox_pos_app_notify( $user_id, $creator_id, $device, $when ) {
 	} catch ( \Throwable $e ) {
 		error_log( 'Dox POS: ' . $e->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
 	}
+	dox_pos_mail_locale_end();
 	ob_end_clean();
 	remove_filter( 'wp_mail_content_type', $plain, PHP_INT_MAX );
 }

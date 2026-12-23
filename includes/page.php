@@ -170,6 +170,8 @@ function dox_pos_patch_spanish_wp_locale() {
 	if ( 'Monday' !== ( $wl->weekday[1] ?? '' ) && 'January' !== ( $wl->month['01'] ?? '' ) ) {
 		return; // El paquete de idioma del núcleo ya puso días y meses en español.
 	}
+	$state       = &dox_pos_locale_pin_state();
+	$state['wl'] = array( $wl, get_object_vars( $wl ) ); // Como estaba, para devolverlo al soltar el idioma.
 	$wl->weekday        = array( 0 => 'domingo', 1 => 'lunes', 2 => 'martes', 3 => 'miércoles', 4 => 'jueves', 5 => 'viernes', 6 => 'sábado' );
 	$wl->weekday_abbrev = array( 'domingo' => 'dom', 'lunes' => 'lun', 'martes' => 'mar', 'miércoles' => 'mié', 'jueves' => 'jue', 'viernes' => 'vie', 'sábado' => 'sáb' );
 	$wl->weekday_initial = array( 'domingo' => 'D', 'lunes' => 'L', 'martes' => 'M', 'miércoles' => 'X', 'jueves' => 'J', 'viernes' => 'V', 'sábado' => 'S' );
@@ -184,6 +186,9 @@ function &dox_pos_locale_pin_state() {
 		'cb'       => null,
 		'switched' => 0,
 		'texts'    => null, // Los textos de Dox POS que se cargaron aquí: array( idioma, lo que quedó en $l10n ).
+		'wl'       => null, // Los días y meses de antes de dox_pos_patch_spanish_wp_locale().
+		'mails'    => 0,    // Correos saliendo ahora (uno puede disparar otro).
+		'held'     => '',   // El idioma fijado que se soltó mientras salen.
 	);
 	return $state;
 }
@@ -191,17 +196,90 @@ function &dox_pos_locale_pin_state() {
 function dox_pos_reload_textdomain( $target ) {
 	unload_textdomain( 'dox-pos', true );
 	if ( '' !== $target && 0 !== strpos( $target, 'en_' ) ) {
-		// Primero el paquete oficial y luego el del plugin: WordPress se queda con la primera traducción que
-		// encuentra, así que el oficial manda y el del plugin completa lo que a un paquete viejo le falte.
-		foreach ( array( WP_LANG_DIR . '/plugins/', DOX_POS_PATH . 'languages/' ) as $dir ) {
-			$mo = $dir . 'dox-pos-' . $target . '.mo';
-			if ( is_readable( $mo ) || is_readable( substr( $mo, 0, -3 ) . '.l10n.php' ) ) {
-				load_textdomain( 'dox-pos', $mo, $target );
-			}
-		}
+		dox_pos_load_texts( $target );
 	}
 	$state          = &dox_pos_locale_pin_state();
 	$state['texts'] = array( $target, $GLOBALS['l10n']['dox-pos'] ?? null );
+}
+
+/**
+ * Los textos de un idioma, de lo que más manda a lo que menos: WordPress se queda con la primera traducción que
+ * encuentra, así que el paquete oficial manda y lo del plugin completa lo que a un paquete viejo le falte.
+ * El plugin solo trae un español (es_ES, neutro): vale para cualquier otro (es_CO, es_MX...).
+ *
+ * @param string $locale Idioma.
+ */
+function dox_pos_load_texts( $locale ) {
+	// El oficial se pide aunque no esté: ahí entran los plugins que ponen el suyo (Loco Translate).
+	load_textdomain( 'dox-pos', WP_LANG_DIR . '/plugins/dox-pos-' . $locale . '.mo', $locale );
+	$own = array( $locale );
+	if ( 0 === strpos( $locale, 'es_' ) && 'es_ES' !== $locale ) {
+		$own[] = 'es_ES';
+	}
+	foreach ( $own as $one ) {
+		$mo = DOX_POS_PATH . 'languages/dox-pos-' . $one . '.mo';
+		if ( is_readable( $mo ) || is_readable( substr( $mo, 0, -3 ) . '.l10n.php' ) ) {
+			load_textdomain( 'dox-pos', $mo, $locale );
+		}
+	}
+}
+
+// El español de respaldo, también sin idioma fijado (el escritorio, los correos, las tareas programadas). Va después
+// de los añadidos que cargan los suyos (el Pro, con prioridad 20 o antes): aquí solo se completa lo que les falte.
+add_action( 'init', 'dox_pos_spanish_fallback', 30 );
+add_action( 'change_locale', 'dox_pos_spanish_fallback', 30 );
+add_action( 'pll_language_defined', 'dox_pos_spanish_fallback', 30 );
+add_action( 'dox_pos_locale_switched', 'dox_pos_spanish_fallback', 30 );
+function dox_pos_spanish_fallback() {
+	$locale = determine_locale();
+	if ( 0 === strpos( $locale, 'es_' ) ) {
+		dox_pos_load_texts( $locale );
+	}
+}
+
+// Lo mismo para los textos del JavaScript: sin ningún JSON del idioma (WordPress lo dice con $file en false), el nuestro.
+add_filter( 'load_script_translation_file', 'dox_pos_spanish_script_file', 20, 3 );
+function dox_pos_spanish_script_file( $file, $handle, $domain ) {
+	if ( 'dox-pos' !== $domain || $file ) {
+		return $file;
+	}
+	$ours = dox_pos_spanish_script_json( $handle );
+	return '' !== $ours ? $ours : $file;
+}
+
+// Y si el que hay es de un paquete viejo o de otro añadido, se le completa lo que le falte.
+add_filter( 'load_script_translations', 'dox_pos_spanish_script_merge', 20, 4 );
+function dox_pos_spanish_script_merge( $translations, $file, $handle, $domain ) {
+	$ours = 'dox-pos' === $domain ? dox_pos_spanish_script_json( $handle ) : '';
+	if ( '' === $ours || $file === $ours ) {
+		return $translations;
+	}
+	$a = json_decode( (string) $translations, true );
+	$b = json_decode( (string) file_get_contents( $ours ), true ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Archivo del propio plugin.
+	if ( ! is_array( $a ) || ! is_array( $b ) ) {
+		return $translations;
+	}
+	// Con + y no array_merge: lo que ya venía manda.
+	$a['locale_data']['messages'] = (array) ( $a['locale_data']['messages'] ?? array() ) + (array) ( $b['locale_data']['messages'] ?? array() );
+	return wp_json_encode( $a );
+}
+
+/**
+ * El JSON en es_ES de un script del plugin, si el idioma de ahora es un español. Lleva el md5 de la ruta del script.
+ *
+ * @param string $handle El script.
+ * @return string La ruta, o '' si no hay.
+ */
+function dox_pos_spanish_script_json( $handle ) {
+	if ( 0 !== strpos( determine_locale(), 'es_' ) ) {
+		return '';
+	}
+	$script = wp_scripts()->registered[ $handle ] ?? null;
+	if ( ! $script || ! preg_match( '#/(assets/js/[^?]+\.js)#', (string) $script->src, $m ) ) {
+		return '';
+	}
+	$file = DOX_POS_PATH . 'languages/dox-pos-es_ES-' . md5( $m[1] ) . '.json';
+	return is_readable( $file ) ? $file : '';
 }
 
 /**
@@ -295,6 +373,12 @@ function dox_pos_restore_locale() {
 		remove_filter( 'locale', $state['cb'], 999 );
 		remove_filter( 'determine_locale', $state['cb'], 999 );
 	}
+	if ( $state['wl'] && ( $GLOBALS['wp_locale'] ?? null ) === $state['wl'][0] ) {
+		foreach ( $state['wl'][1] as $prop => $value ) {
+			$state['wl'][0]->$prop = $value;
+		}
+	}
+	$state['wl'] = null;
 	while ( $state['switched'] > 0 ) {
 		$state['switched']--;
 		if ( function_exists( 'restore_previous_locale' ) ) {
@@ -307,6 +391,39 @@ function dox_pos_restore_locale() {
 	}
 	do_action( 'dox_pos_locale_switched', $cur );
 	return $cur;
+}
+
+/**
+ * Un correo sale en el idioma en que saldría sin el idioma fijado de la caja (el de la tienda, o el que decida
+ * Polylang para el pedido), no en el del teléfono o la cajera: el filtro que lo fija cambia también get_locale(),
+ * que es con lo que WooCommerce escribe el correo a la clienta. Se suelta antes y se vuelve a poner después.
+ */
+function dox_pos_mail_locale_start() {
+	$state = &dox_pos_locale_pin_state();
+	if ( 0 === $state['mails']++ && '' !== $state['pinned'] ) {
+		$state['held'] = $state['pinned'];
+		dox_pos_restore_locale();
+	}
+}
+
+function dox_pos_mail_locale_end() {
+	$state = &dox_pos_locale_pin_state();
+	if ( 0 === --$state['mails'] && '' !== $state['held'] ) {
+		$held          = $state['held'];
+		$state['held'] = '';
+		dox_pos_force_locale( $held );
+	}
+}
+
+// Envuelve los correos de WooCommerce (pedido nuevo, apartado, anulado, restaurado, reembolso, existencias) desde antes
+// de que se envíen o se encolen hasta después.
+add_filter( 'woocommerce_email_actions', 'dox_pos_mail_locale_actions', PHP_INT_MAX );
+function dox_pos_mail_locale_actions( $actions ) {
+	foreach ( (array) $actions as $action ) {
+		add_action( $action, 'dox_pos_mail_locale_start', PHP_INT_MIN, 0 );
+		add_action( $action, 'dox_pos_mail_locale_end', PHP_INT_MAX, 0 );
+	}
+	return $actions;
 }
 
 /**
