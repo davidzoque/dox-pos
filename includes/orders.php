@@ -2382,7 +2382,7 @@ function dox_pos_ship_notify( $order ) {
 	$email = sanitize_email( (string) $order->get_billing_email() );
 	if ( $email && dox_pos_ship_email_on() && ! $out['demo'] ) {
 		$out['email'] = $email;
-		dox_pos_mail_locale_start(); // El correo entero en el idioma de la tienda, no en el del teléfono.
+		dox_pos_mail_locale_start( $order->get_id() ); // El correo entero en el idioma de la clienta, no en el del teléfono.
 		try {
 			$out['sent'] = dox_pos_ship_email( $order );
 		} finally {

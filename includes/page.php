@@ -102,8 +102,7 @@ function dox_pos_render() {
 }
 
 /**
- * El idioma oficial de la caja: si el usuario eligió uno en su perfil, manda ese; si no, el del sitio
- * (WPLANG) o el idioma principal de Polylang, nunca la cookie frontal del visitante (/en/).
+ * El idioma oficial de la caja: si el usuario eligió uno en su perfil, manda ese; si no, el de la tienda.
  *
  * @return string Código de locale (por ejemplo es_ES, es_CO, en_US).
  */
@@ -115,19 +114,42 @@ function dox_pos_register_locale() {
 			return $user_loc;
 		}
 	}
-	$site_loc = trim( (string) get_option( 'WPLANG', '' ) );
-	if ( '' !== $site_loc ) {
-		return $site_loc;
-	}
-	if ( function_exists( 'pll_default_language' ) ) {
-		$pll_loc = trim( (string) pll_default_language( 'locale' ) );
-		if ( '' !== $pll_loc ) {
-			return $pll_loc;
-		}
-	}
+	return dox_pos_site_locale();
+}
+
+// El idioma principal de Polylang, o '' si no está.
+function dox_pos_polylang_locale() {
+	return function_exists( 'pll_default_language' ) ? trim( (string) pll_default_language( 'locale' ) ) : '';
+}
+
+/**
+ * El idioma de la tienda, sin mirar el perfil de nadie: el del sitio (WPLANG) o el principal de Polylang, nunca la
+ * cookie frontal del visitante (/en/).
+ *
+ * @return string
+ */
+function dox_pos_site_locale() {
+	$loc = trim( (string) get_option( 'WPLANG', '' ) );
+	$loc = '' !== $loc ? $loc : dox_pos_polylang_locale();
 	// Sin filtro frontal de Polylang (por ejemplo, sin Polylang instalado), el idioma normal del sitio.
-	$loc = trim( (string) get_locale() );
+	$loc = '' !== $loc ? $loc : trim( (string) get_locale() );
 	return '' !== $loc ? $loc : 'en_US';
+}
+
+/**
+ * El idioma de un correo a la clienta: el del pedido en Polylang si lo tiene, o el principal de Polylang. Va antes
+ * que WPLANG porque hay tiendas con el escritorio en inglés (WPLANG en_US) que venden en español.
+ *
+ * @param int $order_id El pedido, o 0.
+ * @return string
+ */
+function dox_pos_customer_locale( $order_id = 0 ) {
+	$loc = '';
+	if ( $order_id && function_exists( 'pll_get_post_language' ) && wc_get_order( $order_id ) instanceof WC_Abstract_Order ) {
+		$loc = trim( (string) pll_get_post_language( $order_id, 'locale' ) );
+	}
+	$loc = '' !== $loc ? $loc : dox_pos_polylang_locale();
+	return '' !== $loc ? $loc : dox_pos_site_locale();
 }
 
 /**
@@ -189,6 +211,10 @@ function &dox_pos_locale_pin_state() {
 		'wl'       => null, // Los días y meses de antes de dox_pos_patch_spanish_wp_locale().
 		'mails'    => 0,    // Correos saliendo ahora (uno puede disparar otro).
 		'held'     => '',   // El idioma fijado que se soltó mientras salen.
+		'direct'   => 0,    // De esos, los que abre el plugin a mano (con try): no se pueden quedar colgados.
+		'order'    => 0,    // El pedido del correo que está saliendo.
+		'base'     => false, // Lo que había en la pila de switch_to_locale() al fijar: si cambia, otro puso su idioma.
+		'actions'  => array(), // Las acciones de WooCommerce que mandan correo.
 	);
 	return $state;
 }
@@ -196,7 +222,7 @@ function &dox_pos_locale_pin_state() {
 function dox_pos_reload_textdomain( $target ) {
 	unload_textdomain( 'dox-pos', true );
 	if ( '' !== $target && 0 !== strpos( $target, 'en_' ) ) {
-		dox_pos_load_texts( $target );
+		dox_pos_load_texts( $target, false );
 	}
 	$state          = &dox_pos_locale_pin_state();
 	$state['texts'] = array( $target, $GLOBALS['l10n']['dox-pos'] ?? null );
@@ -207,13 +233,15 @@ function dox_pos_reload_textdomain( $target ) {
  * encuentra, así que el paquete oficial manda y lo del plugin completa lo que a un paquete viejo le falte.
  * El plugin solo trae un español (es_ES, neutro): vale para cualquier otro (es_CO, es_MX...).
  *
- * @param string $locale Idioma.
+ * @param string $locale   Idioma.
+ * @param bool   $fallback Si se completa otro español con el es_ES. Al recargar no: eso lo hace dox_pos_spanish_fallback()
+ *                         después de los añadidos, para que no le gane a la variante regional del Pro (el voseo).
  */
-function dox_pos_load_texts( $locale ) {
+function dox_pos_load_texts( $locale, $fallback = true ) {
 	// El oficial se pide aunque no esté: ahí entran los plugins que ponen el suyo (Loco Translate).
 	load_textdomain( 'dox-pos', WP_LANG_DIR . '/plugins/dox-pos-' . $locale . '.mo', $locale );
 	$own = array( $locale );
-	if ( 0 === strpos( $locale, 'es_' ) && 'es_ES' !== $locale ) {
+	if ( $fallback && 0 === strpos( $locale, 'es_' ) && 'es_ES' !== $locale ) {
 		$own[] = 'es_ES';
 	}
 	foreach ( $own as $one ) {
@@ -299,6 +327,12 @@ function dox_pos_textdomain_ready( $target ) {
 	return $now === $state['texts'][1] || ( null === $state['texts'][1] && $now instanceof NOOP_Translations );
 }
 
+// El último idioma puesto con switch_to_locale(), o false.
+function dox_pos_switched_locale() {
+	$switcher = $GLOBALS['wp_locale_switcher'] ?? null;
+	return $switcher && method_exists( $switcher, 'get_switched_locale' ) ? $switcher->get_switched_locale() : false;
+}
+
 function dox_pos_force_locale( $target ) {
 	$state  = &dox_pos_locale_pin_state();
 	$target = trim( (string) $target );
@@ -315,11 +349,16 @@ function dox_pos_force_locale( $target ) {
 			$state['switched']++;
 		}
 	}
+	$state['base']   = dox_pos_switched_locale();
 	$state['pinned'] = $target;
 	if ( null === $state['cb'] ) {
 		$state['cb'] = function ( $loc ) {
 			$st = &dox_pos_locale_pin_state();
-			return '' !== $st['pinned'] ? $st['pinned'] : $loc;
+			// Mientras salen correos, quien cambie de idioma después (un plugin con el del pedido, el del usuario) manda.
+			if ( '' === $st['pinned'] || ( $st['mails'] > 0 && dox_pos_switched_locale() !== $st['base'] ) ) {
+				return $loc;
+			}
+			return $st['pinned'];
 		};
 	}
 	if ( ! has_filter( 'locale', $state['cb'] ) ) {
@@ -394,34 +433,117 @@ function dox_pos_restore_locale() {
 }
 
 /**
- * Un correo sale en el idioma en que saldría sin el idioma fijado de la caja (el de la tienda, o el que decida
- * Polylang para el pedido), no en el del teléfono o la cajera: el filtro que lo fija cambia también get_locale(),
- * que es con lo que WooCommerce escribe el correo a la clienta. Se suelta antes y se vuelve a poner después.
+ * Mientras salen correos no manda el idioma del teléfono ni el de la cajera (el filtro que lo fija cambia también
+ * get_locale(), que es con lo que WooCommerce escribe a la clienta): se suelta y se pone el de la tienda, y en cada
+ * correo a la clienta el suyo. Sin idioma fijado (wp-admin, la web) no se toca nada.
+ *
+ * @param int  $order_id    Pedido de un correo a la clienta que manda el plugin (el aviso de envío).
+ * @param bool $from_action Lo abre una acción de WooCommerce, no el plugin con su try.
  */
-function dox_pos_mail_locale_start() {
-	$state = &dox_pos_locale_pin_state();
+function dox_pos_mail_locale_start( $order_id = 0, $from_action = false ) {
+	$state            = &dox_pos_locale_pin_state();
+	$state['direct'] += $from_action ? 0 : 1;
 	if ( 0 === $state['mails']++ && '' !== $state['pinned'] ) {
 		$state['held'] = $state['pinned'];
 		dox_pos_restore_locale();
+		dox_pos_mail_locale_use( dox_pos_site_locale() );
+	}
+	if ( $order_id ) {
+		dox_pos_mail_locale_use( dox_pos_customer_locale( $order_id ) );
 	}
 }
 
-function dox_pos_mail_locale_end() {
-	$state = &dox_pos_locale_pin_state();
-	if ( 0 === --$state['mails'] && '' !== $state['held'] ) {
-		$held          = $state['held'];
+function dox_pos_mail_locale_end( $from_action = false ) {
+	$state            = &dox_pos_locale_pin_state();
+	$state['direct'] -= $from_action ? 0 : 1;
+	$state['mails']   = max( 0, $state['mails'] - 1 );
+	if ( 0 === $state['mails'] ) {
+		dox_pos_mail_locale_close();
+	}
+}
+
+// Vuelve el idioma del teléfono.
+function dox_pos_mail_locale_close() {
+	$state          = &dox_pos_locale_pin_state();
+	$held           = $state['held'];
+	$state['order'] = 0;
+	if ( '' !== $held ) {
 		$state['held'] = '';
+		dox_pos_restore_locale();
 		dox_pos_force_locale( $held );
 	}
+}
+
+// Pone el idioma de un correo. Con WPML decide WPML, y si otro plugin ya cambió de idioma por su cuenta, se respeta.
+function dox_pos_mail_locale_use( $locale ) {
+	$state = &dox_pos_locale_pin_state();
+	if ( '' === $state['held'] || defined( 'ICL_SITEPRESS_VERSION' ) || ( '' !== $state['pinned'] && dox_pos_switched_locale() !== $state['base'] ) ) {
+		return;
+	}
+	dox_pos_force_locale( $locale );
+}
+
+/**
+ * Si otro plugin lanza una excepción mientras sale un correo, WooCommerce la atrapa y el cierre no corre. doing_action()
+ * no sirve para saberlo: do_action() tampoco llega a quitar la acción de su lista. Se mira la pila de llamadas de verdad.
+ *
+ * @param int $current Cuántas de esas acciones pueden estar en marcha sin que haya nada colgado (la que abre ahora).
+ */
+function dox_pos_mail_locale_recover( $current = 0 ) {
+	$state = &dox_pos_locale_pin_state();
+	if ( $state['mails'] <= $state['direct'] ) {
+		return;
+	}
+	$running = 0;
+	foreach ( debug_backtrace( 0 ) as $frame ) { // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace
+		$running += empty( $frame['class'] ) && in_array( $frame['function'], array( 'do_action', 'do_action_ref_array' ), true ) && isset( $state['actions'][ (string) ( $frame['args'][0] ?? '' ) ] ) ? 1 : 0;
+	}
+	if ( $running > $current ) {
+		return;
+	}
+	$state['mails'] = $state['direct'];
+	if ( 0 === $state['mails'] ) {
+		dox_pos_mail_locale_close();
+	}
+}
+
+// Al atrapar la excepción, WooCommerce deja una nota en el pedido: ahí mismo vuelve el idioma, antes de armar la respuesta.
+add_action( 'woocommerce_order_note_added', 'dox_pos_mail_locale_recover', 10, 0 );
+
+function dox_pos_mail_action_start( $first = null ) {
+	dox_pos_mail_locale_recover( 1 );
+	dox_pos_mail_locale_start( 0, true );
+	// El pedido de este correo: las de estado mandan su número y la de la nota a la clienta, un arreglo.
+	$id = is_array( $first ) ? ( $first['order_id'] ?? 0 ) : $first;
+	if ( is_numeric( $id ) && $id ) {
+		$state          = &dox_pos_locale_pin_state();
+		$state['order'] = (int) $id;
+	}
+}
+
+function dox_pos_mail_action_end() {
+	dox_pos_mail_locale_end( true );
+}
+
+// Cada correo de WooCommerce pregunta esto antes de escribirse: a la clienta en su idioma y al administrador en el de la tienda.
+add_filter( 'woocommerce_allow_switching_email_locale', 'dox_pos_mail_locale_for', PHP_INT_MAX, 2 );
+function dox_pos_mail_locale_for( $allow, $email = null ) {
+	$state = &dox_pos_locale_pin_state();
+	if ( '' !== $state['held'] && $email instanceof WC_Email ) {
+		dox_pos_mail_locale_use( $email->is_customer_email() ? dox_pos_customer_locale( $state['order'] ) : dox_pos_site_locale() );
+	}
+	return $allow;
 }
 
 // Envuelve los correos de WooCommerce (pedido nuevo, apartado, anulado, restaurado, reembolso, existencias) desde antes
 // de que se envíen o se encolen hasta después.
 add_filter( 'woocommerce_email_actions', 'dox_pos_mail_locale_actions', PHP_INT_MAX );
 function dox_pos_mail_locale_actions( $actions ) {
+	$state = &dox_pos_locale_pin_state();
 	foreach ( (array) $actions as $action ) {
-		add_action( $action, 'dox_pos_mail_locale_start', PHP_INT_MIN, 0 );
-		add_action( $action, 'dox_pos_mail_locale_end', PHP_INT_MAX, 0 );
+		$state['actions'][ $action ] = true;
+		add_action( $action, 'dox_pos_mail_action_start', PHP_INT_MIN, 1 );
+		add_action( $action, 'dox_pos_mail_action_end', PHP_INT_MAX, 0 );
 	}
 	return $actions;
 }
