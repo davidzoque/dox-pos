@@ -218,6 +218,10 @@ function dox_pos_stock_changed( $product ) {
 			unset( $GLOBALS['dox_pos_stock_before'][ $id ] );
 			return;
 		}
+		if ( dox_pos_stock_lost( $id ) ) { // La base rechazó el cambio: no hubo movimiento.
+			unset( $GLOBALS['dox_pos_stock_before'][ $id ] );
+			return;
+		}
 		if ( $product->is_type( 'variation' ) && 'parent' === $product->get_manage_stock() ) {
 			return; // Sale del total del producto: no tiene existencias propias que apuntar (las del producto se apuntan aparte).
 		}

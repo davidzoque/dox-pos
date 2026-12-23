@@ -5218,6 +5218,11 @@ msgstr "Apartado. %s"
 msgid "Layaway expired. It has deposits, so it was not cancelled: extend the deadline or cancel it from the register."
 msgstr "El apartado ha vencido. Tiene anticipos, así que no se ha cancelado: alarga el plazo o cancélalo desde la caja."
 
+#. translators: 1: product, 2: units
+#, php-format
+msgid "The stock of %1$s was NOT reduced (quantity: %2$s) because the database was busy. Adjust it by hand. Cancelling this order will not add it back."
+msgstr "Las unidades de %1$s NO se han descontado (cantidad: %2$s) porque la base de datos estaba ocupada. Ajústalas a mano. Si cancelas este pedido, no se suman de vuelta."
+
 msgid ""
 "Hi {name}, I am holding {items} for you for {total}.\n"
 "I will keep it for you until {due}.\n"

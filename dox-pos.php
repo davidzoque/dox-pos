@@ -59,6 +59,7 @@ require_once DOX_POS_PATH . 'includes/orders.php';
 require_once DOX_POS_PATH . 'includes/counter.php';
 require_once DOX_POS_PATH . 'includes/credit.php';
 require_once DOX_POS_PATH . 'includes/layaways.php';
+require_once DOX_POS_PATH . 'includes/stock-retry.php';
 require_once DOX_POS_PATH . 'includes/stock-log.php';
 require_once DOX_POS_PATH . 'includes/costs.php';
 require_once DOX_POS_PATH . 'includes/pools.php';

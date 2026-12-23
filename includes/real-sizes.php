@@ -426,7 +426,7 @@ function dox_pos_real_on_reduce( $item, $change, $order ) {
 		return;
 	}
 	$product = $item->get_product();
-	if ( ! $product instanceof WC_Product ) {
+	if ( ! $product instanceof WC_Product || dox_pos_stock_lost( $product->get_stock_managed_by_id() ) ) { // Si las unidades no bajaron, las prendas tampoco.
 		return;
 	}
 	$locks  = function_exists( 'dox_pos_pool_lock_names' ) ? dox_pos_pool_lock_names( array( $product ) ) : array();
