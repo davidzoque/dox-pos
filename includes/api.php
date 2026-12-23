@@ -113,7 +113,7 @@ function dox_pos_register_routes() {
 	register_rest_route( $ns, '/sale/image/(?P<id>\d+)', array( 'methods' => WP_REST_Server::DELETABLE, 'callback' => 'dox_pos_rest_delete_line_image', 'permission_callback' => $perm ) );
 	// Cotización de impuestos en Vender para tiendas con precios sin impuesto (prices_include_tax = no).
 	register_rest_route( $ns, '/sale/quote', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_sale_quote', 'permission_callback' => $perm ) );
-	register_rest_route( $ns, '/orders/(?P<id>\d+)/(?P<action>paid|release|shipped|delivered|cancel|loss|deposit|deadline|photo)', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_order_action', 'permission_callback' => $perm ) );
+	register_rest_route( $ns, '/orders/(?P<id>\d+)/(?P<action>paid|release|shipped|delivered|cancel|restore|loss|deposit|deadline|photo)', array( 'methods' => WP_REST_Server::CREATABLE, 'callback' => 'dox_pos_rest_order_action', 'permission_callback' => $perm ) );
 	register_rest_route(
 		$ns,
 		'/entries',

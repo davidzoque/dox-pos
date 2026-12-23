@@ -116,12 +116,53 @@ function dox_pos_create_entry( $data ) {
 			$pool_locks = array();
 			return new WP_Error( 'dox_pos_ocupado', __( 'That stock is being updated on another device. Try again in a moment.', 'dox-pos' ) );
 		}
-		$saved = array();
-		$units = 0;
-		$total = 0.0; // Lo que costó la mercancía que trae costo.
-		$ctx   = dox_pos_stock_context( 'entry', 0, trim( sanitize_text_field( $data['supplier'] ?? '' ) . ' ' . $invoice ), array() ); // El kardex: "Entrada #N" (el costo se fija por línea justo antes de mover el stock).
-		// Las unidades y la fila de la entrada van en una sola transacción: si la fila no se guarda, las unidades vuelven.
-		wc_transaction_query( 'start' );
+		// Un choque con otra petición en cualquier tabla puede hacer que la base deshaga la transacción entera: se empieza de nuevo.
+		$start = microtime( true );
+		for ( $try = 1; ; $try++ ) {
+			$entry = dox_pos_entry_write( $lines, $data, $invoice, $date, $ref, $base_dec );
+			if ( null !== $entry ) {
+				return $entry;
+			}
+			if ( $try >= 3 || microtime( true ) - $start >= 10 ) {
+				return new WP_Error( 'dox_pos_no_guardada', __( 'The stock entry could not be saved. Nothing was changed.', 'dox-pos' ) );
+			}
+			usleep( wp_rand( 20000, 60000 ) * $try );
+		}
+	} finally {
+		if ( $pool_locks ) {
+			dox_pos_pool_lock_release( $pool_locks );
+		}
+		if ( '' !== $ref_lock ) {
+			$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $ref_lock ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		}
+	}
+}
+
+/**
+ * Un intento de guardar una entrada, con los candados puestos: suma las unidades y apunta la fila, o no deja nada.
+ *
+ * @param array  $lines    Las líneas ya revisadas: product, qty, cost, real.
+ * @param array  $data     Lo que mandó la caja (dox_pos_create_entry).
+ * @param string $invoice  La factura, ya limpia.
+ * @param string $date     Su fecha, o ''.
+ * @param string $ref      La referencia del envío, o ''.
+ * @param int    $base_dec Los decimales del costo.
+ * @return array|WP_Error|null La entrada. Null si la base deshizo la transacción y se puede repetir.
+ */
+function dox_pos_entry_write( $lines, $data, $invoice, $date, $ref, $base_dec ) {
+	global $wpdb;
+	$saved = array();
+	$units = 0;
+	$total = 0.0; // Lo que costó la mercancía que trae costo.
+	$ctx   = dox_pos_stock_context( 'entry', 0, trim( sanitize_text_field( $data['supplier'] ?? '' ) . ' ' . $invoice ), array() ); // El kardex: "Entrada #N" (el costo se fija por línea justo antes de mover el stock).
+	// Las unidades y la fila de la entrada van en una sola transacción: si la fila no se guarda, las unidades vuelven.
+	wc_transaction_query( 'start' );
+	// Si la base rechaza un cambio o deshace la transacción, no se guarda nada (includes/stock-retry.php).
+	$GLOBALS['dox_pos_stock_tx'] = array( 'lost' => false, 'own' => dox_pos_db_in_transaction() );
+	$entry_id                    = 0;
+	$changed                     = array();
+	add_filter( 'query', 'dox_pos_stock_tx_guard', PHP_INT_MAX );
+	try {
 		foreach ( $lines as $idx => $l ) {
 			// Recargamos el producto fresco en cada línea: si dos tallas comparten bolsa o padre en la misma entrada,
 			// la segunda debe leer el stock ya actualizado por la primera (evita qty_before/delta falsos en el kardex).
@@ -148,6 +189,9 @@ function dox_pos_create_entry( $data ) {
 				}
 			}
 			$after = wc_update_product_stock( $p, $l['qty'], 'increase' );
+			if ( $GLOBALS['dox_pos_stock_tx']['lost'] ) {
+				break; // Tras un interbloqueo ya no hay transacción: nada más se escribe.
+			}
 			if ( $l['real'] && dox_pos_real_adjust( $l['real'], $l['qty'] ) ) {
 				$note_pid = function_exists( 'dox_pos_lang_main_id' ) ? (int) dox_pos_lang_main_id( (int) $p->get_id() ) : (int) $p->get_id();
 				/* translators: %s: actual size of the pieces that arrived */
@@ -172,8 +216,8 @@ function dox_pos_create_entry( $data ) {
 			}
 		}
 		// Con las unidades ya sumadas, el costo promedio de cada producto que trajo costo.
-		$changed = dox_pos_costs_after_entry( $lines );
-		$ok      = $wpdb->insert(
+		$changed = $GLOBALS['dox_pos_stock_tx']['lost'] ? array() : dox_pos_costs_after_entry( $lines );
+		$ok      = ! $GLOBALS['dox_pos_stock_tx']['lost'] && $wpdb->insert(
 			dox_pos_entries_table(),
 			array(
 				'created_at' => current_time( 'mysql' ),
@@ -190,30 +234,72 @@ function dox_pos_create_entry( $data ) {
 			),
 			array( '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%d', '%f', '%s', '%s' )
 		);
-		$entry_id = (int) $wpdb->insert_id;
-		if ( ! $ok || ! $entry_id ) {
-			wc_transaction_query( 'rollback' );
-			dox_pos_stock_context_end( $ctx );
-			dox_pos_pool_forget();
-			foreach ( $lines as $l ) { // Lo que se leyó de la base durante la transacción ya no vale.
-				clean_post_cache( $l['product']->get_id() );
-				wc_delete_product_transients( $l['product']->get_id() );
-			}
-			return new WP_Error( 'dox_pos_no_guardada', __( 'The stock entry could not be saved. Nothing was changed.', 'dox-pos' ) );
+		$entry_id = $ok ? (int) $wpdb->insert_id : 0;
+	} catch ( Throwable $e ) {
+		if ( ! $GLOBALS['dox_pos_stock_tx']['lost'] ) {
+			throw $e;
 		}
-		wc_transaction_query( 'commit' );
-		dox_pos_stock_log_set_ref( dox_pos_stock_context_end( $ctx ), $entry_id );
-		$entry                 = dox_pos_get_entry( $entry_id );
-		$entry['cost_changes'] = $changed; // Los productos cuyo costo promedio cambió con esta compra.
-		return $entry;
+		$entry_id = 0; // Algo no pudo guardar lo suyo porque ya no había transacción: se deshace igual.
 	} finally {
-		if ( $pool_locks ) {
-			dox_pos_pool_lock_release( $pool_locks );
+		remove_filter( 'query', 'dox_pos_stock_tx_guard', PHP_INT_MAX );
+		$tx = $GLOBALS['dox_pos_stock_tx'];
+		unset( $GLOBALS['dox_pos_stock_tx'] );
+	}
+	if ( ! $entry_id ) {
+		$undone = $tx['own'] && ! dox_pos_db_in_transaction(); // La deshizo la base: vale la pena repetirla.
+		wc_transaction_query( 'rollback' );
+		dox_pos_stock_context_end( $ctx );
+		$touched = dox_pos_entry_forget( $lines ); // Lo que se leyó de la base durante la transacción ya no vale.
+		if ( $undone ) {
+			return null;
 		}
-		if ( '' !== $ref_lock ) {
-			$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $ref_lock ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		if ( $tx['lost'] ) {
+			dox_pos_stock_recheck_status( $touched );
+		}
+		return new WP_Error( 'dox_pos_no_guardada', __( 'The stock entry could not be saved. Nothing was changed.', 'dox-pos' ) );
+	}
+	wc_transaction_query( 'commit' );
+	dox_pos_stock_log_set_ref( dox_pos_stock_context_end( $ctx ), $entry_id );
+	$entry                 = dox_pos_get_entry( $entry_id );
+	$entry['cost_changes'] = $changed; // Los productos cuyo costo promedio cambió con esta compra.
+	return $entry;
+}
+
+/**
+ * Olvida lo recordado de todo lo que pudo mover una entrada: cada línea, quien lleva sus existencias, su producto y
+ * las demás tallas de su bolsa.
+ *
+ * @param array $lines Las líneas de la entrada, con su producto.
+ * @return int[] Los ids, primero las tallas y después los productos.
+ */
+function dox_pos_entry_forget( $lines ) {
+	unset( $GLOBALS['dox_pos_stock_last'], $GLOBALS['dox_pos_stock_before'] ); // Lo que apuntó el kardex se deshizo: al repetir la entrada se apunta otra vez.
+	dox_pos_pool_forget();
+	if ( function_exists( 'dox_pos_real_forget' ) ) {
+		dox_pos_real_forget();
+	}
+	$ids     = array();
+	$parents = array();
+	foreach ( $lines as $l ) {
+		$p     = $l['product'];
+		$ids[] = (int) $p->get_id();
+		if ( ! empty( $l['real'] ) ) {
+			$ids[] = (int) $l['real'];
+		}
+		if ( $p->is_type( 'variation' ) ) {
+			$parents[] = (int) $p->get_parent_id(); // El que lleva las existencias, si la talla no lleva las suyas.
+			$pool      = dox_pos_pool_key( $p );
+			if ( '' !== $pool ) {
+				$ids = array_merge( $ids, dox_pos_pool_members( $p->get_parent_id(), $pool ) );
+			}
 		}
 	}
+	$ids = array_values( array_unique( array_filter( array_merge( $ids, $parents ) ) ) );
+	foreach ( $ids as $id ) {
+		clean_post_cache( $id );
+		wc_delete_product_transients( $id );
+	}
+	return $ids;
 }
 
 /**
@@ -327,7 +413,7 @@ function dox_pos_cancel_entry( $id ) {
 							$rid = (int) $l['real'];
 							clean_post_cache( $rid );
 							$r    = wc_get_product( $rid );
-							$have = $r ? max( 0, (int) $r->get_meta( DOX_POS_REAL_QTY_META, true, 'edit' ) ) : 0;
+							$have = $r ? max( 0, (int) dox_pos_real_qty_raw( $r ) ) : 0;
 							$take = min( $have, $qty );
 							if ( $take > 0 ) {
 								dox_pos_real_adjust( $rid, -$take );

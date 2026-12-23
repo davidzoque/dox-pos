@@ -1464,14 +1464,17 @@ function dox_pos_attribute_terms( $tax, $kind, $limit = 0 ) {
 
 /**
  * Un número para ordenar tallas por edad: "0-6 meses" antes que "2-3 años", y "0- Siempre"
- * (talla única) al final. Lee dos números con su unidad; los años se pasan a meses.
+ * (talla única) al final. Lee dos números con su unidad; los años se pasan a meses. Entiende además recién
+ * nacido (NB) y prematuro, las de niño pequeño (2T, 2T/3T, 12T), 6X, Small/Medium/Large y los pares de letras
+ * (S/M, L-XL). Lo que
+ * no entiende da 9000000 y la talla única 9999999.
  *
  * @param string $name El nombre de la talla.
  * @return int
  */
 function dox_pos_size_sort_key( $name ) {
 	$n = mb_strtolower( remove_accents( (string) $name ) );
-	if ( preg_match( '/siempre|unica|unico|one size|talla u/', $n ) ) {
+	if ( preg_match( '/siempre|unica|unico|unitalla|one[\s\-]size|talla u/', $n ) ) {
 		return 9999999;
 	}
 	// Las de letras, en su orden y no por el alfabeto (antes salían L, M, S, XL, XS).
@@ -1480,10 +1483,29 @@ function dox_pos_size_sort_key( $name ) {
 		'xxxs' => 0, 'xxs' => 1, 'xs' => 2, 's' => 3, 'm' => 4, 'l' => 5, 'xl' => 6, 'xxl' => 7, '2xl' => 7, 'xxxl' => 8, '3xl' => 8, 'xxxxl' => 9, '4xl' => 9, 'xxxxxl' => 10, '5xl' => 10, '6xl' => 11,
 		'xch' => 2, 'ch' => 3, 'pp' => 2, 'p' => 3, 'g' => 5, 'gg' => 6, 'eg' => 6, 'xg' => 6, 'xxg' => 7, 'exg' => 7, 'xgg' => 7,
 		'chica' => 3, 'chico' => 3, 'pequena' => 3, 'pequeno' => 3, 'mediana' => 4, 'mediano' => 4, 'grande' => 5, 'extragrande' => 6,
+		'xsmall' => 2, 'extrasmall' => 2, 'small' => 3, 'medium' => 4, 'large' => 5, 'xlarge' => 6, 'extralarge' => 6, 'xxlarge' => 7,
+		'2xlarge' => 7, 'xxxlarge' => 8, '3xlarge' => 8,
 	);
 	$sola   = preg_replace( '/^talla\s*|[\s.\-]/', '', $n );
+	// Por diez, para que un par ("S/M", "L/XL") quepa entre sus dos letras.
 	if ( isset( $letras[ $sola ] ) ) {
-		return 8000000 + $letras[ $sola ];
+		return 8000000 + 10 * $letras[ $sola ];
+	}
+	$par = preg_split( '#[/\-]#', preg_replace( '/^talla\s*|[\s.]/', '', $n ) ); // "S/M" y "S-M".
+	if ( 2 === count( $par ) && isset( $letras[ $par[0] ], $letras[ $par[1] ] ) ) {
+		return 8000000 + 5 * ( $letras[ $par[0] ] + $letras[ $par[1] ] );
+	}
+	if ( preg_match( '/^(?:preemie|prematur[oa])$/', $sola ) ) {
+		return 0;
+	}
+	if ( preg_match( '/^(?:rn|nb|reciennacido|newborn)$/', $sola ) ) {
+		return 1;
+	}
+	if ( preg_match( '/^(1[0-8]|[1-9])t(?:\/?(1[0-8]|[1-9])t?)?$/', $sola, $t ) ) { // 2T es la de dos años; "2T/3T" y "2T-3T" van de dos a tres.
+		return $t[1] * 12000 + 12 * ( $t[2] ?? $t[1] );
+	}
+	if ( '6x' === $sola ) { // Justo después de la 6 y antes de la 7.
+		return 6007;
 	}
 	if ( ! preg_match_all( '/(\d+(?:[.,]\d+)?)\s*(meses|mes|m|anos|ano|a|years|year|y)?(?![\w.])/', $n, $m, PREG_SET_ORDER ) ) {
 		return 9000000;
@@ -3994,6 +4016,26 @@ function dox_pos_update_product( $id, $data ) {
 		}
 
 		$ctx = dox_pos_stock_context( 'edit' ); // El kardex: "Editado en la caja".
+		// Las unidades propias que se escribieron sabiendo cuántas había (qty_base): se mueve la diferencia después de
+		// guardar (id => el número y la diferencia), no se escribe el número, para no pisar una venta que entre en medio.
+		$moves      = array();
+		$stock_lost = false;
+		$move_stock = function ( $pid_s ) use ( &$moves, &$stock_lost ) {
+			list( $n, $diff ) = $moves[ $pid_s ] ?? array( 0, 0 );
+			if ( ! $diff ) {
+				return;
+			}
+			clean_post_cache( $pid_s );
+			$fresh = wc_get_product( $pid_s );
+			if ( $fresh ) {
+				if ( null === $fresh->get_stock_quantity() ) { // Controla existencias pero no tenía número (la caja enseña 0): se escribe entero.
+					wc_update_product_stock( $fresh, $n, 'set' );
+				} else {
+					wc_update_product_stock( $fresh, abs( $diff ), $diff > 0 ? 'increase' : 'decrease' );
+				}
+				$stock_lost = $stock_lost || dox_pos_stock_lost( $pid_s );
+			}
+		};
 
 		if ( ! $variable ) {
 			if ( '' !== $price ) {
@@ -4012,8 +4054,11 @@ function dox_pos_update_product( $id, $data ) {
 				$p->set_date_on_sale_to( '' );
 			}
 			if ( $p->managing_stock() && isset( $qty[''] ) && is_array( $qty[''] ) && array_key_exists( '0', $qty[''] ) ) {
-				$n = max( 0, (int) $qty['']['0'] );
-				if ( $n !== (int) $p->get_stock_quantity() ) {
+				$n    = max( 0, (int) $qty['']['0'] );
+				$base = ! $converted && isset( $qty_base['']['0'] ) ? (int) $qty_base['']['0'] : null;
+				if ( null !== $base ) {
+					$moves[ $p->get_id() ] = array( $n, $n - $base );
+				} elseif ( $n !== (int) $p->get_stock_quantity() ) {
 					$p->set_stock_quantity( $n );
 					$p->set_stock_status( $n > 0 ? 'instock' : 'outofstock' );
 				}
@@ -4055,6 +4100,7 @@ function dox_pos_update_product( $id, $data ) {
 		}
 		try {
 			$pid = $p->save();
+			$move_stock( (int) $pid );
 		} catch ( Throwable $e ) {
 			if ( $converted ) {
 				dox_pos_revert_simple_conversion( $p->get_id(), $converted );
@@ -4190,7 +4236,11 @@ function dox_pos_update_product( $id, $data ) {
 								$v->delete_meta_data( DOX_POS_POOL_META );
 								$changed = true;
 							}
-							if ( $n !== $vr['stock'] || $was_pool ) {
+							// Ya llevaba las suyas y el formulario dice cuántas vio: la diferencia.
+							$base = ! $converted && ! $quiet && isset( $qty_base[ $vr['color'] ][ (string) $vr['size'] ] ) && $v->managing_stock() ? (int) $qty_base[ $vr['color'] ][ (string) $vr['size'] ] : null;
+							if ( null !== $base ) {
+								$moves[ (int) $vr['id'] ] = array( $n, $n - $base );
+							} elseif ( $n !== $vr['stock'] || $was_pool ) {
 								$v->set_stock_quantity( $n );
 								$v->set_stock_status( $n > 0 ? 'instock' : 'outofstock' );
 								$changed = true;
@@ -4231,6 +4281,7 @@ function dox_pos_update_product( $id, $data ) {
 					dox_pos_pool_forget(); // Cambió de sitio: quién está en cada bolsa ya no es lo recordado.
 				}
 			}
+			$move_stock( (int) $vr['id'] );
 		}
 		dox_pos_pool_forget();
 		// Las combinaciones nuevas.
@@ -4460,6 +4511,9 @@ function dox_pos_update_product( $id, $data ) {
 	delete_transient( 'dox_pos_product_form' );
 	delete_transient( 'dox_pos_variation_taxes' ); // Puede usar un atributo que hasta ahora no usaba ninguna variación.
 	do_action( 'litespeed_purge_post', $pid );
+	if ( $stock_lost ) { // Lo demás quedó guardado; las unidades no, y hay que saberlo.
+		return new WP_Error( 'dox_pos_ocupado', __( 'This product’s stock is being updated on another device. Try again in a moment.', 'dox-pos' ) );
+	}
 	return dox_pos_product_response( wc_get_product( $pid ), null, $nvars );
 	} finally {
 		if ( $prod_locks ) {

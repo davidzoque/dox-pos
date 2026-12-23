@@ -11,7 +11,7 @@
  * - Al vender una talla del grupo se elige qué prenda sale (la talla real más cercana, o la que eligió
  *   la caja) y se le resta. Al cancelar, liberar o devolver, vuelve a la misma.
  * - Una entrada de mercancía suma a la etiqueta con que llegó.
- * - Un grupo con una sola talla real no necesita nada: todas sus unidades son de esa talla.
+ * - Un grupo con una sola talla real no se reparte: todas sus unidades son de esa talla y manda el total del grupo.
  * - Si las cantidades no están puestas el grupo está "sin repartir", y si no suman el total (algo cambió
  *   por fuera de la caja) "no cuadra": la caja lo avisa y nada se bloquea.
  * - Con el ajuste "Ofrecer una talla solo si queda una prenda real a N tallas o menos", una talla sin
@@ -56,6 +56,122 @@ function dox_pos_real_size_label( $v ) {
  */
 function dox_pos_real_forget() {
 	dox_pos_real_split( null, true );
+	dox_pos_real_size_steps( array(), true );
+	dox_pos_real_comparable( array(), true );
+}
+
+/**
+ * En qué escalón queda cada talla de un grupo, contando tallas distintas de la más pequeña a la más grande: dos
+ * variaciones de la misma talla (colores que comparten el total del producto) van en el mismo.
+ *
+ * @param int[] $group  Variaciones del grupo.
+ * @param bool  $forget Solo olvidar lo recordado.
+ * @return array [variación => escalón]; las que no dicen talla no van.
+ */
+function dox_pos_real_size_steps( $group, $forget = false ) {
+	static $cache = array();
+	if ( $forget ) {
+		$cache = array();
+		return array();
+	}
+	$k = implode( ',', $group );
+	if ( ! isset( $cache[ $k ] ) ) {
+		$labels = array();
+		$sizes  = array();
+		foreach ( $group as $gid ) {
+			$g     = wc_get_product( $gid );
+			$label = $g ? dox_pos_real_size_label( $g ) : '';
+			if ( '' !== $label ) {
+				$labels[ (int) $gid ] = $label;
+				$sizes[ $label ]      = dox_pos_size_sort_key( $label );
+			}
+		}
+		asort( $sizes );
+		$step        = array_flip( array_map( 'strval', array_keys( $sizes ) ) );
+		$cache[ $k ] = array_map( fn( $label ) => $step[ $label ], $labels );
+	}
+	return $cache[ $k ];
+}
+
+/**
+ * ¿Sirve el orden de este grupo para contar distancias? Un número suelto ("5", "6X") junto a tallas con unidad
+ * ("4T", "6 años", "12 meses") no se sabe dónde queda: el número se ordena como meses y saldría antes que todas.
+ *
+ * @param int[] $group  Variaciones del grupo.
+ * @param bool  $forget Solo olvidar lo recordado.
+ * @return bool
+ */
+function dox_pos_real_comparable( $group, $forget = false ) {
+	static $cache = array();
+	if ( $forget ) {
+		$cache = array();
+		return true;
+	}
+	$k = implode( ',', $group );
+	if ( isset( $cache[ $k ] ) ) {
+		return $cache[ $k ];
+	}
+	$bare = false;
+	$unit = false;
+	foreach ( $group as $gid ) {
+		$g = wc_get_product( $gid );
+		$n = $g ? mb_strtolower( remove_accents( dox_pos_real_size_label( $g ) ) ) : '';
+		$bare  = $bare || preg_match( '/^(?:talla\s*)?\d+x?$/', $n );
+		$unit  = $unit || preg_match( '/\d\s*(?:t|a|anos?|y|years?|m|mes|meses)(?![a-z])/', $n );
+	}
+	$cache[ $k ] = ! ( $bare && $unit );
+	return $cache[ $k ];
+}
+
+/**
+ * Un grupo con una sola talla real no se reparte (dox_pos_real_split da null): todas sus unidades son de esa
+ * etiqueta, así que no se mira _dox_pos_real_qty. El límite de distancia vale igual: ¿queda esta talla demasiado
+ * lejos de ella? Si no se sabe (talla única, o una que no se entiende), no se agota nada.
+ *
+ * @param WC_Product $v Variación.
+ * @return bool False también con el ajuste apagado, sin talla real o con dos o más.
+ */
+function dox_pos_real_lone_too_far( $v ) {
+	$near = dox_pos_real_near();
+	if ( ! $near || ! $v instanceof WC_Product || ! $v->is_type( 'variation' ) ) {
+		return false;
+	}
+	$group = dox_pos_share_group( $v );
+	if ( count( $group ) < 2 ) {
+		return false;
+	}
+	$reals = array_values( array_intersect( dox_pos_real_size_ids( $v->get_parent_id() ), $group ) );
+	if ( 1 !== count( $reals ) || (int) $reals[0] === (int) $v->get_id() ) {
+		return false;
+	}
+	foreach ( array( $v, wc_get_product( $reals[0] ) ) as $x ) {
+		if ( ! $x || dox_pos_size_sort_key( dox_pos_real_size_label( $x ) ) >= 9000000 ) {
+			return false;
+		}
+	}
+	if ( ! dox_pos_real_comparable( $group ) ) {
+		return false;
+	}
+	$steps = dox_pos_real_size_steps( $group );
+	$me    = $steps[ (int) $v->get_id() ] ?? null;
+	$real  = $steps[ (int) $reals[0] ] ?? null;
+	return null !== $me && null !== $real && abs( $real - $me ) > $near;
+}
+
+/**
+ * Lo que tiene apuntado una talla real ('' si no está puesto). WooCommerce guarda aparte los datos que ya leyó de un
+ * producto y clean_post_cache() no lo borra: quien esperó un candado seguiría viendo el número de antes de esperar, y
+ * al sumar o restar sobre él borraría lo que hizo el otro. Con un candado de existencias puesto se lee de la base.
+ *
+ * @param WC_Product $r     Variación de la talla real.
+ * @param bool       $fresh Leerlo de la base aunque no haya candado.
+ * @return mixed
+ */
+function dox_pos_real_qty_raw( $r, $fresh = false ) {
+	if ( $fresh || dox_pos_pool_lock_depth() ) {
+		$r->read_meta_data( true );
+	}
+	return $r->get_meta( DOX_POS_REAL_QTY_META, true, 'edit' );
 }
 
 /**
@@ -97,6 +213,12 @@ function dox_pos_real_split( $v, $forget = false ) {
 	}
 	asort( $sorted );
 	$pos = array_flip( array_map( 'intval', array_keys( $sorted ) ) );
+	// Con varios colores compartiendo el total hay varias variaciones de la misma talla: la distancia cuenta
+	// tallas, no variaciones. Sin tallas repetidas los escalones son las mismas posiciones y no se toca nada.
+	$steps = dox_pos_real_size_steps( $group );
+	if ( count( $steps ) === count( $group ) && max( $steps ) + 1 < count( $group ) ) {
+		$pos = $steps;
+	}
 	// El total: el de la bolsa, o el del producto si las tallas lo heredan.
 	$key   = dox_pos_pool_key( $v );
 	$total = 0;
@@ -111,7 +233,7 @@ function dox_pos_real_split( $v, $forget = false ) {
 	$unsplit = false;
 	foreach ( $reals as $rid ) {
 		$r   = wc_get_product( $rid );
-		$raw = $r ? $r->get_meta( DOX_POS_REAL_QTY_META, true, 'edit' ) : '';
+		$raw = $r ? dox_pos_real_qty_raw( $r ) : '';
 		$qty = '' === $raw || null === $raw ? null : max( 0, (int) $raw );
 		if ( null === $qty ) {
 			$unsplit = true;
@@ -165,6 +287,7 @@ function dox_pos_real_candidates( $v, $split = null ) {
 /**
  * Cuántas piezas reales cercanas existen para esta variación cuando el límite de cercanía (real_near)
  * está encendido. Null si el límite está apagado o el grupo aún no tiene reparto (manda el stock normal).
+ * Con una sola talla real: 0 si la talla queda lejos de ella, y si no, null (manda el total del grupo).
  *
  * @param WC_Product $v Variación.
  * @return int|null
@@ -174,7 +297,10 @@ function dox_pos_real_available_qty( $v ) {
 		return null;
 	}
 	$split = dox_pos_real_split( $v );
-	if ( ! $split || 'unsplit' === $split['state'] ) {
+	if ( ! $split ) {
+		return dox_pos_real_lone_too_far( $v ) ? 0 : null;
+	}
+	if ( 'unsplit' === $split['state'] ) {
 		return null;
 	}
 	$sum = 0;
@@ -260,7 +386,7 @@ function dox_pos_real_adjust( $rid, $delta, $sync_twins = true ) {
 	if ( ! $r ) {
 		return false;
 	}
-	$raw = $r->get_meta( DOX_POS_REAL_QTY_META, true, 'edit' );
+	$raw = dox_pos_real_qty_raw( $r, true );
 	if ( '' === $raw || null === $raw ) {
 		return false;
 	}
@@ -312,11 +438,11 @@ add_action( 'woocommerce_reduce_order_item_stock', 'dox_pos_real_on_reduce', 10,
  * @param WC_Order              $order Pedido.
  */
 function dox_pos_real_on_reduce( $item, $change, $order ) {
-	if ( ! $item instanceof WC_Order_Item_Product || $item->get_meta( DOX_POS_REAL_OUT_ITEM ) ) {
+	if ( ! $item instanceof WC_Order_Item_Product || array_filter( (array) $item->get_meta( DOX_POS_REAL_OUT_ITEM ) ) ) {
 		return;
 	}
 	$product = $item->get_product();
-	if ( ! $product instanceof WC_Product ) {
+	if ( ! $product instanceof WC_Product || dox_pos_stock_lost( $product->get_stock_managed_by_id() ) ) { // Si las unidades no bajaron, las prendas tampoco.
 		return;
 	}
 	$locks  = function_exists( 'dox_pos_pool_lock_names' ) ? dox_pos_pool_lock_names( array( $product ) ) : array();
@@ -389,18 +515,24 @@ function dox_pos_real_on_restore( $item, $new_stock, $old_stock, $order ) {
 	if ( ! $item instanceof WC_Order_Item_Product ) {
 		return;
 	}
-	$out = (array) $item->get_meta( DOX_POS_REAL_OUT_ITEM );
+	$out = array_filter( (array) $item->get_meta( DOX_POS_REAL_OUT_ITEM ) );
 	if ( ! $out ) {
 		return;
 	}
 	$product = $item->get_product();
+	if ( $product && dox_pos_stock_lost( $product->get_stock_managed_by_id() ) ) { // Si las unidades no volvieron, las prendas tampoco.
+		return;
+	}
 	$locks   = $product && function_exists( 'dox_pos_pool_lock_names' ) ? dox_pos_pool_lock_names( array( $product ) ) : array();
 	$locked  = $locks && function_exists( 'dox_pos_pool_lock_acquire' ) ? dox_pos_pool_lock_acquire( $locks, 10 ) : false;
 	try {
 		dox_pos_real_forget();
 		$back = max( 0, (int) $new_stock - (int) $old_stock );
 		$back = $back ? $back : array_sum( $out );
-		dox_pos_real_give_back( $item, $back );
+		if ( dox_pos_real_give_back( $item, $back ) === array_sum( $out ) ) {
+			$item->update_meta_data( DOX_POS_REAL_PICK_ITEM, $out ); // Si el pedido se restaura, salen las mismas prendas si siguen ahí.
+			$item->save_meta_data();
+		}
 		if ( $product ) {
 			$log_pid = function_exists( 'dox_pos_lang_main_id' ) ? dox_pos_lang_main_id( (int) $product->get_id() ) : (int) $product->get_id();
 			/* translators: %s: actual size of the piece that came back */
@@ -463,7 +595,7 @@ function dox_pos_real_on_refund( $refund_id, $args ) {
  * @return int Las devueltas.
  */
 function dox_pos_real_give_back( $item, $n ) {
-	$out = (array) $item->get_meta( DOX_POS_REAL_OUT_ITEM );
+	$out = array_filter( (array) $item->get_meta( DOX_POS_REAL_OUT_ITEM ) );
 	if ( ! $out || $n < 1 ) {
 		return 0;
 	}
@@ -522,6 +654,7 @@ add_filter( 'woocommerce_product_variation_get_stock_status', 'dox_pos_real_stoc
 add_filter( 'woocommerce_quantity_input_max', 'dox_pos_real_max_purchase_qty', 20, 2 );
 add_filter( 'woocommerce_product_variation_get_max_purchase_quantity', 'dox_pos_real_max_purchase_qty', 20, 2 );
 add_filter( 'woocommerce_store_api_product_quantity_maximum', 'dox_pos_real_max_purchase_qty', 20, 2 );
+add_filter( 'woocommerce_get_availability_text', 'dox_pos_real_availability_text', 5, 2 );
 
 /**
  * @param int        $max Tope que calculó WooCommerce (-1 si ilimitado).
@@ -537,6 +670,29 @@ function dox_pos_real_max_purchase_qty( $max, $p ) {
 		return $max;
 	}
 	return $max < 0 ? $avail : min( (int) $max, $avail );
+}
+
+/**
+ * "3 disponibles" en la web, con las que se pueden comprar de esa talla y no con las del grupo entero.
+ *
+ * @param string     $text Lo que escribió WooCommerce.
+ * @param WC_Product $p    El producto.
+ * @return string
+ */
+function dox_pos_real_availability_text( $text, $p ) {
+	if ( '' === (string) $text || ! $p instanceof WC_Product || ! $p->is_type( 'variation' ) || ! $p->managing_stock() || ! $p->is_in_stock() || $p->is_on_backorder( 1 ) ) {
+		return $text;
+	}
+	$avail = dox_pos_real_available_qty( $p );
+	if ( null === $avail || $avail >= $p->get_stock_quantity() ) {
+		return $text;
+	}
+	// El mismo texto de WooCommerce (con el formato que eligió la tienda), contando las de esta talla.
+	$count = fn() => $avail;
+	add_filter( 'woocommerce_product_variation_get_stock_quantity', $count, 999 );
+	$text = wc_format_stock_for_display( $p );
+	remove_filter( 'woocommerce_product_variation_get_stock_quantity', $count, 999 );
+	return $text;
 }
 
 /**

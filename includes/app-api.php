@@ -175,8 +175,8 @@ function dox_pos_app_order_actions( $f, $order ) {
 	$caja   = DOX_POS_VIA === $order->get_created_via();
 	$number = $f['number'];
 	// Anular: sin devolución al saldo ni todo devuelto (la caja web no lo ofrece) y lo que el servidor deje.
-	$cancel = function () use ( $f, $order, $boss, $caja ) {
-		if ( $f['credit_returned'] > 0 || $f['all_returned'] || dox_pos_cancel_problem( $order, $boss, $caja ) ) {
+	$cancel = function () use ( $f, $order ) {
+		if ( $f['credit_returned'] > 0 || $f['all_returned'] || dox_pos_cancel_problem( $order ) ) {
 			return false;
 		}
 		return $f['deposit'] <= 0 || ! is_wp_error( dox_pos_credit_can_cancel( $order ) );
@@ -221,7 +221,7 @@ function dox_pos_app_order_actions( $f, $order ) {
 				/* translators: %s: order number */
 				$add( 'paid', __( 'Paid', 'dox-pos' ), array(), sprintf( $no_stock ? __( 'Confirm the payment of order #%s? It moves to ready to ship and the stock goes down.', 'dox-pos' ) : __( 'Confirm the payment of order #%s? It moves to ready to ship.', 'dox-pos' ), $number ) );
 			}
-			if ( ! dox_pos_cancel_problem( $order, $boss, $caja ) ) {
+			if ( ! dox_pos_cancel_problem( $order ) ) {
 				/* translators: %s: order number */
 				$add( 'cancel', __( 'Cancel', 'dox-pos' ), array(), sprintf( $no_stock ? __( 'Cancel order #%s?', 'dox-pos' ) : __( 'Cancel order #%s? The stock goes back.', 'dox-pos' ), $number ) );
 			}

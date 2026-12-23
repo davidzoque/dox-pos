@@ -982,8 +982,11 @@ function dox_pos_credit_on_cancel( $order_id ) {
 	}
 	$locked = '' !== $key && dox_pos_credit_lock( $key );
 	try {
-		$fresh = wc_get_order( $order_id );
-		$order = $fresh instanceof WC_Order ? $fresh : $order;
+		$fresh = dox_pos_order_fresh( $order_id ); // Con el candado puesto: otra cancelación a la vez pudo devolverlo ya.
+		$order = $fresh ? $fresh : $order;
+		if ( ! $order->has_status( array( 'cancelled', 'refunded' ) ) ) {
+			return; // Ya lo restauraron.
+		}
 		$num   = $order->get_order_number();
 		$dec   = dox_pos_decimals( $order->get_currency() );
 		$is_r  = $order->has_status( 'refunded' );

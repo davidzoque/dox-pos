@@ -753,8 +753,15 @@ function dox_pos_create_order_locked( $data, $hold ) {
 		$ship_item->set_total( $ship_gross );
 		$order->add_item( $ship_item );
 	}
-	$order->set_address( $address, 'billing' );
-	$order->set_address( $address, 'shipping' );
+	// Campo por campo y no con set_address(), que los escribe antes de guardar: WooCommerce ya no ve ningún cambio y deja
+	// en blanco _billing_address_index, donde busca los pedidos por nombre y apellido juntos.
+	foreach ( array( 'billing', 'shipping' ) as $type ) {
+		foreach ( $address as $key => $value ) {
+			if ( is_callable( array( $order, "set_{$type}_{$key}" ) ) ) {
+				$order->{"set_{$type}_{$key}"}( $value );
+			}
+		}
+	}
 	if ( '' !== $email ) {
 		// Antes de cambiar el estado: así los correos de WooCommerce a la clienta salen con su dirección.
 		$order->set_billing_email( $email );
@@ -1287,14 +1294,12 @@ function dox_pos_schedule_release( $order_id, $hours ) {
  */
 add_action( 'dox_pos_release_hold', 'dox_pos_release_hold' );
 function dox_pos_release_hold( $order_id ) {
-	global $wpdb;
 	$order_id = (int) $order_id;
-	$olock    = 'dox_pos_order_' . $order_id;
-	if ( ! (bool) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $olock ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	if ( ! dox_pos_order_lock( $order_id ) ) {
 		return;
 	}
 	try {
-		$order = wc_get_order( $order_id );
+		$order = dox_pos_order_fresh( $order_id );
 		// Un apartado cuyo enlace de pago falló queda en failed: también debe vencerse al cumplir su plazo.
 		if ( $order && in_array( $order->get_status(), array( 'on-hold', 'failed' ), true ) && DOX_POS_VIA === $order->get_created_via() ) {
 			// Con abonos no se cancela solo: la clienta ya pagó una parte. Queda vencido, en el Panel, hasta
@@ -1325,7 +1330,7 @@ function dox_pos_release_hold( $order_id ) {
 			}
 		}
 	} finally {
-		$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $olock ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		dox_pos_order_unlock( $order_id );
 	}
 }
 
@@ -1351,11 +1356,9 @@ function dox_pos_get_own_order( $id ) {
  * botones que la app recibe (includes/app-api.php), para que nunca ofrezca lo que el servidor va a negar.
  *
  * @param WC_Order $order El pedido.
- * @param bool     $boss  Si quien lo pide administra la tienda.
- * @param bool     $caja  Si es un pedido de la caja.
  * @return WP_Error|null
  */
-function dox_pos_cancel_problem( $order, $boss, $caja ) {
+function dox_pos_cancel_problem( $order ) {
 	if ( $order->has_status( array( 'cancelled', 'refunded' ) ) ) {
 		return new WP_Error( 'dox_pos_estado', __( 'That order was already cancelled.', 'dox-pos' ) );
 	}
@@ -1363,7 +1366,7 @@ function dox_pos_cancel_problem( $order, $boss, $caja ) {
 		return new WP_Error( 'dox_pos_reembolsado', __( 'This order already has a refund and cannot be cancelled. Process a return for the remaining items instead.', 'dox-pos' ) );
 	}
 	// El rol Caja anula lo abierto de la caja; lo enviado/entregado y los pedidos web ya pagados, solo quien administra.
-	if ( ! $boss && ( ! $order->has_status( array( 'pending', 'on-hold', 'failed', 'processing' ) ) || ( ! $caja && $order->has_status( 'processing' ) && 'cod' !== $order->get_payment_method() ) ) ) {
+	if ( ! dox_pos_can_cancel_from( $order, $order->get_status() ) ) {
 		return new WP_Error( 'dox_pos_permiso', __( 'Only administrators and shop managers can cancel an order that was already shipped or delivered.', 'dox-pos' ) );
 	}
 	// Un abono ligado a un apartado abierto o ya pagado no se anula suelto; si el apartado ya se canceló/liberó, sí se deja limpiar (si el saldo no se gastó).
@@ -1383,7 +1386,7 @@ function dox_pos_cancel_problem( $order, $boss, $caja ) {
  * Cambios de estado desde la lista de pedidos.
  *
  * @param int    $id     Pedido.
- * @param string $action paid | release | shipped | delivered | cancel | loss | deposit | deadline | photo.
+ * @param string $action paid | release | shipped | delivered | cancel | restore | loss | deposit | deadline | photo.
  * @param array  $extra  carrier, tracking (shipped); amount, note (loss); payment (paid: con qué se pagó el resto de un
  *                       apartado); amount, payment, ref (deposit); hours (deadline: 0 = sin vencer); line, image (photo:
  *                       la foto de una línea vendida sin producto, ya subida por sale/image); refund y
@@ -1391,21 +1394,20 @@ function dox_pos_cancel_problem( $order, $boss, $caja ) {
  * @return array|WP_Error
  */
 function dox_pos_order_action( $id, $action, $extra = array() ) {
-	global $wpdb;
 	static $locked = false;
 	// Candado por pedido para evitar doble clic o carrera contra el cron de vencimiento (incluso en pedidos sin saldo o al abonar).
-	if ( ! $locked && in_array( $action, array( 'paid', 'release', 'cancel', 'deposit' ), true ) ) {
-		$olock = 'dox_pos_order_' . (int) $id;
-		if ( ! (bool) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $olock ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	if ( ! $locked && in_array( $action, array( 'paid', 'release', 'cancel', 'restore', 'deposit' ), true ) ) {
+		if ( ! dox_pos_order_lock( $id ) ) {
 			return new WP_Error( 'dox_pos_ocupado', __( 'This order is being updated on another device. Try again in a moment.', 'dox-pos' ) );
 		}
 		$locked = true;
 		try {
+			dox_pos_order_fresh( $id ); // Mientras se esperaba, otro pudo cambiarlo.
 			$order = dox_pos_get_own_order( $id );
 			if ( is_wp_error( $order ) ) {
 				return $order;
 			}
-			$needs_credit_lock = dox_pos_is_layaway( $order ) || ( 'cancel' === $action && ( '' !== (string) $order->get_meta( '_dox_pos_credit_key' ) || dox_pos_order_credit_used( $order ) > 0 || dox_pos_order_deposit( $order ) > 0 ) );
+			$needs_credit_lock = dox_pos_is_layaway( $order ) || ( in_array( $action, array( 'cancel', 'restore' ), true ) && ( '' !== (string) $order->get_meta( '_dox_pos_credit_key' ) || dox_pos_order_credit_used( $order ) > 0 || dox_pos_order_deposit( $order ) > 0 ) );
 			$key               = '';
 			if ( $needs_credit_lock ) {
 				$key = (string) $order->get_meta( '_dox_pos_credit_key' );
@@ -1423,7 +1425,7 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 			}
 		} finally {
 			$locked = false;
-			$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $olock ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			dox_pos_order_unlock( $id );
 		}
 	}
 	$order = dox_pos_get_own_order( $id );
@@ -1491,9 +1493,10 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 				} finally {
 					dox_pos_stock_context_end( $ctx );
 				}
+				$warn = dox_pos_stock_return_warning( $order->get_id() );
 				// Sus abonos ya volvieron al saldo de la clienta (credit.php); si la tienda prefiere devolver el dinero, se devuelve.
 				if ( ! empty( $extra['refund'] ) ) {
-					$warn = dox_pos_layaway_refund_warning( dox_pos_layaway_refund_deposits( wc_get_order( $order->get_id() ), (string) ( $extra['refund_payment'] ?? '' ) ) );
+					$warn = trim( $warn . ' ' . dox_pos_layaway_refund_warning( dox_pos_layaway_refund_deposits( wc_get_order( $order->get_id() ), (string) ( $extra['refund_payment'] ?? '' ) ) ) );
 				}
 				break;
 			case 'shipped':
@@ -1524,7 +1527,7 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 				$order->update_status( 'completed', sprintf( /* translators: %s: who marked it */ __( 'Delivered. Marked by %s.', 'dox-pos' ), $who ) );
 				break;
 			case 'cancel':
-				$no = dox_pos_cancel_problem( $order, $boss, $caja );
+				$no = dox_pos_cancel_problem( $order );
 				if ( $no ) {
 					return $no;
 				}
@@ -1541,8 +1544,15 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 				}
 				as_unschedule_all_actions( 'dox_pos_release_hold', array( 'order_id' => $order->get_id() ), 'dox-pos' );
 				$order->update_status( 'cancelled', sprintf( /* translators: %s: who voided it */ __( 'Cancelled from the register by %s. The stock goes back.', 'dox-pos' ), $who ) );
+				$warn = dox_pos_stock_return_warning( $order->get_id() );
 				if ( $layaway && ! empty( $extra['refund'] ) ) {
-					$warn = dox_pos_layaway_refund_warning( dox_pos_layaway_refund_deposits( wc_get_order( $order->get_id() ), (string) ( $extra['refund_payment'] ?? '' ) ) );
+					$warn = trim( $warn . ' ' . dox_pos_layaway_refund_warning( dox_pos_layaway_refund_deposits( wc_get_order( $order->get_id() ), (string) ( $extra['refund_payment'] ?? '' ) ) ) );
+				}
+				break;
+			case 'restore':
+				$warn = dox_pos_restore_order( $order );
+				if ( is_wp_error( $warn ) ) {
+					return $warn;
 				}
 				break;
 			case 'loss':
@@ -1777,6 +1787,7 @@ function dox_pos_search_order_ids( $q ) {
 	foreach ( $terms as $t ) {
 		$ids = array_merge( $ids, array_map( 'intval', (array) $store->search_orders( $t ) ) );
 	}
+	$ids = array_merge( $ids, dox_pos_search_order_ids_by_name( $q ) );
 	// Un teléfono guardado como "305 111 2233" o "+57 305-111-2233" no lo encuentra "3051112233": se buscan
 	// sus 4 últimos dígitos y se queda solo con los pedidos cuyo teléfono, sin signos, lleva todo lo escrito
 	// (o al revés: lo escrito con el +57 delante y el teléfono guardado sin él).
@@ -1819,9 +1830,45 @@ function dox_pos_search_order_ids( $q ) {
 }
 
 /**
+ * Los pedidos cuyo nombre lleva lo escrito, también el nombre y el apellido juntos. WooCommerce los busca en _billing_address_index, que las
+ * ventas de la caja anteriores a la 0.75.0 tienen en blanco: aquí se miran los dos campos.
+ *
+ * @param string $q Lo que se busca.
+ * @return int[]
+ */
+function dox_pos_search_order_ids_by_name( $q ) {
+	global $wpdb;
+	$q = trim( (string) preg_replace( '/\s+/u', ' ', $q ) );
+	if ( ! preg_match( '/\p{L}/u', $q ) ) {
+		return array(); // Un número o un teléfono.
+	}
+	$like = '%' . $wpdb->esc_like( $q ) . '%';
+	if ( class_exists( '\Automattic\WooCommerce\Utilities\OrderUtil' ) && \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled() ) {
+		$sql = $wpdb->prepare(
+			"SELECT a.order_id FROM {$wpdb->prefix}wc_order_addresses a
+			INNER JOIN {$wpdb->prefix}wc_orders o ON o.id = a.order_id AND o.type = 'shop_order'
+			WHERE a.address_type = 'billing' AND CONCAT( TRIM( COALESCE( a.first_name, '' ) ), ' ', TRIM( COALESCE( a.last_name, '' ) ) ) LIKE %s
+			ORDER BY a.order_id DESC LIMIT 400",
+			$like
+		);
+	} else {
+		$sql = $wpdb->prepare(
+			"SELECT p.ID FROM {$wpdb->posts} p
+			INNER JOIN {$wpdb->postmeta} f ON f.post_id = p.ID AND f.meta_key = '_billing_first_name'
+			INNER JOIN {$wpdb->postmeta} l ON l.post_id = p.ID AND l.meta_key = '_billing_last_name'
+			WHERE p.post_type = 'shop_order' AND CONCAT( TRIM( f.meta_value ), ' ', TRIM( l.meta_value ) ) LIKE %s
+			ORDER BY p.ID DESC LIMIT 400",
+			$like
+		);
+	}
+	return array_map( 'intval', $wpdb->get_col( $sql ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared
+}
+
+/**
  * El nombre de una línea con lo que eligió la clienta. La caja ya guarda "Producto · talla · color", pero
- * WooCommerce, en los pedidos de la web, deja solo el nombre del producto y los valores en metas aparte:
- * sin esto, quien empaca no sabe qué talla sacar (unas baletas sin talla, Rosella 24/10/2026).
+ * WooCommerce, en los pedidos de la web, a veces deja solo el nombre del producto y los valores en metas aparte
+ * (sin esto, quien empaca no sabe qué talla sacar: unas baletas sin talla, Rosella 24/10/2026) y a veces ya los
+ * pone, como "Producto - talla, color": entonces no se repiten.
  */
 function dox_pos_order_line_name( $item ) {
 	$name = $item->get_name();
@@ -1838,7 +1885,9 @@ function dox_pos_order_line_name( $item ) {
 			}
 		}
 	}
-	$parts = array_map( 'strtolower', array_map( 'trim', explode( ' · ', $name ) ) );
+	// Solo lo que va detrás del nombre del producto: una talla "4" no está en "Conjunto 2 - 4".
+	$base  = $v ? (string) $v->get_title() : '';
+	$added = '' !== $base && 0 === strpos( $name, $base ) ? substr( $name, strlen( $base ) ) : $name;
 	foreach ( $keys as $key ) {
 		$val = (string) $item->get_meta( $key );
 		if ( '' === $val ) {
@@ -1848,8 +1897,8 @@ function dox_pos_order_line_name( $item ) {
 			$term = get_term_by( 'slug', $val, $key );
 			$val  = $term ? $term->name : $val;
 		}
-		// Comparado contra los trozos del nombre, no como texto suelto: una talla "S" no está en "Sirenita".
-		if ( ! in_array( strtolower( $val ), $parts, true ) ) {
+		// Entre separadores, no como texto suelto: una talla "S" no está en "Sirenita".
+		if ( ! preg_match( '/(?: · | - |, )' . preg_quote( $val, '/' ) . '(?= · | - |, |$)/iu', $added ) ) {
 			$name .= ' · ' . $val;
 		}
 	}
@@ -1874,16 +1923,14 @@ if ( ! function_exists( 'dox_pos_order_units' ) ) {
 }
 
 /**
- * Un pedido tal como lo entiende la caja. Los estados se leen según el origen: en la
- * caja, "en espera" es un apartado; en la web, "pendiente" es que dejó el pago a medias
- * (sin inventario descontado), "en espera" que el pago va en camino (PSE) y "fallido"
- * que la pasarela lo rechazó.
+ * Cómo se ve en la caja un estado de WooCommerce: el código que usa la pantalla y su nombre.
+ *
+ * @param string $status Estado, sin "wc-".
+ * @param bool   $caja   Si el pedido es de la caja (en espera es un apartado) o de la web (un pago por confirmar).
+ * @return string[] [ código, nombre ]
  */
-function dox_pos_format_order( $order ) {
-	$status = $order->get_status();
-	$origin = dox_pos_order_origin( $order );
-	$caja   = 'caja' === $origin;
-	$map    = array(
+function dox_pos_order_status_look( $status, $caja ) {
+	$map = array(
 		'processing' => array( 'por_enviar', __( 'To ship', 'dox-pos' ) ),
 		'enviado'    => array( 'enviado', __( 'Shipped', 'dox-pos' ) ),
 		'completed'  => array( 'entregado', __( 'Delivered', 'dox-pos' ) ),
@@ -1899,7 +1946,20 @@ function dox_pos_format_order( $order ) {
 		$map['on-hold'] = array( 'por_confirmar', __( 'Payment to confirm', 'dox-pos' ) );
 		$map['failed']  = array( 'fallido', __( 'Payment failed', 'dox-pos' ) );
 	}
-	$st    = $map[ $status ] ?? array( $status, wc_get_order_status_name( $status ) );
+	return $map[ $status ] ?? array( $status, wc_get_order_status_name( $status ) );
+}
+
+/**
+ * Un pedido tal como lo entiende la caja. Los estados se leen según el origen: en la
+ * caja, "en espera" es un apartado; en la web, "pendiente" es que dejó el pago a medias
+ * (sin inventario descontado), "en espera" que el pago va en camino (PSE) y "fallido"
+ * que la pasarela lo rechazó.
+ */
+function dox_pos_format_order( $order ) {
+	$status = $order->get_status();
+	$origin = dox_pos_order_origin( $order );
+	$caja   = 'caja' === $origin;
+	$st     = dox_pos_order_status_look( $status, $caja );
 	$items = array();
 	foreach ( $order->get_items() as $item ) {
 		$real    = (string) $item->get_meta( DOX_POS_REAL_SIZE_ITEM ); // La pieza que hay que sacar, si se vendió otra talla de su grupo.
@@ -1970,6 +2030,7 @@ function dox_pos_format_order( $order ) {
 		'net'             => round( (float) $order->get_total() - $refunded, dox_pos_decimals( $order->get_currency() ) ), // Lo que quedó de la venta.
 		'status'       => $st[0],
 		'label'        => $st[1],
+		'can_restore'  => dox_pos_can_restore( $order ),                         // Cancelado, y esta persona lo puede restaurar.
 		'hours_left'   => $hold && $until ? max( 0, (int) ceil( ( $until - time() ) / HOUR_IN_SECONDS ) ) : 0,
 		'layaway'      => dox_pos_layaway_brief( $order ),                       // Vale, abonado, falta y vence (null si no es apartado).
 		'layaway_of'   => (int) $order->get_meta( '_dox_pos_layaway_of' ),       // Un pedido de abono: de qué apartado.
@@ -2512,6 +2573,7 @@ function dox_pos_order_detail( $id ) {
 			'hold_until'      => $until ? wp_date( $fmt, $until ) : '',
 			'layaway'         => dox_pos_layaway_info( $order ), // Con la lista de abonos.
 			'notes'           => $notes,
+			'restore'         => dox_pos_restore_info( $order ), // A qué estado vuelve y qué se mueve, o por qué no se puede (null si no toca).
 			'edit_url'        => $boss ? $order->get_edit_order_url() : '',
 			'demo'            => (bool) $order->get_meta( '_dox_pos_demo' ),
 			// La clienta del saldo a favor y lo que le queda hoy (el detalle de un abono lo enseña arriba).

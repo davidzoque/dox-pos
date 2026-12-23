@@ -395,9 +395,10 @@
 	// El grupo lleva prendas por talla real (0.52.0): el número es del grupo, y se dice de qué etiqueta hay.
 	// Las prendas de una talla real que quedan, sin las que ya van en esta venta.
 	const piezasLibres = (r) => r.qty - st.lineas.reduce((a, l) => a + (l.real === r.id ? l.n : 0), 0);
-	function textoReparto(v, n) {
+	function textoReparto(v, n, modo) {
 		const s = v.split;
-		let t = sprintf(__("%s in the group", "dox-pos"), "<b>" + n + "</b>");
+		// Con el tope de distancia, lo que se puede vender de esta talla no es lo que hay en el grupo.
+		let t = sprintf(modo === "venta" && typeof s.max === "number" ? __("%s left", "dox-pos") : __("%s in the group", "dox-pos"), "<b>" + n + "</b>");
 		if (s.state === "unsplit") return t + " · " + esc(__("not split by actual size yet", "dox-pos"));
 		const mia = s.reals.find((r) => r.id === v.id) || s.reals.find((r) => s.picks.includes(r.id) && piezasLibres(r) > 0) || s.reals.find((r) => r.id === s.picks[0]);
 		const quedan = mia ? Math.max(0, piezasLibres(mia)) : 0;
@@ -410,9 +411,10 @@
 	const opcionesPieza = (v, todas) => (todas ? v.split.reals : v.split.picks.map((id) => v.split.reals.find((r) => r.id === id)).filter(Boolean));
 	function textoStock(v, modo) {
 		if (v.stock === null) return v.status === "outofstock" ? __("out of stock", "dox-pos") : __("no limit", "dox-pos");
+		if (v.far && modo === "venta") return esc(__("no piece with a tag close to this size", "dox-pos"));
 		const n = modo === "venta" ? libres(v) : v.stock;
 		if (n <= 0) return __("none left", "dox-pos");
-		if (v.split) return textoReparto(v, n);
+		if (v.split) return textoReparto(v, n, modo);
 		if (v.shared && v.pool && v.pool !== "*") return sprintf(__("%1$s left for all %2$s sizes", "dox-pos"), "<b>" + n + "</b>", esc(v.pool_name || ""));
 		if (v.shared) return sprintf(v.talla ? __("%s left for all sizes", "dox-pos") : __("%s left for all options", "dox-pos"), "<b>" + n + "</b>");
 		return sprintf(__("%s left", "dox-pos"), "<b>" + n + "</b>");
@@ -490,7 +492,7 @@
 			if (n && modo === "entrada") vb.classList.add("add"); // Lo que entra sube el inventario: en verde.
 			vb.innerHTML =
 				'<span class="l">' + esc(v.label) + (n ? '<span class="lleg">+' + n + "</span>" : "") + (v.real ? ' <span class="rt">' + esc(__("Actual size", "dox-pos")) + "</span>" : "") + "<i>" + esc(v.sku) + "</i></span>" +
-				'<span class="s ' + nivelStock(v, modo) + '">' + (v.real_of && !v.split ? esc(sprintf(__("Also fits · it is the %s one", "dox-pos"), v.real_of)) + "<br>" : "") + textoStock(v, modo) + "</span>";
+				'<span class="s ' + nivelStock(v, modo) + '">' + (v.real_of && !v.split && !v.far ? esc(sprintf(__("Also fits · it is the %s one", "dox-pos"), v.real_of)) + "<br>" : "") + textoStock(v, modo) + "</span>";
 			vb.onclick = () => añadir(v.id, modo);
 			if (!n) { box.appendChild(vb); return; }
 			// Al lado, quitar una sin ir a revisar: por si se tocó la que no era.
@@ -1422,6 +1424,31 @@
 		// En una tableta no caben todas: la elegida se desliza a la vista.
 		on("pestaña", (t) => { const b = document.querySelector('#tabs button[data-t="' + t + '"]'); if (b) b.scrollIntoView({ block: "nearest", inline: "nearest" }); });
 	}
+	// En el teléfono la barra de abajo se aparta mientras se escribe. Al tocar un botón, el campo soltaba el foco al
+	// bajar el dedo, la barra volvía, el botón se corría y el toque caía en otro sitio. Aquí el campo lo suelta cuando el
+	// toque ya es un clic de ese botón: antes de su acción (lo escrito queda anotado) y sin que nada se mueva a medias.
+	function armarUnSoloToque() {
+		const PULSABLE = "button,a[href],label,summary,[role=button],[role=option],tr[data-abre],input[type=checkbox],input[type=radio],input[type=file]";
+		const CAMPO = "input:not([type=checkbox]):not([type=radio]):not([type=file]),textarea,select";
+		let campo = null;
+		document.addEventListener("mousedown", (e) => {
+			campo = null;
+			const a = document.activeElement;
+			if (e.defaultPrevented || e.button !== 0 || $("#app").clientWidth > 620 || !a || !a.matches(CAMPO)) return;
+			const b = e.target.closest(PULSABLE);
+			if (!b || b.contains(a) || e.target.closest(CAMPO)) return;
+			e.preventDefault();
+			campo = a;
+		});
+		document.addEventListener("click", (e) => {
+			const a = campo;
+			campo = null;
+			if (!a || document.activeElement !== a) return;
+			const b = e.target.closest("button,a[href],summary,[tabindex],input");
+			a.blur();
+			if (b) b.focus({ preventScroll: true, focusVisible: false }); // Como al pulsarlo de siempre: el teclado y el lector siguen desde ahí, sin el aro.
+		}, true);
+	}
 	function armarBarraMovil() {
 		const nav = $("#tabbar"), tabs = Array.from(document.querySelectorAll("#tabs button")).filter((b) => !b.hidden); // Las escondidas (el cajero de mostrador) no bajan.
 		if (!nav || tabs.length < 2) return; // Con una sola pestaña no hace falta barra.
@@ -2129,6 +2156,27 @@
 			// Anular algo ya enviado solo lo puede quien administra (el servidor lo exige igual); tampoco si tiene devolución al saldo o ya no quedan unidades.
 			if (cfg.credit && cfg.credit.manage && !(p.credit_returned > 0) && !p.all_returned) btn(__("Cancel", "dox-pos"), true, () => confirmar(sprintf(p.paid && !p.cod ? __("Cancel order #%s? It was already shipped. The stock goes back. What they paid is not refunded here: give it back yourself if needed.", "dox-pos") : __("Cancel order #%s? It was already shipped. The stock goes back.", "dox-pos"), p.number), () => accion(p, "cancel")));
 			wa();
+		} else if (p.can_restore) {
+			btn(__("Restore", "dox-pos"), true);
+			const b = box.lastElementChild;
+			b.onclick = () => restaurarPedido(p, b); // El detalle no se cierra hasta que haya respuesta.
+		}
+	}
+	// Restaurar un pedido cancelado: antes de preguntar, el servidor dice a qué estado vuelve y qué se mueve, o por qué no se puede.
+	async function restaurarPedido(p, b) {
+		if (b.hasAttribute("aria-busy")) return;
+		const soltar = ocupar(b, __("Loading\u2026", "dox-pos"));
+		const req = modalReq;
+		try {
+			const r = (await api("orders/" + p.id)).restore;
+			if (req !== modalReq) return; // Cerraron el detalle o abrieron otra cosa mientras cargaba.
+			if (r && r.ok) return confirmar(r.text, () => accion(p, "restore"), __("Restore", "dox-pos"), __("Restore order", "dox-pos"));
+			modal("<h3>" + esc(sprintf(__("Order #%s", "dox-pos"), p.number)) + '</h3><p class="mp">' + esc(r ? r.text : __("Only a cancelled order can be restored.", "dox-pos")) + '</p><div class="mbtn"><button type="button" class="go alt" id="m-no">' + esc(__("Close", "dox-pos")) + "</button></div>");
+			$("#m-no").onclick = cerrarModal;
+		} catch (e) {
+			if (e.message !== "sesion") toast(e.red ? __("No signal: the order could not be loaded.", "dox-pos") : e.message);
+		} finally {
+			soltar();
 		}
 	}
 	// ----- el detalle de un pedido: se abre tocando el número o los productos -----
@@ -2380,9 +2428,9 @@
 		if (d.variations.length > 1 || (d.variations.length === 1 && d.variations[0].talla)) {
 			h += '<table class="tot pc-var"><thead><tr><th>' + esc(conTalla ? __("Size", "dox-pos") : __("Option", "dox-pos")) + "</th><th>" + esc(__("Code", "dox-pos")) + '</th><th class="num">' + esc(__("Units", "dox-pos")) + "</th></tr></thead><tbody>";
 			d.variations.forEach((v) => {
-				const st = v.stock === null ? (v.status === "outofstock" ? __("out of stock", "dox-pos") : __("no limit", "dox-pos")) : (v.shared ? (v.pool_name ? sprintf(__("%1$d for all %2$s sizes", "dox-pos"), v.stock, v.pool_name) : sprintf(__("%d for all sizes", "dox-pos"), v.stock)) : String(v.stock));
+				const st = v.far ? __("no piece with a tag close to this size", "dox-pos") : v.stock === null ? (v.status === "outofstock" ? __("out of stock", "dox-pos") : __("no limit", "dox-pos")) : (v.shared ? (v.pool_name ? sprintf(__("%1$d for all %2$s sizes", "dox-pos"), v.stock, v.pool_name) : sprintf(__("%d for all sizes", "dox-pos"), v.stock)) : String(v.stock));
 				const cls = [v.stock === 0 || v.status === "outofstock" ? "off" : "", v.real ? "real" : v.real_of ? "alt" : ""].filter(Boolean).join(" ");
-				h += "<tr" + (cls ? ' class="' + cls + '"' : "") + "><td>" + esc(v.label) + (v.real ? ' <span class="rt">' + esc(__("Actual size", "dox-pos")) + "</span>" : "") + (v.real_of ? '<span class="sub">' + esc(sprintf(__("Also fits · it is the %s one", "dox-pos"), v.real_of)) + "</span>" : "") + "</td><td>" + (v.sku ? '<span class="sku">' + esc(v.sku) + "</span>" : "") + '</td><td class="num">' + esc(st) + "</td></tr>";
+				h += "<tr" + (cls ? ' class="' + cls + '"' : "") + "><td>" + esc(v.label) + (v.real ? ' <span class="rt">' + esc(__("Actual size", "dox-pos")) + "</span>" : "") + (v.real_of && !v.far ? '<span class="sub">' + esc(sprintf(__("Also fits · it is the %s one", "dox-pos"), v.real_of)) + "</span>" : "") + "</td><td>" + (v.sku ? '<span class="sku">' + esc(v.sku) + "</span>" : "") + '</td><td class="num">' + esc(st) + "</td></tr>";
 			});
 			h += "</tbody></table>";
 		}
@@ -2503,7 +2551,7 @@
 				$("#m-no").onclick = cerrarModal;
 				return;
 			}
-			const msgs = { paid: __("Payment confirmed. It is now ready to ship.", "dox-pos"), release: __("Layaway released. The product goes back to stock.", "dox-pos"), shipped: __("Marked as shipped.", "dox-pos"), delivered: __("Delivered. The order is closed.", "dox-pos"), cancel: __("Order cancelled. The stock goes back.", "dox-pos") };
+			const msgs = { paid: __("Payment confirmed. It is now ready to ship.", "dox-pos"), release: __("Layaway released. The product goes back to stock.", "dox-pos"), shipped: __("Marked as shipped.", "dox-pos"), delivered: __("Delivered. The order is closed.", "dox-pos"), cancel: __("Order cancelled. The stock goes back.", "dox-pos"), restore: r && r.order ? sprintf(__("Order restored: %s.", "dox-pos"), r.order.label) : "" };
 			let msg = msgs[act];
 			const lo = r && r.order && r.order.layaway;
 			if (act === "paid" && p.status === "apartado") msg = __("Layaway paid. It is now ready to ship.", "dox-pos");
@@ -3265,9 +3313,9 @@
 	}
 	// Una pregunta de sí o no. Devuelve una promesa con la respuesta; cerrar la ventana
 	// (Escape, tocar fuera) cuenta como "no".
-	function preguntar(texto, si, no) {
+	function preguntar(texto, si, no, titulo) {
 		return new Promise((resolve) => {
-			modal("<h3>" + esc(__("One moment", "dox-pos")) + '</h3><p class="mp">' + esc(texto) + '</p><div class="mbtn"><button type="button" class="go" id="m-ok">' + esc(si || __("Yes, go on", "dox-pos")) + '</button><button type="button" class="go alt" id="m-no">' + esc(no || __("No", "dox-pos")) + "</button></div>");
+			modal("<h3>" + esc(titulo || __("One moment", "dox-pos")) + '</h3><p class="mp">' + esc(texto) + '</p><div class="mbtn"><button type="button" class="go" id="m-ok">' + esc(si || __("Yes, go on", "dox-pos")) + '</button><button type="button" class="go alt" id="m-no">' + esc(no || __("No", "dox-pos")) + "</button></div>");
 			pendiente = resolve;
 			$("#m-ok").onclick = () => cerrarModal(true);
 			$("#m-no").onclick = () => cerrarModal(false);
@@ -3282,8 +3330,8 @@
 			$("#modal-card").querySelectorAll("[data-i]").forEach((b) => { b.onclick = () => { r = +b.dataset.i; cerrarModal(true); }; });
 		});
 	}
-	function confirmar(texto, fn) {
-		preguntar(texto).then((ok) => { if (ok) fn(); });
+	function confirmar(texto, fn, si, titulo) {
+		preguntar(texto, si, "", titulo).then((ok) => { if (ok) fn(); });
 	}
 	function modalWhatsApp(d) {
 		const l = d.order.layaway || {};
@@ -7296,6 +7344,7 @@
 			window.visualViewport.addEventListener("resize", kb);
 			window.addEventListener("orientationchange", () => setTimeout(kb, 250));
 		}
+		armarUnSoloToque();
 		mostrarTop(); // Lo más vendido, mientras no se busque nada.
 		listaDe("entrada").innerHTML = vacio(__("Search what arrived by name or SKU.", "dox-pos"));
 		cargarPedidos();

@@ -3,7 +3,7 @@
  * Plugin Name:       Dox POS for WooCommerce
  * Plugin URI:        https://doxstudio.com/dox-pos/
  * Description:       The register for a shop that sells on WhatsApp and Instagram: record sales, layaways and incoming stock from the frontend (/pos), without wp-admin, with orders, products, history, a stock ledger and Excel files. Every sale is a WooCommerce order, so stock goes down on its own. With Dox POS Pro, the business assistant.
- * Version:           0.74.0
+ * Version:           0.75.0
  * Requires at least: 6.5
  * Requires PHP:      8.0
  * Author:            Dox Studio
@@ -20,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'DOX_POS_VERSION', '0.74.0' );
+define( 'DOX_POS_VERSION', '0.75.0' );
 define( 'DOX_POS_FILE', __FILE__ );
 define( 'DOX_POS_PATH', plugin_dir_path( __FILE__ ) );
 define( 'DOX_POS_URL', plugin_dir_url( __FILE__ ) );
@@ -57,13 +57,16 @@ require_once DOX_POS_PATH . 'includes/settings.php';
 require_once DOX_POS_PATH . 'includes/shipping.php';
 require_once DOX_POS_PATH . 'includes/shipping-setup.php';
 require_once DOX_POS_PATH . 'includes/orders.php';
+require_once DOX_POS_PATH . 'includes/restore.php';
 require_once DOX_POS_PATH . 'includes/counter.php';
 require_once DOX_POS_PATH . 'includes/credit.php';
 require_once DOX_POS_PATH . 'includes/layaways.php';
+require_once DOX_POS_PATH . 'includes/stock-retry.php';
 require_once DOX_POS_PATH . 'includes/stock-log.php';
 require_once DOX_POS_PATH . 'includes/costs.php';
 require_once DOX_POS_PATH . 'includes/pools.php';
 require_once DOX_POS_PATH . 'includes/real-sizes.php';
+require_once DOX_POS_PATH . 'includes/stock-sync.php';
 require_once DOX_POS_PATH . 'includes/products.php';
 require_once DOX_POS_PATH . 'includes/api.php';
 require_once DOX_POS_PATH . 'includes/install.php';
