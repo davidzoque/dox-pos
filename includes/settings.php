@@ -785,14 +785,53 @@ function dox_pos_calling_code() {
 }
 
 /**
+ * Los campos de dirección de WooCommerce para el país de la tienda, en el idioma de esta petición. WooCommerce los
+ * guarda en memoria la primera vez que alguien los pide, a veces antes de que la caja cambie de idioma: por eso se
+ * arman de nuevo.
+ *
+ * @return array
+ */
+function dox_pos_address_fields() {
+	$locale = ( new WC_Countries() )->get_country_locale();
+	return (array) ( $locale[ dox_pos_country() ] ?? array() );
+}
+
+/**
+ * Un rótulo de WooCommerce que llega en inglés porque la tienda no tiene su traducción instalada, con la nuestra.
+ * Uno ya traducido, o puesto por otro plugin, queda como está.
+ *
+ * @param string $label El rótulo de WooCommerce.
+ * @return string
+ */
+function dox_pos_address_label( $label ) {
+	$own = array(
+		'State'                   => _x( 'State', 'address field', 'dox-pos' ),
+		'Department'              => __( 'Department', 'dox-pos' ),
+		'Province'                => __( 'Province', 'dox-pos' ),
+		'County'                  => __( 'County', 'dox-pos' ),
+		'Canton'                  => __( 'Canton', 'dox-pos' ),
+		'District'                => __( 'District', 'dox-pos' ),
+		'Region'                  => __( 'Region', 'dox-pos' ),
+		'Parish'                  => __( 'Parish', 'dox-pos' ),
+		'Prefecture'              => __( 'Prefecture', 'dox-pos' ),
+		'Municipality'            => __( 'Municipality', 'dox-pos' ),
+		'State / Zone'            => __( 'State / Zone', 'dox-pos' ),
+		'Municipality / District' => __( 'Municipality / District', 'dox-pos' ),
+		'Postcode'                => __( 'Postcode', 'dox-pos' ),
+		'Postal code'             => __( 'Postal code', 'dox-pos' ),
+		'ZIP Code'                => __( 'ZIP Code', 'dox-pos' ),
+	);
+	return $own[ $label ] ?? $label;
+}
+
+/**
  * Cómo llama WooCommerce al campo de departamento en este país ("Departamento", "Provincia"...).
  */
 function dox_pos_state_label() {
 	if ( function_exists( 'WC' ) ) {
-		$locale = WC()->countries->get_country_locale();
-		$c      = dox_pos_country();
-		if ( ! empty( $locale[ $c ]['state']['label'] ) ) {
-			return (string) $locale[ $c ]['state']['label'];
+		$fields = dox_pos_address_fields();
+		if ( ! empty( $fields['state']['label'] ) ) {
+			return dox_pos_address_label( (string) $fields['state']['label'] );
 		}
 	}
 	return __( 'State', 'dox-pos' );
@@ -809,12 +848,11 @@ function dox_pos_postcode_label() {
 	if ( ! function_exists( 'WC' ) ) {
 		return '';
 	}
-	$locale = WC()->countries->get_country_locale();
-	$pc     = (array) ( $locale[ dox_pos_country() ]['postcode'] ?? array() );
+	$pc = (array) ( dox_pos_address_fields()['postcode'] ?? array() );
 	if ( ! empty( $pc['hidden'] ) || ( isset( $pc['required'] ) && ! $pc['required'] ) ) {
 		return '';
 	}
-	return ! empty( $pc['label'] ) ? (string) $pc['label'] : __( 'Postcode', 'dox-pos' );
+	return ! empty( $pc['label'] ) ? dox_pos_address_label( (string) $pc['label'] ) : __( 'Postcode', 'dox-pos' );
 }
 
 /**

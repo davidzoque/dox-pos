@@ -23,6 +23,15 @@ function dox_pos_entries_table() {
  */
 function dox_pos_create_entry( $data ) {
 	global $wpdb;
+	$invalid = dox_pos_rows_problem( $data, 'lines', array( 'id', 'qty', 'cost', 'real' ) );
+	if ( $invalid ) {
+		return $invalid;
+	}
+	foreach ( array( 'ref', 'supplier', 'invoice', 'note', 'date' ) as $k ) {
+		if ( isset( $data[ $k ] ) && ! is_scalar( $data[ $k ] ) ) {
+			return dox_pos_app_bad_value( $k );
+		}
+	}
 	$ref      = sanitize_text_field( (string) ( $data['ref'] ?? '' ) );
 	$ref_lock = '' !== $ref ? 'dox_pos_entry_ref_' . md5( $ref ) : '';
 	if ( '' !== $ref_lock && ! (bool) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 15)', $ref_lock ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery

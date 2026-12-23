@@ -701,7 +701,7 @@ msgstr "Guardando…"
 msgid "There are unsaved changes."
 msgstr "Hay cambios sin guardar."
 
-#: assets/js/caja.js:2144 assets/js/mostrador.js:563 assets/js/app-qr.js:179
+#: assets/js/caja.js:2144 assets/js/mostrador.js:563 assets/js/app-qr.js:180
 msgid "Close"
 msgstr "Cerrar"
 
@@ -7837,79 +7837,79 @@ msgstr "Seguir en la caja"
 msgid "Use another account"
 msgstr "Usar otra cuenta"
 
-#: assets/js/app-qr.js:168
+#: assets/js/app-qr.js:169
 msgid "Use it on your phone"
 msgstr "Úsala en tu teléfono"
 
-#: assets/js/app-qr.js:31
+#: assets/js/app-qr.js:32
 msgid "QR code to connect the app"
 msgstr "Código QR para conectar la app"
 
-#: assets/js/app-qr.js:67
+#: assets/js/app-qr.js:68
 msgid "Making the code…"
 msgstr "Creando el código…"
 
-#: assets/js/app-qr.js:77
+#: assets/js/app-qr.js:78
 #, php-format
 msgid "The code connects the phone as %s, works once and lasts 2 minutes."
 msgstr "El código conecta el teléfono como %s, sirve una sola vez y dura 2 minutos."
 
-#: assets/js/app-qr.js:95
+#: assets/js/app-qr.js:96
 msgid "Show a new code"
 msgstr "Mostrar un código nuevo"
 
-#: assets/js/app-qr.js:105
+#: assets/js/app-qr.js:106
 msgid "This register asks for a PIN, so this code only carries the address of your shop. Sign in with your own account on your phone."
 msgstr "Esta caja pide PIN, así que este código solo lleva la dirección de tu tienda. Entra con tu propia cuenta en tu teléfono."
 
-#: assets/js/app-qr.js:130
+#: assets/js/app-qr.js:131
 msgid "Connect the phone of"
 msgstr "Conectar el teléfono de"
 
-#: assets/js/app-qr.js:144
+#: assets/js/app-qr.js:145
 #, php-format
 msgid "connected by %s"
 msgstr "lo conectó %s"
 
-#: assets/js/app-qr.js:145
+#: assets/js/app-qr.js:146
 #, php-format
 msgid "used %s"
 msgstr "usado el %s"
 
-#: assets/js/app-qr.js:145
+#: assets/js/app-qr.js:146
 msgid "not used yet"
 msgstr "sin usar todavía"
 
-#: assets/js/app-qr.js:146
+#: assets/js/app-qr.js:147
 #, php-format
 msgid "connected %s"
 msgstr "conectado el %s"
 
-#: assets/js/app-qr.js:146
+#: assets/js/app-qr.js:147
 msgid "Disconnect"
 msgstr "Desconectar"
 
-#: assets/js/app-qr.js:149
+#: assets/js/app-qr.js:150
 msgid "Connected phones"
 msgstr "Teléfonos conectados"
 
-#: assets/js/app-qr.js:155
+#: assets/js/app-qr.js:156
 msgid "The phone was disconnected."
 msgstr "Se desconectó el teléfono."
 
-#: assets/js/app-qr.js:170
+#: assets/js/app-qr.js:171
 msgid "Install the Dox POS app from the App Store or Google Play."
 msgstr "Instala la app de Dox POS desde App Store o Google Play."
 
-#: assets/js/app-qr.js:171
+#: assets/js/app-qr.js:172
 msgid "Open it and tap Scan the code."
 msgstr "Ábrela y toca Escanear el código."
 
-#: assets/js/app-qr.js:172
+#: assets/js/app-qr.js:173
 msgid "Point the camera at this code."
 msgstr "Apunta la cámara a este código."
 
-#: assets/js/app-qr.js:177
+#: assets/js/app-qr.js:178
 #, php-format
 msgid "Already on the phone? Open the app and type the address of your shop: %s"
 msgstr "¿Ya estás en el teléfono? Abre la app y escribe la dirección de tu tienda: %s"
@@ -7954,7 +7954,7 @@ msgstr "un usuario borrado"
 msgid "A connected phone already works as its own user: it does not use the PIN."
 msgstr "Un teléfono conectado ya actúa como su propio usuario: no usa el PIN."
 
-#: assets/js/app-qr.js:149
+#: assets/js/app-qr.js:150
 msgid "Signing out of sessions does not disconnect phones: use Disconnect."
 msgstr "Cerrar las sesiones no desconecta los teléfonos: usa Desconectar."
 
@@ -7963,3 +7963,64 @@ msgstr "Producto sin publicar"
 
 msgid "This entry cannot be voided: some units were already sold or moved."
 msgstr "No se puede anular esta entrada: algunas unidades ya se vendieron o se movieron."
+
+#: includes/settings.php assets/js/caja.js:3170
+msgctxt "address field"
+msgid "State"
+msgstr "Estado"
+
+#: includes/settings.php
+msgid "Department"
+msgstr "Departamento"
+
+#: includes/settings.php
+msgid "Province"
+msgstr "Provincia"
+
+#: includes/settings.php
+msgid "County"
+msgstr "Condado"
+
+#: includes/settings.php
+msgid "Canton"
+msgstr "Cantón"
+
+#: includes/settings.php
+msgid "District"
+msgstr "Distrito"
+
+#: includes/settings.php
+msgid "Region"
+msgstr "Región"
+
+#: includes/settings.php
+msgid "Parish"
+msgstr "Parroquia"
+
+#: includes/settings.php
+msgid "Prefecture"
+msgstr "Prefectura"
+
+#: includes/settings.php
+msgid "Municipality"
+msgstr "Municipio"
+
+#: includes/settings.php
+msgid "State / Zone"
+msgstr "Estado / Zona"
+
+#: includes/settings.php
+msgid "Municipality / District"
+msgstr "Municipio / Distrito"
+
+#: includes/settings.php
+msgid "Postal code"
+msgstr "Código postal"
+
+#: includes/settings.php
+msgid "ZIP Code"
+msgstr "Código postal"
+
+#: assets/js/app-qr.js:147
+msgid "Paused: it will work again if the missing permission is given back."
+msgstr "En pausa: volverá a funcionar si se devuelve el permiso que falta."

@@ -15,7 +15,8 @@
  *    ?app=connect, un state y un code_challenge (PKCE, como OAuth para apps nativas). La persona entra
  *    como siempre, con contraseña o con código por correo, y pulsa "Conectar este teléfono". La caja
  *    vuelve a la app (doxpos://connected) con el código, que solo vale junto al verificador que la
- *    app guardó: si otra app del teléfono se queda con el enlace, no le sirve.
+ *    app guardó: si otra app del teléfono se queda con el enlace, no le sirve. La sesión que la persona
+ *    abrió en ese navegador solo para conectar se cierra al canjear el código; una que ya estaba abierta, no.
  * 2. Con un QR: la caja abierta en el computador enseña un código que la app escanea. Con el PIN del Pro
  *    la caja es compartida y no crea códigos: su QR solo lleva la dirección de la tienda (camino 1).
  *
@@ -26,7 +27,8 @@
  * una red, cada sitio tiene las suyas) y deja de valer si se desconecta, si el usuario pierde el permiso
  * de la caja o deja el sitio, o si cambia su contraseña. Un código para otra persona solo lo crea quien
  * gestiona la tienda y ya tiene todo lo que ella puede hacer, y el de quien gestiona la tienda, solo un
- * administrador. Ese teléfono depende además de quien lo conectó (su permiso y su contraseña).
+ * administrador. Ese teléfono depende además de quien lo conectó: si pierde el permiso queda en pausa, y
+ * si cambia su contraseña deja de valer.
  *
  * El código y el secreto de la llave: 32 bytes al azar, guardados solo como hash. El código caduca
  * (2 minutos el QR, 10 el de la app) y se gasta con un UPDATE atómico (dos canjes a la vez: solo uno
@@ -251,6 +253,34 @@ function dox_pos_app_session_alive( $user_id, $hash ) {
 }
 
 /**
+ * Cierra la sesión del navegador que se abrió para esta petición de la app: el teléfono ya tiene su llave y esa
+ * sesión se quedaría abierta sin que nadie la use. Solo si lleva la marca de esta misma petición
+ * (dox_pos_app_mark_session): una que ya estaba abierta, o abierta para otra, no se toca.
+ *
+ * @param int    $user_id El usuario de la sesión.
+ * @param string $hash    Su huella, como la guarda WordPress.
+ * @param string $request La petición que dio el código, o vacío si salió de un QR.
+ */
+function dox_pos_app_close_session( $user_id, $hash, $request ) {
+	if ( '' === $request ) {
+		return;
+	}
+	$manager = WP_Session_Tokens::get_instance( $user_id );
+	// Como en dox_pos_app_session_alive(): sin el token, solo se llega por la huella.
+	$close = Closure::bind(
+		function ( $verifier ) use ( $request ) {
+			$session = $this->get_session( $verifier );
+			if ( $session && hash_equals( $request, (string) ( $session['dox_pos_app'] ?? '' ) ) ) {
+				$this->update_session( $verifier, null );
+			}
+		},
+		$manager,
+		WP_Session_Tokens::class
+	);
+	$close( $hash );
+}
+
+/**
  * Anula los códigos sin usar que creó esta sesión. Se marcan como gastados y no se borran: así una
  * petición de la app no vuelve a dar otro.
  *
@@ -374,6 +404,7 @@ function dox_pos_app_claim( $code, $verifier, $device ) {
 	if ( ! $made ) {
 		return dox_pos_app_db_error();
 	}
+	dox_pos_app_close_session( (int) $row['created_by'], (string) $row['session_hash'], (string) ( $row['request'] ?? '' ) );
 	dox_pos_app_queue_notice( $user->ID, (int) $row['created_by'], $device );
 	return array(
 		'user' => $user->user_login,
@@ -396,6 +427,17 @@ function dox_pos_app_pass_mark( $user ) {
 }
 
 /**
+ * Quien conectó el teléfono, si todavía existe y no ha cambiado su contraseña. Sin ella la llave no vuelve a valer.
+ *
+ * @param array $row La fila del teléfono.
+ * @return WP_User|null
+ */
+function dox_pos_app_maker( $row ) {
+	$maker = $row['created_by'] ? get_userdata( (int) $row['created_by'] ) : false;
+	return $maker && hash_equals( (string) ( $row['creator_mark'] ?? '' ), dox_pos_app_pass_mark( $maker ) ) ? $maker : null;
+}
+
+/**
  * ¿Sigue valiendo lo que puso quien conectó el teléfono? Si fue otra persona, la llave depende de ella: tiene
  * que existir, no haber cambiado su contraseña, seguir en la caja y poder conectarlo todavía (gestionar la
  * tienda y cubrir a su dueño). Sin quién (0) no vale. La usan la llave y la lista de teléfonos.
@@ -408,8 +450,8 @@ function dox_pos_app_maker_ok( $row, $user ) {
 	if ( (int) $row['created_by'] === $user->ID ) {
 		return true;
 	}
-	$maker = $row['created_by'] ? get_userdata( (int) $row['created_by'] ) : false;
-	return $maker && hash_equals( (string) ( $row['creator_mark'] ?? '' ), dox_pos_app_pass_mark( $maker ) ) && user_can( $maker, DOX_POS_CAP ) && dox_pos_app_can_connect( $maker, $user );
+	$maker = dox_pos_app_maker( $row );
+	return $maker && user_can( $maker, DOX_POS_CAP ) && dox_pos_app_can_connect( $maker, $user );
 }
 
 /**
@@ -431,15 +473,17 @@ function dox_pos_app_devices( $user_id ) {
 	global $wpdb;
 	$user = get_userdata( $user_id );
 	$out  = array();
-	// Sin los que ya no valen. Los de quien perdió el permiso de la caja siguen a la vista para poder desconectarlos:
-	// vuelven a valer si se le devuelve.
+	// Sin los que ya no valen. Los que solo perdieron un permiso (el de su dueño o el de quien lo conectó) siguen a la
+	// vista, en pausa, para poder desconectarlos: vuelven a valer si se devuelve.
 	if ( ! $user ) {
 		return $out;
 	}
 	dox_pos_app_expire();
 	$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, name, created_by, creator_mark, created_at, last_used_at FROM %i WHERE user_id = %d AND pass_mark = %s AND revoked_at IS NULL ORDER BY created_at', dox_pos_app_phones_table(), $user_id, dox_pos_app_pass_mark( $user ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	$can  = user_can( $user, DOX_POS_CAP );
 	foreach ( (array) $rows as $row ) {
-		if ( ! dox_pos_app_maker_ok( $row, $user ) ) {
+		$ok = dox_pos_app_maker_ok( $row, $user );
+		if ( ! $ok && ! dox_pos_app_maker( $row ) ) {
 			continue;
 		}
 		$other = (int) $row['created_by'] !== (int) $user_id;
@@ -450,6 +494,7 @@ function dox_pos_app_devices( $user_id ) {
 			'by'        => $by ? $by->display_name : ( $other ? __( 'a deleted user', 'dox-pos' ) : '' ), // Quién lo conectó, si no fue su propio usuario.
 			'created'   => (int) strtotime( $row['created_at'] . ' UTC' ),
 			'last_used' => $row['last_used_at'] ? (int) strtotime( $row['last_used_at'] . ' UTC' ) : null,
+			'paused'    => ! $ok || ! $can, // Hoy no entra, pero sigue conectado.
 		);
 	}
 	return $out;
@@ -1205,12 +1250,14 @@ function dox_pos_app_consumed( $pending ) {
 }
 
 /**
- * Gasta la petición: la olvida el navegador, se quita la marca de la sesión y queda apuntada en la tabla
- * (con el código que dio, si dio uno).
+ * Gasta la petición: la olvida el navegador y queda apuntada en la tabla (con el código que dio, si dio uno).
+ * Si dio un código, la sesión abierta para ella conserva la marca y se cierra cuando el teléfono lo canjea
+ * (dox_pos_app_claim): antes no, porque cerrarla anula el código. Si no, se le quita y sigue como una normal.
  *
  * @param array $pending Lo de dox_pos_app_pending().
+ * @param bool  $given   Si dio un código.
  */
-function dox_pos_app_consume( $pending ) {
+function dox_pos_app_consume( $pending, $given = false ) {
 	global $wpdb;
 	if ( ! dox_pos_app_consumed( $pending ) ) { // Cancelar o seguir: queda la fila, sin código que canjear.
 		$now = time();
@@ -1228,7 +1275,7 @@ function dox_pos_app_consume( $pending ) {
 	$manager = WP_Session_Tokens::get_instance( get_current_user_id() );
 	$token   = wp_get_session_token();
 	$session = $token ? $manager->get( $token ) : null;
-	if ( isset( $session['dox_pos_app'] ) ) {
+	if ( ! $given && isset( $session['dox_pos_app'] ) ) {
 		unset( $session['dox_pos_app'] );
 		$manager->update( $token, $session );
 	}
@@ -1361,7 +1408,7 @@ function dox_pos_app_connect_screen( $pending ) {
 			}
 		}
 		if ( $back ) {
-			dox_pos_app_consume( $pending );
+			dox_pos_app_consume( $pending, 'connect' === $choice );
 		}
 	}
 	$logo  = dox_pos_logo_url();

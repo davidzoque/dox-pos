@@ -353,8 +353,13 @@ function dox_pos_rest_shipping( WP_REST_Request $request ) {
 }
 
 function dox_pos_rest_sale_quote( WP_REST_Request $request ) {
-	$data = (array) $request->get_json_params();
-	return dox_pos_rest_out( dox_pos_app_enabled() ? dox_pos_app_sale_quote( $data ) : dox_pos_sale_quote( $data ) );
+	$data    = (array) $request->get_json_params();
+	$invalid = dox_pos_data_problem( $data );
+	if ( $invalid ) {
+		return dox_pos_rest_out( $invalid );
+	}
+	$quote = dox_pos_sale_quote( $data );
+	return dox_pos_rest_out( dox_pos_app_enabled() ? dox_pos_app_quote( $data, $quote ) : $quote );
 }
 
 /**

@@ -74,7 +74,7 @@ function dox_pos_app_prime_orders( $ids ) {
 
 /**
  * Un lote de pedidos como los entiende la app: lo de dox_pos_format_order() más la foto, cuántos productos más
- * hay, lo que falta por cobrar, el vencimiento y lo que esta persona puede hacer ahora.
+ * hay, lo que falta por cobrar, el impuesto, el vencimiento y lo que esta persona puede hacer ahora.
  *
  * @param WC_Order[] $orders Pedidos.
  * @return array
@@ -138,11 +138,13 @@ function dox_pos_app_order_fields( $f, $order, $photo ) {
 	if ( 'apartado' === $f['status'] || ( $f['cod'] && in_array( $f['status'], array( 'por_enviar', 'enviado' ), true ) ) ) {
 		$balance = 'apartado' === $f['status'] ? (float) $f['total'] : max( 0.0, round( (float) $f['total'] - (float) $order->get_total_refunded(), dox_pos_decimals( $order->get_currency() ) ) );
 	}
-	$f['photo']      = $photo;
-	$f['more_items'] = max( 0, count( $order->get_items() ) - 1 );
-	$f['balance']    = $balance;
-	$f['due']        = $l && $l['open'] && $l['until'] ? array( 'at' => $l['until'], 'label' => $l['due'], 'expired' => (bool) $l['expired'] ) : null;
-	$f['actions']    = dox_pos_app_order_actions( $f, $order );
+	$f['photo']        = $photo;
+	$f['more_items']   = max( 0, count( $order->get_items() ) - 1 );
+	$f['balance']      = $balance;
+	$f['tax']          = round( (float) $order->get_total_tax(), dox_pos_decimals( $order->get_currency() ) ); // El impuesto que va dentro del total.
+	$f['tax_included'] = (bool) $order->get_prices_include_tax();                                             // Si los precios de la tienda ya lo traían.
+	$f['due']          = $l && $l['open'] && $l['until'] ? array( 'at' => $l['until'], 'label' => $l['due'], 'expired' => (bool) $l['expired'] ) : null;
+	$f['actions']      = dox_pos_app_order_actions( $f, $order );
 	return $f;
 }
 
@@ -771,17 +773,6 @@ function dox_pos_app_edit_product_locked( $pid, $vids, $data ) {
 }
 
 /* ------------------------------------------------ La cotización completa */
-
-/**
- * La cotización (sale/quote) como la recibe la app: las cuentas de siempre (sin las líneas que no puede ver) y lo añadido.
- *
- * @param array $data Cuerpo de la venta.
- * @return array|WP_Error
- */
-function dox_pos_app_sale_quote( $data ) {
-	$invalid = dox_pos_data_problem( $data );
-	return $invalid ? $invalid : dox_pos_app_quote( $data, dox_pos_sale_quote( $data ) );
-}
 
 /**
  * Lo que a sale/quote le falta para que la app no calcule: abono, saldo, lo que queda de cada línea y

@@ -374,7 +374,9 @@ function dox_pos_create_order( $data, $hold ) {
 }
 
 /**
- * Lo que se va a leer como texto o número tiene que serlo. Lo usan la venta y la cotización de la app.
+ * Lo que se va a leer como texto o número tiene que serlo, y los grupos (la clienta, el envío, las líneas, los
+ * pagos) tienen que ser listas u objetos: si no, se perderían sin avisar. Lo usan la venta y la cotización, de la
+ * caja web y de la app. Lo que no viene, o viene null, se queda como que no está.
  *
  * @param array $data Cuerpo de la venta.
  * @return WP_Error|null
@@ -391,22 +393,65 @@ function dox_pos_data_problem( $data ) {
 		'deposit'      => array( 'amount', 'name' ),
 	);
 	foreach ( $groups as $group => $keys ) {
+		if ( isset( $data[ $group ] ) && ! is_array( $data[ $group ] ) ) {
+			return dox_pos_app_bad_value( $group );
+		}
 		foreach ( $keys as $k ) {
-			$values[ "$group.$k" ] = is_array( $data[ $group ] ?? null ) ? $data[ $group ][ $k ] ?? null : null;
+			$values[ "$group.$k" ] = $data[ $group ][ $k ] ?? null;
 		}
 	}
-	foreach ( array( 'lines' => array( 'id', 'qty', 'real' ), 'free' => array( 'name', 'price', 'qty', 'image' ) ) as $list => $keys ) {
-		foreach ( (array) ( $data[ $list ] ?? array() ) as $row ) {
-			foreach ( $keys as $k ) {
-				if ( is_array( $row ) && isset( $row[ $k ] ) && ! is_scalar( $row[ $k ] ) ) {
-					return dox_pos_app_bad_value( "$list.$k" );
-				}
-			}
+	$lists = array(
+		'lines'    => array( 'id', 'qty', 'real' ),
+		'free'     => array( 'name', 'price', 'qty', 'image' ),
+		'payments' => array( 'key', 'amount' ),
+	);
+	foreach ( $lists as $list => $keys ) {
+		$invalid = dox_pos_rows_problem( $data, $list, $keys );
+		if ( $invalid ) {
+			return $invalid;
 		}
 	}
 	foreach ( $values as $field => $v ) {
 		if ( null !== $v && ! is_scalar( $v ) ) {
 			return dox_pos_app_bad_value( $field );
+		}
+	}
+	// El dinero recibido decide el cambio y el cierre de caja: un importe que no se entiende no puede pasar por 0.
+	$money = array( 'tendered' => array( $data['tendered'] ?? null ), 'payments.amount' => array_column( $data['payments'] ?? array(), 'amount' ) );
+	foreach ( $money as $field => $amounts ) {
+		foreach ( $amounts as $v ) {
+			if ( null !== $v && '' !== $v && ( ! is_scalar( $v ) || is_bool( $v ) || ! is_finite( dox_pos_parse_money( $v ) ?? INF ) ) ) {
+				return dox_pos_app_bad_value( $field );
+			}
+		}
+	}
+	return null;
+}
+
+/**
+ * Una lista de filas (las líneas de una venta o de una entrada): tiene que ser una lista de objetos, y lo que se
+ * va a leer de cada uno, texto o número.
+ *
+ * @param array    $data El cuerpo.
+ * @param string   $list El nombre de la lista.
+ * @param string[] $keys Lo que se lee de cada fila.
+ * @return WP_Error|null
+ */
+function dox_pos_rows_problem( $data, $list, $keys ) {
+	if ( ! isset( $data[ $list ] ) ) {
+		return null;
+	}
+	if ( ! is_array( $data[ $list ] ) ) {
+		return dox_pos_app_bad_value( $list );
+	}
+	foreach ( $data[ $list ] as $row ) {
+		if ( ! is_array( $row ) ) {
+			return dox_pos_app_bad_value( $list );
+		}
+		foreach ( $keys as $k ) {
+			if ( isset( $row[ $k ] ) && ! is_scalar( $row[ $k ] ) ) {
+				return dox_pos_app_bad_value( "$list.$k" );
+			}
 		}
 	}
 	return null;

@@ -7,6 +7,7 @@
  * - Si la caja pide PIN no hay códigos: el QR lleva solo la dirección de la tienda.
  * - Quien administra elige de quién es el teléfono ("Conectar el teléfono de…"), para las cajeras.
  * - Los teléfonos conectados, con "Desconectar". Cada uno ve los suyos; quien administra, los de todas.
+ *   Uno en pausa (perdió un permiso) también sale: vuelve a entrar solo si se le devuelve.
  *
  * @package DoxPos
  */
@@ -143,7 +144,7 @@
 			u.devices.forEach((d) => {
 				const quien = (u.user === r.me ? "" : esc(u.name) + " · ") + (d.by ? esc(sprintf(__("connected by %s", "dox-pos"), d.by)) + " · " : "");
 				const usado = d.last_used ? sprintf(__("used %s", "dox-pos"), fecha(d.last_used)) : __("not used yet", "dox-pos");
-				filas.push('<li><span><b>' + esc(d.name) + "</b><small>" + quien + esc(sprintf(__("connected %s", "dox-pos"), fecha(d.created))) + " · " + esc(usado) + '</small></span><button type="button" class="mini" data-u="' + u.user + '" data-id="' + esc(d.uuid) + '">' + esc(__("Disconnect", "dox-pos")) + "</button></li>");
+				filas.push('<li><span><b>' + esc(d.name) + "</b><small>" + quien + esc(sprintf(__("connected %s", "dox-pos"), fecha(d.created))) + " · " + esc(usado) + "</small>" + (d.paused ? "<small>" + esc(__("Paused: it will work again if the missing permission is given back.", "dox-pos")) + "</small>" : "") + '</span><button type="button" class="mini" data-u="' + u.user + '" data-id="' + esc(d.uuid) + '">' + esc(__("Disconnect", "dox-pos")) + "</button></li>");
 			});
 		});
 		box.innerHTML = filas.length ? "<h4>" + esc(__("Connected phones", "dox-pos")) + '</h4><ul class="aq-lista">' + filas.join("") + '</ul><p class="mp">' + esc(__("Signing out of sessions does not disconnect phones: use Disconnect.", "dox-pos")) + "</p>" : "";
