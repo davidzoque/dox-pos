@@ -367,6 +367,7 @@ function dox_pos_create_order( $data, $hold ) {
 		}
 		return $out;
 	} finally {
+		dox_pos_stock_turn_end(); // Por si algo cortó el cambio de estado antes de descontar.
 		if ( '' !== $ref_lock ) {
 			$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $ref_lock ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		}
@@ -942,6 +943,7 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	$who = $counter
 		? sprintf( /* translators: %s: user */ __( 'Recorded at the counter by %s.', 'dox-pos' ), $user->display_name )
 		: sprintf( /* translators: 1: user, 2: sales channel */ __( 'Recorded from the register by %1$s. Channel: %2$s.', 'dox-pos' ), $user->display_name, $channel );
+	dox_pos_stock_turn_start( $order ); // Se suelta solo al descontar, antes de los correos.
 	if ( $hold ) {
 		/* translators: %s: "It expires on ..." or "It has no deadline." */
 		$order->update_status( 'on-hold', sprintf( __( 'On layaway. %s', 'dox-pos' ), dox_pos_deadline_phrase( $hours ) ) . ' ' . $who );
@@ -1002,6 +1004,39 @@ function dox_pos_stock_free( $p, $exclude = 0 ) {
 }
 
 /**
+ * Lo mismo, sin tomar por agotado lo que se está descontando en este instante: WooCommerce baja las existencias y
+ * enseguida la reserva, y en medio esas unidades se cuentan dos veces. Si lo que falta es por lo retenido, se espera
+ * el turno del producto (dox_pos_stock_lock_names) y se vuelve a leer.
+ *
+ * @param WC_Product $p       Producto o variación.
+ * @param int        $qty     Unidades que se piden.
+ * @param int        $exclude Pedido cuya reserva no cuenta (el que se está creando).
+ * @return int[] [ libres, retenidas ].
+ */
+function dox_pos_stock_free_sure( $p, $qty, $exclude = 0 ) {
+	list( $free, $held ) = dox_pos_stock_free( $p, $exclude );
+	// Con un candado ya puesto no se piden más: lo leído es firme, y pedirlos sueltos rompería el orden.
+	if ( $free >= $qty || $free + $held < $qty || dox_pos_pool_lock_depth() ) {
+		return array( $free, $held );
+	}
+	$locks = dox_pos_stock_lock_names( array( $p ) );
+	if ( ! $locks || ! dox_pos_pool_lock_acquire( $locks, 10 ) ) {
+		return array( $free, $held );
+	}
+	try {
+		dox_pos_pool_forget();
+		clean_post_cache( (int) $p->get_id() );
+		if ( $p->get_parent_id() ) {
+			clean_post_cache( (int) $p->get_parent_id() );
+		}
+		$fresh = wc_get_product( $p->get_id() );
+		return $fresh ? dox_pos_stock_free( $fresh, $exclude ) : array( $free, $held );
+	} finally {
+		dox_pos_pool_lock_release( $locks );
+	}
+}
+
+/**
  * Comprueba que alcance para $qty unidades. Es la comprobación rápida de antes de
  * crear el pedido; la que de verdad evita vender dos veces la última unidad es la
  * reserva de dox_pos_reserve_stock().
@@ -1018,7 +1053,7 @@ function dox_pos_stock_problem( $p, $qty ) {
 	if ( ! $p->managing_stock() || $p->backorders_allowed() ) {
 		return null;
 	}
-	list( $free, $held ) = dox_pos_stock_free( $p );
+	list( $free, $held ) = dox_pos_stock_free_sure( $p, $qty );
 	// Con real_near > 0, no se pueden vender más piezas que las reales dentro del rango de cercanía.
 	$real_max = function_exists( 'dox_pos_real_available_qty' ) ? dox_pos_real_available_qty( $p ) : null;
 	$limit    = null === $real_max ? $free : min( $free, $real_max );
@@ -1069,7 +1104,7 @@ function dox_pos_shared_stock_problem( $lines, $exclude = 0, $check_near = true 
 		if ( ! $holder ) {
 			continue;
 		}
-		list( $free, $held ) = dox_pos_stock_free( $holder, $exclude );
+		list( $free, $held ) = dox_pos_stock_free_sure( $holder, $g['qty'], $exclude );
 		if ( $free >= $g['qty'] ) {
 			continue;
 		}
@@ -1131,8 +1166,8 @@ function dox_pos_shared_stock_problem( $lines, $exclude = 0, $check_near = true 
  * Reserva las unidades del pedido con el mecanismo del checkout de WooCommerce
  * (wc_reserve_stock_for_order): un INSERT condicionado que bloquea la fila del
  * inventario mientras compara, así que de dos pedidos simultáneos solo uno la consigue.
- * Para bolsas compartidas entre varias tallas, además se toma un candado MySQL común
- * por bolsa para evitar carreras entre dos variaciones distintas de la misma bolsa.
+ * Además espera el turno de cada producto (dox_pos_stock_lock_names): así no cae a mitad del descuento de otra venta,
+ * ni entre dos variaciones distintas de la misma bolsa.
  *
  * @param WC_Order $order Pedido recién guardado, todavía pendiente.
  * @param array    $lines [ [product, qty] ], para decir cuál faltó.
@@ -1143,8 +1178,12 @@ function dox_pos_reserve_stock( $order, $lines ) {
 		return true; // WooCommerce anterior a 4.3: queda solo la comprobación previa.
 	}
 	$pool_locks = function_exists( 'dox_pos_pool_lock_names' ) ? dox_pos_pool_lock_names( array_column( $lines, 'product' ) ) : array();
-	if ( $pool_locks && ! dox_pos_pool_lock_acquire( $pool_locks, 10 ) ) {
-		return new WP_Error( 'dox_pos_ocupado', __( 'One of the products is being sold on another device. Try again in a moment.', 'dox-pos' ) );
+	$locks      = dox_pos_stock_lock_names( array_column( $lines, 'product' ) );
+	if ( ! dox_pos_pool_lock_acquire( $locks, 10 ) ) {
+		if ( $pool_locks ) {
+			return new WP_Error( 'dox_pos_ocupado', __( 'One of the products is being sold on another device. Try again in a moment.', 'dox-pos' ) );
+		}
+		$locks = array(); // Sin bolsas, la reserva de WooCommerce basta para no vender de más.
 	}
 	try {
 		if ( $pool_locks ) {
@@ -1198,11 +1237,83 @@ function dox_pos_reserve_stock( $order, $lines ) {
 		}
 		return new WP_Error( 'dox_pos_sin_stock', __( 'One of the products was just sold somewhere else. Check the stock and try again.', 'dox-pos' ) );
 	} finally {
-		if ( $pool_locks ) {
-			dox_pos_pool_lock_release( $pool_locks );
-		}
+		dox_pos_pool_lock_release( $locks );
 	}
 	return true;
+}
+
+/**
+ * Los candados de existencias de unos productos: los de sus bolsas y totales compartidos, que ya usan las entradas, las
+ * bajas, la edición y el checkout, y uno por cada producto o talla que lleva las suyas. En una sola lista ordenada: todos
+ * los piden en el mismo orden y no se traban.
+ *
+ * @param WC_Product[] $products Productos o variaciones.
+ * @return string[]
+ */
+function dox_pos_stock_lock_names( $products ) {
+	global $wpdb;
+	$names = dox_pos_pool_lock_names( $products );
+	foreach ( (array) $products as $p ) {
+		if ( $p instanceof WC_Product && $p->managing_stock() && ! $p->backorders_allowed() && ! dox_pos_pool_lock_names( array( $p ) ) ) {
+			$names[] = 'dox_pos_stock_' . md5( DB_NAME . $wpdb->prefix . $p->get_id() ); // Los candados son de todo el servidor de base de datos, no de cada tienda.
+		}
+	}
+	$names = array_values( array_unique( $names ) );
+	sort( $names, SORT_STRING );
+	return $names;
+}
+
+add_filter( 'woocommerce_can_reduce_order_stock', 'dox_pos_stock_turn_on_reduce', PHP_INT_MAX, 2 );
+/**
+ * WooCommerce va a descontar un pedido, de la caja o de la web: que ninguna venta de la caja cuente esos productos a medias.
+ *
+ * @param bool     $can   Si se descuenta.
+ * @param WC_Order $order Pedido.
+ * @return bool
+ */
+function dox_pos_stock_turn_on_reduce( $can, $order = null ) {
+	if ( $can && $order instanceof WC_Order ) {
+		dox_pos_stock_turn_start( $order );
+	}
+	return $can;
+}
+
+/**
+ * Toma el turno de los productos de un pedido que se va a descontar. Al vender se toma antes de cambiar el estado:
+ * WooCommerce anterior a la 11.3.1 (y cualquiera, si otro plugin deja lo pagado en un estado suyo) deja de contar la
+ * reserva en cuanto el pedido figura como pagado, y otra caja se llevaría la misma unidad antes de que se descuente. Si no llega el turno se sigue como siempre.
+ *
+ * @param WC_Order $order Pedido.
+ */
+function dox_pos_stock_turn_start( $order ) {
+	if ( (int) $order->get_id() === ( $GLOBALS['dox_pos_stock_turn']['order'] ?? 0 ) ) {
+		return;
+	}
+	dox_pos_stock_turn_end(); // De un pedido anterior de esta misma petición que se cortó a medias.
+	$products = array();
+	foreach ( $order->get_items() as $item ) {
+		$products[] = $item instanceof WC_Order_Item_Product && ! $item->get_meta( '_reduced_stock' ) ? $item->get_product() : null;
+	}
+	$locks = dox_pos_stock_lock_names( $products );
+	if ( $locks && dox_pos_pool_lock_acquire( $locks, 10 ) ) {
+		$GLOBALS['dox_pos_stock_turn'] = array( 'order' => (int) $order->get_id(), 'locks' => $locks );
+	}
+}
+
+// Ya descontado: antes de los correos de "quedan pocas" y "agotado", que tardan, y si no los hay, al terminar.
+foreach ( array( 'woocommerce_low_stock', 'woocommerce_no_stock', 'woocommerce_reduce_order_stock' ) as $dox_pos_hook ) {
+	add_action( $dox_pos_hook, 'dox_pos_stock_turn_end', 0, 0 );
+}
+unset( $dox_pos_hook );
+/**
+ * Suelta el turno que tenga esta petición.
+ */
+function dox_pos_stock_turn_end() {
+	$turn = $GLOBALS['dox_pos_stock_turn'] ?? null;
+	unset( $GLOBALS['dox_pos_stock_turn'] );
+	if ( $turn ) {
+		dox_pos_pool_lock_release( $turn['locks'] );
+	}
 }
 
 /**
