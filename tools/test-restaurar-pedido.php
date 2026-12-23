@@ -390,11 +390,11 @@ try {
 		$stale = null;
 		$spy   = function ( $sql ) use ( &$stale, &$spy, $o, $case ) { // La reserva de unidades: el pedido está en su paso por pendiente.
 			if ( str_contains( $sql, 'wc_reserved_stock' ) && preg_match( '/^\s*INSERT/i', $sql ) ) {
-				remove_filter( 'query', $spy );
-				$stale = dox_pos_order_fresh( $o );
-				if ( 'refused' === $case ) {
+				$stale = $stale ? $stale : dox_pos_order_fresh( $o );
+				if ( 'refused' === $case ) { // Las dos veces que se intenta (dox_pos_reserve_stock).
 					throw new Exception( 'test' );
 				}
+				remove_filter( 'query', $spy );
 			}
 			return $sql;
 		};

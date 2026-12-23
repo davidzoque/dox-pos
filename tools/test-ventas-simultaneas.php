@@ -4,7 +4,7 @@
  * unos segundos justo en el hueco (existencias ya bajadas y reserva todavía entera, o pedido ya pagado y existencias sin
  * bajar) y la segunda entra en ese momento, así que sin el turno por producto (dox_pos_stock_lock_names) falla siempre:
  * el primer hueco, con WooCommerce 11.3.1 o posterior; el segundo, con los anteriores (y, si otro plugin deja lo pagado en
- * un estado suyo, con todos). Fuera del zip.
+ * un estado suyo, con todos). También con un plugin lento en medio, midiendo lo que espera la segunda. Fuera del zip.
  *
  *     wp eval-file tools/test-ventas-simultaneas.php
  *
@@ -22,7 +22,9 @@ global $wpdb;
 wp_set_current_user( 1 );
 add_filter( 'pre_wp_mail', '__return_true' );
 
-const S_PAUSE = 3; // Segundos que se detiene la primera venta.
+const S_PAUSE = 2;  // Segundos que se detiene la primera venta: menos de lo que espera la segunda en total.
+const S_SLOW  = 12; // Los del plugin lento.
+const S_WAIT  = 5;  // Lo más que puede tardar la segunda con el plugin lento: unos 3 de espera y lo que tarda una venta.
 
 /** Una venta de la caja, por su API. $lines: [ [id, unidades] ]. */
 function s_sale( $lines, $extra = array() ) {
@@ -69,7 +71,7 @@ if ( isset( $args[0] ) && 'child' === $args[0] ) {
 		if ( ! $done ) {
 			$done = true;
 			touch( $job['dir'] . '/paused' );
-			sleep( S_PAUSE );
+			sleep( $job['pause'] );
 		}
 	};
 	if ( ! empty( $job['own_status'] ) ) { // Otro plugin deja lo pagado en un estado suyo, que WooCommerce no cuenta como reservado.
@@ -90,6 +92,8 @@ if ( isset( $args[0] ) && 'child' === $args[0] ) {
 			},
 			1
 		);
+	} elseif ( 'item' === $job['at'] ) { // Línea ya descontada, y su reserva también.
+		add_action( 'woocommerce_reduce_order_item_stock', $once, 20, 0 );
 	} elseif ( 'mail' === $job['at'] ) { // El correo de "agotado" o "quedan pocas", lento.
 		add_action( 'woocommerce_no_stock', $once, 1, 0 );
 		add_action( 'woocommerce_low_stock', $once, 1, 0 );
@@ -176,7 +180,7 @@ $run = function ( $jobs ) use ( &$orders ) {
 	wp_mkdir_p( $dir );
 	$procs = array();
 	foreach ( $jobs as $n => $job ) {
-		$job    += array( 'dir' => $dir, 'n' => $n, 'at' => '', 'kind' => 'sale', 'wait' => $n && ! empty( $jobs[0]['at'] ) ? 'paused' : 'go' );
+		$job    += array( 'dir' => $dir, 'n' => $n, 'at' => '', 'kind' => 'sale', 'pause' => S_PAUSE, 'wait' => $n && ! empty( $jobs[0]['at'] ) ? 'paused' : 'go' );
 		$cmd     = array( PHP_BINARY, '-d', 'memory_limit=1G', '-d', 'error_reporting=0', realpath( $_SERVER['argv'][0] ), '--path=' . ABSPATH, 'eval-file', __FILE__, 'child', base64_encode( wp_json_encode( $job ) ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
 		$proc    = proc_open( $cmd, array( 1 => array( 'pipe', 'w' ), 2 => array( 'file', $dir . '/err-' . $n, 'w' ) ), $pipes ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.system_calls_proc_open
 		$procs[] = array( $proc, $pipes[1] );
@@ -251,6 +255,19 @@ try {
 	$r         = $run( array_map( fn( $i ) => array( 'lines' => $i % 2 ? array( array( $a, 1 ), array( $b, 1 ) ) : array( array( $b, 1 ), array( $a, 1 ) ) ), range( 0, 7 ) ) );
 	$assert( 'ocho a la vez en orden cruzado, 6 unidades: entran seis y queda en 0', 6 === count( array_filter( array_column( $r, 'ok' ) ) ) && 0 === $left( $a ) && 0 === $left( $b ), array( $r, $left( $a ), $left( $b ) ) );
 
+	echo "== Un plugin tarda " . S_SLOW . " s dentro del descuento de la primera ==\n";
+	$took = fn( $x ) => round( $x['end'] - $x['start'], 1 );
+	foreach ( array( 'simple', 'own', 'parent', 'pool', 'cuatro líneas' ) as $type ) {
+		foreach ( array( array( 'taken', 5, true, 3 ), array( 'item', 2, true, 3 ), array( 'taken', 2, null, S_WAIT ), array( 'taken', 1, false, S_WAIT ), array( 'paid', 1, false, S_WAIT ) ) as list( $at, $units, $enters, $max ) ) {
+			$pairs = 'cuatro líneas' === $type ? array( $make( 'simple', $units ), $make( 'own', $units ), $make( 'parent', $units ), $make( 'pool', $units ) ) : array( $make( $type, $units ) );
+			$r     = $run( array( array( 'lines' => array_map( fn( $p ) => array( $p[0], 1 ), $pairs ), 'at' => $at, 'pause' => S_SLOW ), array( 'lines' => array_map( fn( $p ) => array( $p[1], 1 ), $pairs ) ) ) );
+			$now   = array_map( fn( $p ) => $left( $p[1] ), $pairs );
+			$good  = array_fill( 0, count( $pairs ), $units - 1 - ( $r[1]['ok'] ? 1 : 0 ) );
+			$name  = "$type, " . ( 1 === $units ? 'queda 1' : "quedan $units" ) . ", $at: " . ( $enters ? 'entra' : ( null === $enters ? 'entra o se rechaza' : 'no entra' ) ) . ' sin esperar al plugin';
+			$assert( $name . ' (' . $took( $r[1] ) . ' s' . ( null === $enters ? ( $r[1]['ok'] ? ', entró' : ', rechazada' ) : '' ) . ')', $r[0]['paused'] && $r[0]['ok'] && ( null === $enters ? null !== $r[1]['ok'] : $enters === $r[1]['ok'] ) && $took( $r[1] ) < $max && $good === $now, array( $r, $now ) );
+		}
+	}
+
 	echo "== El turno se suelta ==\n";
 	list( $a ) = $make( 'simple', 2 );
 	update_post_meta( $a, '_low_stock_amount', 1 );
@@ -272,6 +289,36 @@ try {
 		$orders[] = $r['order'];
 		$assert( "otro plugin revienta en $hook: tampoco", ! $locks( $a ) && ! dox_pos_pool_lock_depth(), array( $r, $locks( $a ), dox_pos_pool_lock_depth() ) );
 	}
+	// Un pedido que no es de la caja: nadie más suelta el turno por él.
+	foreach ( array( 'revienta al descontar' => 'woocommerce_updated_product_stock', 'dice que no se descuente cuando el turno ya está tomado' => 'woocommerce_can_reduce_order_stock' ) as $name => $hook ) {
+		list( $a ) = $make( 'simple', 3 );
+		$held      = null;
+		$boom      = function ( $can ) use ( $hook, $a, $locks, &$held ) {
+			$held = count( $locks( $a ) );
+			if ( 'woocommerce_can_reduce_order_stock' === $hook ) {
+				return false;
+			}
+			throw new Exception( 'plugin roto' );
+		};
+		$o         = wc_create_order( array( 'created_via' => 'checkout' ) );
+		$orders[]  = $o->get_id();
+		$o->add_product( wc_get_product( $a ), 1 );
+		$o->calculate_totals();
+		$o->save();
+		add_filter( $hook, $boom, PHP_INT_MAX );
+		$o->payment_complete();
+		remove_filter( $hook, $boom, PHP_INT_MAX );
+		$assert( "pedido de la web y otro plugin $name: tampoco", 1 === $held && ! $locks( $a ) && ! dox_pos_pool_lock_depth(), array( $held, $locks( $a ), dox_pos_pool_lock_depth() ) );
+	}
+	list( $a, $b ) = $make( 'pool', 1 );
+	list( $c )     = $make( 'parent', 1 );
+	$names         = fn() => array_merge( dox_pos_pool_lock_names( array( wc_get_product( $a ), wc_get_product( $c ) ) ), dox_pos_stock_lock_names( array( wc_get_product( $a ), wc_get_product( $c ) ) ) );
+	$here          = $names();
+	$real          = $wpdb->prefix;
+	$wpdb->prefix  = $real . 'otra_';
+	$there         = $names();
+	$wpdb->prefix  = $real;
+	$assert( 'los candados de otra tienda del mismo servidor se llaman distinto y ninguno pasa de 64 letras', 4 === count( $here ) && 4 === count( $there ) && ! array_intersect( $here, $there ) && max( array_map( 'strlen', $here ) ) <= 64, array( $here, $there ) );
 } finally {
 	foreach ( array_filter( array_unique( $orders ) ) as $oid ) {
 		$o = wc_get_order( $oid );
