@@ -248,12 +248,34 @@ function dox_pos_app_order_actions( $f, $order ) {
 				$add( 'cancel', __( 'Cancel', 'dox-pos' ), $refund(), sprintf( $f['paid'] && ! $f['cod'] ? __( 'Cancel order #%s? It was already shipped. The stock goes back. What they paid is not refunded here: give it back yourself if needed.', 'dox-pos' ) : __( 'Cancel order #%s? It was already shipped. The stock goes back.', 'dox-pos' ), $number ) );
 			}
 			break;
+		case 'anulado':
+			if ( $f['can_restore'] ) {
+				/* translators: %s: order number */
+				$add( 'restore', __( 'Restore', 'dox-pos' ), array(), sprintf( __( 'Restore order #%s?', 'dox-pos' ), $number ) );
+			}
+			break;
 	}
 	if ( dox_pos_can_see_losses() ) {
 		$add( 'loss', $f['loss'] > 0 ? __( 'Loss', 'dox-pos' ) : __( 'Note a loss', 'dox-pos' ), array( 'amount', 'note' ) );
 		$out[ count( $out ) - 1 ]['primary'] = false; // Anotar una pérdida nunca es lo principal.
 	}
 	return $out;
+}
+
+/**
+ * En el detalle ya se sabe a qué estado vuelve un pedido y qué se mueve: la pregunta de Restaurar es ese texto. En la
+ * lista va la corta, que mirarlo en cada pedido (existencias, saldo, cierres) la haría lenta.
+ *
+ * @param array $f El detalle del pedido, con actions y restore.
+ * @return array
+ */
+function dox_pos_app_restore_confirm( $f ) {
+	foreach ( $f['restore'] ? $f['actions'] : array() as $i => $a ) {
+		if ( 'restore' === $a['action'] ) {
+			$f['actions'][ $i ]['confirm'] = $f['restore']['text'];
+		}
+	}
+	return $f;
 }
 
 /* --------------------------------------------------------------- Inicio */
@@ -741,6 +763,7 @@ function dox_pos_app_edit_product_locked( $pid, $vids, $data ) {
 			dox_pos_set_hidden( $p );
 		}
 		$p->save();
+		$lost = false;
 		foreach ( $stock as $s ) {
 			list( $tid, $qty, $was ) = $s;
 			dox_pos_pool_forget();
@@ -748,6 +771,7 @@ function dox_pos_app_edit_product_locked( $pid, $vids, $data ) {
 			// Se mueve la diferencia con lo que la app veía: una venta que entre justo ahora no se pisa.
 			if ( $qty !== $was ) {
 				wc_update_product_stock( $t, abs( $qty - $was ), $qty > $was ? 'increase' : 'decrease' );
+				$lost = $lost || dox_pos_stock_lost( $tid );
 			}
 		}
 	} catch ( Throwable $e ) {
@@ -769,6 +793,9 @@ function dox_pos_app_edit_product_locked( $pid, $vids, $data ) {
 	}
 	do_action( 'dox_pos_product_saved', $pid, $data, false ); // Los añadidos (el Pro: las traducciones, los precios por zona) guardan lo suyo.
 	do_action( 'litespeed_purge_post', $pid );
+	if ( $lost ) { // Lo demás quedó guardado; las unidades no, y hay que saberlo.
+		return new WP_Error( 'dox_pos_ocupado', __( 'This product’s stock is being updated on another device. Try again in a moment.', 'dox-pos' ) );
+	}
 	return dox_pos_product_card( $pid );
 }
 

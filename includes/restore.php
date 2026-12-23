@@ -20,6 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 const DOX_POS_CANCELLED_META = '_dox_pos_cancelled'; // En el pedido: de qué estado se canceló, cuándo y si había descontado {status, at, reduced, guess}.
 const DOX_POS_RESTORED_META  = '_dox_pos_restored'; // En el pedido: a qué estado lo devolvió la última restauración {status, reduced, guess}, mientras nadie lo cambie.
+const DOX_POS_RESTORE_REFS   = '_dox_pos_restore_refs'; // En el pedido: los envíos de la app que ya lo restauraron. No se borra: un reintento puede llegar tarde.
 
 /* =====================================================================
  * El candado por pedido
@@ -615,10 +616,15 @@ function dox_pos_order_set_status_quietly( $order, $status ) {
  * con el pedido recién leído.
  *
  * @param WC_Order $order Pedido.
+ * @param string   $ref   Referencia del envío (la app). Si ese envío ya lo restauró, no se hace nada: aunque después
+ *                        se haya enviado o cancelado otra vez.
  * @return string|WP_Error Un aviso para la persona ('' si todo salió bien).
  */
-function dox_pos_restore_order( $order ) {
+function dox_pos_restore_order( $order, $ref = '' ) {
 	global $wpdb;
+	if ( '' !== $ref && in_array( $ref, (array) $order->get_meta( DOX_POS_RESTORE_REFS ), true ) ) {
+		return '';
+	}
 	// Con el turno abierto, que no se cierre la caja a la mitad: el cierre lo contaría a medias.
 	$shift = (int) $order->get_meta( '_dox_pos_shift' );
 	$shift = $shift ? dox_pos_counter_get_shift( $shift ) : null;
@@ -627,7 +633,7 @@ function dox_pos_restore_order( $order ) {
 		return new WP_Error( 'dox_pos_ocupado', __( 'The till is being updated on another device. Try again in a moment.', 'dox-pos' ) );
 	}
 	try {
-		return dox_pos_restore_order_locked( $order );
+		return dox_pos_restore_order_locked( $order, $ref );
 	} finally {
 		if ( '' !== $lock ) {
 			$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
@@ -639,9 +645,10 @@ function dox_pos_restore_order( $order ) {
  * El trabajo de dox_pos_restore_order(), ya con todos los candados.
  *
  * @param WC_Order $order Pedido.
+ * @param string   $ref   Referencia del envío.
  * @return string|WP_Error
  */
-function dox_pos_restore_order_locked( $order ) {
+function dox_pos_restore_order_locked( $order, $ref = '' ) {
 	$id = $order->get_id();
 	if ( ! $order->has_status( 'cancelled' ) ) {
 		return new WP_Error( 'dox_pos_estado', __( 'Only a cancelled order can be restored.', 'dox-pos' ) );
@@ -722,6 +729,9 @@ function dox_pos_restore_order_locked( $order ) {
 	$order = dox_pos_order_fresh( $id );
 	$order->delete_meta_data( DOX_POS_CANCELLED_META );
 	$order->update_meta_data( DOX_POS_RESTORED_META, array( 'status' => $plan['status'], 'reduced' => $plan['reduced'], 'guess' => false ) ); // Ya es su estado de verdad.
+	if ( '' !== $ref ) { // Con el estado, en el mismo guardado: o quedan los dos o ninguno.
+		$order->update_meta_data( DOX_POS_RESTORE_REFS, array_merge( array_filter( (array) $order->get_meta( DOX_POS_RESTORE_REFS ) ), array( $ref ) ) );
+	}
 	dox_pos_order_set_status_quietly( $order, $plan['status'] );
 	if ( 'pending' !== $plan['status'] ) {
 		wc_release_stock_for_order( $order ); // Sin pagar, la reserva se queda: es la que da WooCommerce mientras paga.

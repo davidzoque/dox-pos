@@ -225,7 +225,7 @@ try {
 	};
 	$sell   = function ( $lines, $extra = array(), $hold = false ) use ( $forget ) {
 		$forget();
-		$r = dox_pos_create_order( array_merge( array( 'ref' => wp_generate_uuid4(), 'lines' => array_map( fn( $l ) => array( 'id' => $l[0], 'qty' => $l[1], 'real' => $l[2] ?? 0 ), $lines ), 'payment' => 'efectivo' ), $extra ), $hold );
+		$r = dox_pos_create_order( array_merge( array( 'ref' => wp_generate_uuid4(), 'lines' => array_map( fn( $l ) => array( 'id' => $l[0], 'qty' => $l[1], 'real' => $l[2] ?? 0 ), $lines ), 'payment' => 'efectivo' ), $hold ? array( 'customer' => array( 'phone' => '3000000000' ) ) : array(), $extra ), $hold ); // Un apartado exige teléfono.
 		if ( is_wp_error( $r ) ) {
 			throw new Exception( 'sale: ' . $r->get_error_message() );
 		}

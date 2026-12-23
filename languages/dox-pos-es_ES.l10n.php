@@ -1274,6 +1274,7 @@ return array(
 		'Restore' => 'Restaurar',
 		'Restore order' => 'Restaurar pedido',
 		'Restore order #%1$s? It goes back to “%2$s”.' => '¿Restaurar el pedido #%1$s? Vuelve a “%2$s”.',
+		'Restore order #%s?' => '¿Restaurar el pedido #%s?',
 		'Restored from trash' => 'Restaurado de la papelera',
 		'Restored the sale in progress.' => 'Se recuperó la venta en curso.',
 		'Restoring a product needs a connection.' => 'Restaurar un producto necesita conexión.',

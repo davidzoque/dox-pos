@@ -457,11 +457,12 @@ function dox_pos_app_redeem( $row, $device ) {
 	dox_pos_app_close_session( (int) $row['created_by'], (string) $row['session_hash'], (string) ( $row['request'] ?? '' ) );
 	dox_pos_app_queue_notice( $user->ID, (int) $row['created_by'], $device );
 	return array(
-		'user' => $user->user_login,
-		'key'  => $id . '.' . $secret,
-		'uuid' => $id,
-		'name' => $user->display_name,
-		'site' => dox_pos_app_site_info(),
+		'user'    => $user->user_login,
+		'user_id' => $user->ID, // El que va en la ruta con la que el teléfono se desconecta: así puede hacerlo aunque nunca llegue a app/me.
+		'key'     => $id . '.' . $secret,
+		'uuid'    => $id,
+		'name'    => $user->display_name,
+		'site'    => dox_pos_app_site_info(),
 	);
 }
 
@@ -1166,6 +1167,8 @@ function dox_pos_app_authenticate( $result ) {
 	$_COOKIE = array();
 	unset( $_SERVER['HTTP_X_DOX_CASHIER'] );
 	wp_set_current_user( 0 );
+	// Si la llave no sirve, la petición acaba aquí, antes de rest_pre_dispatch: su mensaje también va en el idioma que pide la app.
+	dox_pos_rest_set_locale( (string) wp_unslash( $_SERVER['HTTP_X_DOX_LOCALE'] ?? '' ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- La función lo limpia y solo acepta los idiomas de la tienda.
 	if ( ! dox_pos_app_secure() ) {
 		$status = dox_pos_app_status();
 		return new WP_Error( 'dox_pos_app_https', $status['message'], array( 'status' => 403 ) );

@@ -8190,3 +8190,9 @@ msgstr "Pedido restaurado: %s."
 #: assets/js/caja.js:2173
 msgid "Restore order"
 msgstr "Restaurar pedido"
+
+#. translators: %s: order number
+#: includes/app-api.php:255
+#, php-format
+msgid "Restore order #%s?"
+msgstr "¿Restaurar el pedido #%s?"

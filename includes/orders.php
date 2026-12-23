@@ -1388,7 +1388,7 @@ function dox_pos_cancel_problem( $order ) {
  * @param int    $id     Pedido.
  * @param string $action paid | release | shipped | delivered | cancel | restore | loss | deposit | deadline | photo.
  * @param array  $extra  carrier, tracking (shipped); amount, note (loss); payment (paid: con qué se pagó el resto de un
- *                       apartado); amount, payment, ref (deposit); hours (deadline: 0 = sin vencer); line, image (photo:
+ *                       apartado); amount, payment, ref (deposit); ref (restore); hours (deadline: 0 = sin vencer); line, image (photo:
  *                       la foto de una línea vendida sin producto, ya subida por sale/image); refund y
  *                       refund_payment (release, cancel: devolver en dinero los abonos de un apartado en vez de dejarlos en su saldo).
  * @return array|WP_Error
@@ -1550,7 +1550,10 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 				}
 				break;
 			case 'restore':
-				$warn = dox_pos_restore_order( $order );
+				if ( isset( $extra['ref'] ) && ! is_string( $extra['ref'] ) ) {
+					return dox_pos_app_bad_value( 'ref' );
+				}
+				$warn = dox_pos_restore_order( $order, sanitize_text_field( $extra['ref'] ?? '' ) );
 				if ( is_wp_error( $warn ) ) {
 					return $warn;
 				}
@@ -2554,7 +2557,7 @@ function dox_pos_order_detail( $id ) {
 	$until = (int) $order->get_meta( '_dox_pos_hold_until' );
 	/* translators: PHP date format: https://wordpress.org/documentation/article/customize-date-and-time-format/ */
 	$fmt   = _x( 'F j, G:i', 'date and time format', 'dox-pos' );
-	return array_merge(
+	$out   = array_merge(
 		$f,
 		array(
 			'items_list'      => $items,
@@ -2584,6 +2587,7 @@ function dox_pos_order_detail( $id ) {
 		// La pérdida anotada y su motivo, para quien administra (lleve costos o no).
 		dox_pos_can_see_losses() ? array( 'loss' => dox_pos_order_loss( $order ), 'loss_note' => (string) $order->get_meta( '_dox_pos_loss_note' ) ) : array()
 	);
+	return dox_pos_app_enabled() ? dox_pos_app_restore_confirm( $out ) : $out;
 }
 
 /**

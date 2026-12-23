@@ -21,13 +21,21 @@ function dox_pos_rest_locale( $result, $server, $request ) {
 	if ( 0 !== strpos( (string) $request->get_route(), '/dox-pos/v1' ) ) {
 		return $result;
 	}
-	if ( ! function_exists( 'dox_pos_force_locale' ) ) {
-		return $result;
-	}
-	$wanted = sanitize_text_field( (string) $request->get_header( 'X-Dox-Locale' ) );
-	$target = '' !== $wanted && dox_pos_is_allowed_locale( $wanted ) ? $wanted : dox_pos_register_locale();
-	dox_pos_force_locale( $target );
+	dox_pos_rest_set_locale( (string) $request->get_header( 'X-Dox-Locale' ) );
 	return $result;
+}
+
+/**
+ * Fija el idioma que pide la caja en X-Dox-Locale o, si no es de esta tienda, el suyo.
+ *
+ * @param string $wanted Lo que llegó en la cabecera.
+ */
+function dox_pos_rest_set_locale( $wanted ) {
+	if ( ! function_exists( 'dox_pos_force_locale' ) ) {
+		return;
+	}
+	$wanted = sanitize_text_field( $wanted );
+	dox_pos_force_locale( '' !== $wanted && dox_pos_is_allowed_locale( $wanted ) ? $wanted : dox_pos_register_locale() );
 }
 
 /**
