@@ -31,7 +31,10 @@ add_filter( 'woocommerce_product_variation_get_stock_status', function ( \$st, \
 }, 99, 2 );
 PHP
 
-# 45 productos con su talla en existencia marcada como agotada, y la pasada encolada.
+# 45 productos con su talla en existencia marcada como agotada, y la pasada encolada. La tienda puede traer otros
+# productos que la pasada también revisa y que corren los lotes: se cuentan aquí, talla por talla, para saber en qué
+# lote cae cada uno de los 45. Devuelve, para el caso pedido, el producto que mata, cuántos de los 45 van en su lote
+# desde él, su lote y cuántos lotes hay.
 cat > "$D/make.php" <<'PHP'
 <?php
 global $wpdb;
@@ -60,7 +63,34 @@ foreach ( $ids as $pid ) {
 remove_action( 'shutdown', 'dox_pos_stock_flush', 20 );
 as_unschedule_all_actions( DOX_POS_STOCK_FIX_HOOK );
 dox_pos_stock_fix_start();
-echo implode( ' ', $ids ), "\n";
+$ids = array_map( 'intval', $ids );
+$all = array();
+foreach ( $wpdb->get_results( "SELECT ID, post_parent FROM {$wpdb->posts} WHERE post_type = 'product_variation' AND post_parent > 0" ) as $v ) {
+	$pid = (int) $v->post_parent;
+	$in  = 'instock' === get_post_meta( $v->ID, '_stock_status', true ) || ( 'yes' === get_post_meta( $pid, '_manage_stock', true ) && 'instock' === get_post_meta( $pid, '_stock_status', true ) );
+	if ( 'yes' === get_post_meta( $v->ID, DOX_POS_REAL_SIZE_META, true ) || ( $in && has_term( 'outofstock', 'product_visibility', (int) $v->ID ) ) ) {
+		$all[ $pid ] = $pid;
+	}
+}
+sort( $all );
+$lots = array_chunk( $all, 20 );
+$lot  = array();
+foreach ( $lots as $n => $chunk ) {
+	foreach ( $chunk as $pid ) {
+		$lot[ $pid ] = $n;
+	}
+}
+// "middle": uno que no esté en el último lote. "last": uno del último, sin ser el primero si se puede.
+$last = count( $lots ) - 1;
+$want = 'last' === $args[0] ? array( 43, 44 ) : array( 25, 24 );
+$kill = $ids[ $want[0] ];
+foreach ( array_reverse( $want ) as $n ) {
+	if ( ( 'last' === $args[0] ) === ( $lot[ $ids[ $n ] ] === $last ) ) {
+		$kill = $ids[ $n ];
+	}
+}
+$left = count( array_filter( $ids, fn( $id ) => $id >= $kill && $lot[ $id ] === $lot[ $kill ] ) );
+echo $kill, ' ', $left, ' ', $lot[ $kill ] + 1, ' ', count( $lots ), "\n";
 PHP
 cat > "$D/state.php" <<'PHP'
 <?php
@@ -75,12 +105,12 @@ echo get_option( DOX_POS_STOCK_FIX_OPTION ), ' ', $bad, "\n";
 PHP
 
 fail=0
-for case in "25 once" "25 always" "43 once" "43 always"; do
-	read -r n mode <<< "$case"
-	ids=($($WP eval-file "$D/make.php" 2>/dev/null | tail -1))
+for case in "middle once" "middle always" "last once" "last always"; do
+	read -r where mode <<< "$case"
+	read -r id left lot lots <<< "$($WP eval-file "$D/make.php" "$where" 2>/dev/null | tail -1)"
 	: > "$D/kills.log"
-	echo "${ids[$n]} $mode" > "$D/kill.txt"
-	for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+	echo "$id $mode" > "$D/kill.txt"
+	for (( i = 0; i < lots + 9; i++ )); do
 		$WP transient delete dox_pos_stock_terms_retry >/dev/null 2>&1 # Como si hubiera pasado una hora.
 		$WP action-scheduler run --hooks=dox_pos_stock_terms_batch --batch-size=1 --batches=1 --force >/dev/null 2>&1
 		read -r state bad <<< "$($WP eval-file "$D/state.php" 2>/dev/null | tail -1)"
@@ -89,9 +119,9 @@ for case in "25 once" "25 always" "43 once" "43 always"; do
 	kills=$(wc -l < "$D/kills.log" | tr -d ' ')
 	rm -f "$D/kill.txt"
 	# Una vez: todo corregido. Siempre: tres intentos, se cierra y solo queda lo de ese lote desde el que mata.
-	if [ "$mode" = once ]; then want_kills=1; want_bad=0; else want_kills=3; want_bad=$(( n < 40 ? 40 - n : 45 - n )); fi
+	if [ "$mode" = once ]; then want_kills=1; want_bad=0; else want_kills=3; want_bad=$left; fi
 	if [ "$state" = 1 ] && [ "$kills" = "$want_kills" ] && [ "$bad" = "$want_bad" ]; then r=OK; else r=FAIL; fail=1; fi
-	echo "  [$r] producto $n, muere $mode: estado $state, cortes $kills, sin corregir $bad"
+	echo "  [$r] lote $lot de $lots, muere $mode: estado $state, cortes $kills, sin corregir $bad (se esperaban $want_bad)"
 done
 $WP post delete $($WP eval 'global $wpdb; echo implode( " ", $wpdb->get_col( "SELECT ID FROM {$wpdb->posts} WHERE post_title LIKE \"pasada cortada %\"" ) );' 2>/dev/null) --force >/dev/null 2>&1
 exit $fail
