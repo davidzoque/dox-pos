@@ -1550,10 +1550,11 @@ function dox_pos_order_action( $id, $action, $extra = array() ) {
 				}
 				break;
 			case 'restore':
-				if ( isset( $extra['ref'] ) && ! is_string( $extra['ref'] ) ) {
+				// La caja web no la manda; las apps mandan un UUID. Se guarda en el pedido: corta y sin nada raro.
+				if ( isset( $extra['ref'] ) && ( ! is_string( $extra['ref'] ) || ! preg_match( '/^[A-Za-z0-9._-]{1,64}$/D', $extra['ref'] ) ) ) {
 					return dox_pos_app_bad_value( 'ref' );
 				}
-				$warn = dox_pos_restore_order( $order, sanitize_text_field( $extra['ref'] ?? '' ) );
+				$warn = dox_pos_restore_order( $order, $extra['ref'] ?? '' );
 				if ( is_wp_error( $warn ) ) {
 					return $warn;
 				}

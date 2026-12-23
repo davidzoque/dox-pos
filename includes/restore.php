@@ -20,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 const DOX_POS_CANCELLED_META = '_dox_pos_cancelled'; // En el pedido: de qué estado se canceló, cuándo y si había descontado {status, at, reduced, guess}.
 const DOX_POS_RESTORED_META  = '_dox_pos_restored'; // En el pedido: a qué estado lo devolvió la última restauración {status, reduced, guess}, mientras nadie lo cambie.
-const DOX_POS_RESTORE_REFS   = '_dox_pos_restore_refs'; // En el pedido: los envíos de la app que ya lo restauraron. No se borra: un reintento puede llegar tarde.
+const DOX_POS_RESTORE_REFS   = '_dox_pos_restore_refs'; // En el pedido: los envíos de la app que ya lo restauraron (las últimas 20). No se borra: un reintento puede llegar tarde.
 
 /* =====================================================================
  * El candado por pedido
@@ -730,7 +730,7 @@ function dox_pos_restore_order_locked( $order, $ref = '' ) {
 	$order->delete_meta_data( DOX_POS_CANCELLED_META );
 	$order->update_meta_data( DOX_POS_RESTORED_META, array( 'status' => $plan['status'], 'reduced' => $plan['reduced'], 'guess' => false ) ); // Ya es su estado de verdad.
 	if ( '' !== $ref ) { // Con el estado, en el mismo guardado: o quedan los dos o ninguno.
-		$order->update_meta_data( DOX_POS_RESTORE_REFS, array_merge( array_filter( (array) $order->get_meta( DOX_POS_RESTORE_REFS ) ), array( $ref ) ) );
+		$order->update_meta_data( DOX_POS_RESTORE_REFS, array_slice( array_merge( array_filter( (array) $order->get_meta( DOX_POS_RESTORE_REFS ) ), array( $ref ) ), -20 ) );
 	}
 	dox_pos_order_set_status_quietly( $order, $plan['status'] );
 	if ( 'pending' !== $plan['status'] ) {

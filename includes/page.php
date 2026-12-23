@@ -183,25 +183,42 @@ function &dox_pos_locale_pin_state() {
 		'pinned'   => '',
 		'cb'       => null,
 		'switched' => 0,
+		'texts'    => null, // Los textos de Dox POS que se cargaron aquí: array( idioma, lo que quedó en $l10n ).
 	);
 	return $state;
 }
 
 function dox_pos_reload_textdomain( $target ) {
 	unload_textdomain( 'dox-pos', true );
-	$loaded = false;
 	if ( '' !== $target && 0 !== strpos( $target, 'en_' ) ) {
-		$official = WP_LANG_DIR . '/plugins/dox-pos-' . $target . '.mo';
-		if ( is_readable( $official ) || is_readable( substr( $official, 0, -3 ) . '.l10n.php' ) ) {
-			$loaded = load_textdomain( 'dox-pos', $official, $target );
-		}
-		if ( ! $loaded ) {
-			$local = DOX_POS_PATH . 'languages/dox-pos-' . $target . '.mo';
-			if ( is_readable( $local ) || is_readable( substr( $local, 0, -3 ) . '.l10n.php' ) ) {
-				load_textdomain( 'dox-pos', $local, $target );
+		// Primero el paquete oficial y luego el del plugin: WordPress se queda con la primera traducción que
+		// encuentra, así que el oficial manda y el del plugin completa lo que a un paquete viejo le falte.
+		foreach ( array( WP_LANG_DIR . '/plugins/', DOX_POS_PATH . 'languages/' ) as $dir ) {
+			$mo = $dir . 'dox-pos-' . $target . '.mo';
+			if ( is_readable( $mo ) || is_readable( substr( $mo, 0, -3 ) . '.l10n.php' ) ) {
+				load_textdomain( 'dox-pos', $mo, $target );
 			}
 		}
 	}
+	$state          = &dox_pos_locale_pin_state();
+	$state['texts'] = array( $target, $GLOBALS['l10n']['dox-pos'] ?? null );
+}
+
+/**
+ * ¿Siguen puestos los textos que se cargaron para este idioma? No basta con que haya algo cargado: puede ser
+ * el NOOP_Translations de WordPress (no tradujo nada) o el paquete oficial solo, sin lo que completa el del plugin.
+ *
+ * @param string $target Locale destino.
+ * @return bool
+ */
+function dox_pos_textdomain_ready( $target ) {
+	$state = &dox_pos_locale_pin_state();
+	if ( ! $state['texts'] || $state['texts'][0] !== $target ) {
+		return false;
+	}
+	$now = $GLOBALS['l10n']['dox-pos'] ?? null;
+	// Sin nada que cargar (inglés, o un idioma sin traducción), el NOOP que pone WordPress da lo mismo.
+	return $now === $state['texts'][1] || ( null === $state['texts'][1] && $now instanceof NOOP_Translations );
 }
 
 function dox_pos_force_locale( $target ) {
@@ -237,11 +254,33 @@ function dox_pos_force_locale( $target ) {
 	dox_pos_patch_spanish_wp_locale();
 	// Recargamos los textos de Dox POS para el idioma destino (también al volver a en_US sin paquete core .mo).
 	$changed = ( $target !== $prev ) || ( '' !== $was_pinned && $target !== $was_pinned );
-	if ( $changed || empty( $GLOBALS['l10n']['dox-pos'] ) ) {
+	if ( $changed || ! dox_pos_textdomain_ready( $target ) ) {
 		dox_pos_reload_textdomain( $target );
 	}
 	do_action( 'dox_pos_locale_switched', $target );
+	// El Pro suma sus textos en ese gancho: lo que quede es lo bueno, para no recargar en la próxima llamada.
+	if ( $state['texts'] && $state['texts'][0] === $target ) {
+		$state['texts'][1] = $GLOBALS['l10n']['dox-pos'] ?? null;
+	}
 	return determine_locale();
+}
+
+/**
+ * Con el idioma fijado, el switch_to_locale( get_locale() ) de WooCommerce (antes de cada correo al cliente) no
+ * apila nada, porque ya es el activo, pero su restore_previous_locale() sí desapila: se lleva el cambio de
+ * dox_pos_force_locale() y los meses y los días vuelven al idioma del sitio. Si eso pasa, se vuelve a poner.
+ *
+ * @param string $locale   El idioma que quedó.
+ * @param string $previous El que se quitó.
+ */
+add_action( 'restore_previous_locale', 'dox_pos_repin_locale', 10, 2 );
+function dox_pos_repin_locale( $locale, $previous ) {
+	$state = &dox_pos_locale_pin_state();
+	if ( '' === $state['pinned'] || $previous !== $state['pinned'] || $state['switched'] < 1 ) {
+		return;
+	}
+	$state['switched']--; // Ese cambio ya no está en la pila.
+	dox_pos_force_locale( $state['pinned'] );
 }
 
 /**
