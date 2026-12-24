@@ -1147,22 +1147,24 @@ function dox_pos_app_report_dates( $period, $from = '', $to = '', $today = null 
 }
 
 /**
- * Lo vendido en un día hasta una hora de reloj, con la regla de dox_pos_history_sales().
+ * Lo vendido entre dos días, sin repartos ni ganancia: basta para comparar y no carga de más en tiendas con muchos
+ * pedidos. Con $clock, solo lo vendido hasta esa hora de cada día.
  *
- * @param string $day   AAAA-MM-DD.
- * @param string $clock HH:MM:SS.
+ * @param string $from  AAAA-MM-DD.
+ * @param string $to    AAAA-MM-DD.
+ * @param string $clock HH:MM:SS, o vacío para el día entero.
  * @return array{sold:float,orders:int}
  */
-function dox_pos_app_sold_until( $day, $clock ) {
+function dox_pos_app_sold_until( $from, $to, $clock = '' ) {
 	$sum = array(
 		'sold'   => 0.0,
 		'orders' => 0,
 	);
 	dox_pos_history_each_order(
-		dox_pos_history_order_ids( dox_pos_history_range( $day, $day ), 0, DOX_POS_SOLD ),
+		dox_pos_history_order_ids( dox_pos_history_range( $from, $to ), 0, DOX_POS_SOLD ),
 		function ( $o ) use ( $clock, &$sum ) {
-			$at = dox_pos_order_sale_date( $o );
-			if ( $at && $at->date_i18n( 'H:i:s' ) <= $clock ) {
+			$at = '' === $clock ? null : dox_pos_order_sale_date( $o );
+			if ( '' === $clock || ( $at && $at->date_i18n( 'H:i:s' ) <= $clock ) ) {
 				$sum['sold'] += round( (float) $o->get_total() - (float) $o->get_total_refunded(), 2 );
 				++$sum['orders'];
 			}
@@ -1187,15 +1189,8 @@ function dox_pos_app_reports( $period, $from = '', $to = '' ) {
 	$sales    = dox_pos_history_sales( $dates['from'], $dates['to'], 0, 0, false );
 	$totals   = $sales['totals'];
 	$currency = strtoupper( dox_pos_report_currency() ? dox_pos_report_currency() : dox_pos_currency() );
-	if ( 'today' === $dates['period'] ) {
-		$before = dox_pos_app_sold_until( $dates['prev_from'], wp_date( 'H:i:s' ) ); // Como en el Inicio: ayer a esta misma hora.
-	} else {
-		$prev   = dox_pos_history_sales( $dates['prev_from'], $dates['prev_to'], 0, 0, false )['totals'];
-		$before = array(
-			'sold'   => $prev['sold'],
-			'orders' => $prev['orders'],
-		);
-	}
+	// Como en el Inicio, hoy va contra ayer a esta misma hora. Lo demás, contra días enteros.
+	$before = dox_pos_app_sold_until( $dates['prev_from'], $dates['prev_to'], 'today' === $dates['period'] ? wp_date( 'H:i:s' ) : '' );
 
 	// La gráfica: cada día, o cada mes si son muchos. Lo que no vendió va en cero, para no saltarse huecos.
 	$tz      = wp_timezone();
