@@ -1274,7 +1274,8 @@ function dox_pos_reserve_stock_try( $order, $lines ) {
  * @return string
  */
 function dox_pos_reserved_until_reduced( $query ) {
-	return preg_replace( '/((?:posts\.post_|orders\.)status) IN \([^)]*\)/', "( $0 OR $1 NOT IN ( 'wc-cancelled', 'wc-refunded', 'wc-failed', 'trash', 'auto-draft' ) )", (string) $query, 1 );
+	$out = preg_replace( '/((?:posts\.post_|orders\.)status) IN \([^)]*\)/', "( $0 OR $1 NOT IN ( 'wc-cancelled', 'wc-refunded', 'wc-failed', 'trash', 'auto-draft' ) )", (string) $query, 1 );
+	return is_string( $out ) ? $out : (string) $query; // Sin consulta, WooCommerce no dejaría reservar nada.
 }
 
 /**
