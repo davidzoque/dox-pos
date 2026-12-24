@@ -2,6 +2,10 @@
 
 Every version, newest first. The readme on WordPress.org shows only the recent ones.
 
+= 0.76.1 =
+* New: if your store has two or more languages in Polylang, Sell asks which language to write to the customer in. The emails sent from the register, the shipping notice and the WhatsApp message for that order go out in it.
+* Fix: the shipping notice and the WhatsApp message now use the language of the order when the store keeps it.
+
 = 0.76.0 =
 * New: split the payment in Sell. A paid sale can come in through two or more payment methods, for example part by bank transfer and part by card. With two methods, you write one amount and the other fills in on its own. If the amounts do not add up to the total, the register says so and does not record the sale. It is for paid sales, not for layaways.
 * New: the order, "Collected today" and the reports show how much came in through each payment method. Sales split at the Counter also show separated by method in the sales report now.

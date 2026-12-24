@@ -779,6 +779,11 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	$order->update_meta_data( '_dox_pos_channel', $channel );
 	$order->update_meta_data( '_dox_pos_seller', $user->ID );
 	$order->update_meta_data( '_dox_pos_seller_name', $user->display_name );
+	// El idioma de la clienta, si la tienda tiene varios: antes de los correos, que salen al cambiar el estado.
+	$lang = is_string( $cust['lang'] ?? null ) ? $cust['lang'] : '';
+	if ( '' !== $lang && in_array( $lang, wp_list_pluck( dox_pos_customer_languages(), 'locale' ), true ) ) {
+		$order->update_meta_data( '_dox_pos_lang', $lang );
+	}
 	if ( $ref ) {
 		$order->update_meta_data( '_dox_pos_ref', $ref );
 	}
@@ -2343,6 +2348,10 @@ function dox_pos_order_response( $order, $hold ) {
  * ajuste, con sus comodines, y al final lo de "cómo pagar por fuera del link".
  */
 function dox_pos_hold_message( $order ) {
+	return dox_pos_in_order_language( $order, 'dox_pos_write_hold_message' );
+}
+
+function dox_pos_write_hold_message( $order ) {
 	$items = array();
 	foreach ( $order->get_items() as $item ) {
 		$items[] = $item->get_name() . ( $item->get_quantity() > 1 ? ' ×' . $item->get_quantity() : '' );
@@ -2464,6 +2473,10 @@ function dox_pos_state_name( $code ) {
  * Una línea cuyo dato quedó vacío ("Guía:") se quita sola.
  */
 function dox_pos_ship_message( $order ) {
+	return dox_pos_in_order_language( $order, 'dox_pos_write_ship_message' );
+}
+
+function dox_pos_write_ship_message( $order ) {
 	$items = array();
 	foreach ( $order->get_items() as $item ) {
 		$items[] = $item->get_name() . ( $item->get_quantity() > 1 ? ' ×' . $item->get_quantity() : '' );

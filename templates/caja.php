@@ -94,6 +94,9 @@ dox_pos_enqueue_caja( $cfg );
 							</div>
 							<div class="field mt"><label for="f-mail"><?php esc_html_e( 'Email', 'dox-pos' ); ?></label><input id="f-mail" type="email" inputmode="email" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="100"></div>
 							<div class="cli-auto" id="f-cliente-auto" hidden></div>
+							<?php if ( $cfg['customer_langs'] ) : // La tienda tiene varios idiomas: en cuál se le escribe a esta clienta. ?>
+							<div class="field mt"><span class="lbl" id="f-lang-t"><?php esc_html_e( 'Emails and messages in', 'dox-pos' ); ?></span><div class="chips" id="f-lang" role="group" aria-labelledby="f-lang-t"></div></div>
+							<?php endif; ?>
 							<div class="g2 mt">
 								<div class="field"><label for="f-dep"><?php echo esc_html( $cfg['state_label'] ); ?></label><select id="f-dep"></select></div>
 								<div class="field"><label for="f-ciu"><?php esc_html_e( 'City', 'dox-pos' ); ?></label><input id="f-ciu" list="ciudades" autocomplete="off"><datalist id="ciudades"></datalist></div>

@@ -137,17 +137,82 @@ function dox_pos_site_locale() {
 }
 
 /**
- * El idioma de un correo a la clienta: el del pedido en Polylang si lo tiene, o el principal de Polylang. Va antes
+ * Los idiomas en que se le puede escribir a la clienta: los de Polylang si hay dos o más. Con uno solo no hay nada que elegir.
+ *
+ * @return array [{locale, name}], con el de la tienda primero.
+ */
+function dox_pos_customer_languages() {
+	if ( ! function_exists( 'pll_languages_list' ) ) {
+		return array();
+	}
+	$locales = array_values( (array) pll_languages_list( array( 'fields' => 'locale' ) ) );
+	$names   = array_values( (array) pll_languages_list( array( 'fields' => 'name' ) ) );
+	$main    = dox_pos_polylang_locale();
+	$out     = array();
+	foreach ( $locales as $i => $locale ) {
+		$one = array( 'locale' => (string) $locale, 'name' => (string) ( $names[ $i ] ?? $locale ) );
+		if ( $locale === $main ) {
+			array_unshift( $out, $one );
+		} else {
+			$out[] = $one;
+		}
+	}
+	return count( $out ) > 1 ? $out : array();
+}
+
+/**
+ * El idioma de la clienta de un pedido, si se sabe: el que se eligió en la caja o el del pedido en Polylang.
+ *
+ * @param WC_Abstract_Order|int $order El pedido o su número.
+ * @return string Código de locale, o '' si nadie lo dijo.
+ */
+function dox_pos_order_language( $order ) {
+	$order = is_object( $order ) ? $order : ( $order ? wc_get_order( $order ) : null );
+	if ( ! $order instanceof WC_Abstract_Order ) {
+		return '';
+	}
+	$loc = trim( (string) $order->get_meta( '_dox_pos_lang' ) );
+	if ( '' === $loc && function_exists( 'pll_get_post_language' ) ) {
+		$loc = trim( (string) pll_get_post_language( $order->get_id(), 'locale' ) );
+	}
+	/**
+	 * El idioma en que se le escribe a la clienta de este pedido, para la tienda que lo guarda por su cuenta.
+	 *
+	 * @param string            $loc   Código de locale (en_US, es_CO), o '' para el de la tienda.
+	 * @param WC_Abstract_Order $order El pedido.
+	 */
+	return trim( (string) apply_filters( 'dox_pos_order_language', $loc, $order ) );
+}
+
+/**
+ * Arma un texto para la clienta (el mensaje de WhatsApp) en su idioma. Si no se sabe cuál es, en el de la pantalla.
+ *
+ * @param WC_Abstract_Order $order El pedido.
+ * @param callable          $write Quien lo arma; recibe el pedido.
+ * @return string
+ */
+function dox_pos_in_order_language( $order, $write ) {
+	$loc = dox_pos_order_language( $order );
+	if ( '' === $loc || determine_locale() === $loc ) {
+		return $write( $order );
+	}
+	dox_pos_mail_locale_start( $order->get_id() );
+	try {
+		return $write( $order );
+	} finally {
+		dox_pos_mail_locale_end();
+	}
+}
+
+/**
+ * El idioma de un correo a la clienta: el del pedido si se sabe, o el principal de Polylang. Va antes
  * que WPLANG porque hay tiendas con el escritorio en inglés (WPLANG en_US) que venden en español.
  *
  * @param int $order_id El pedido, o 0.
  * @return string
  */
 function dox_pos_customer_locale( $order_id = 0 ) {
-	$loc = '';
-	if ( $order_id && function_exists( 'pll_get_post_language' ) && wc_get_order( $order_id ) instanceof WC_Abstract_Order ) {
-		$loc = trim( (string) pll_get_post_language( $order_id, 'locale' ) );
-	}
+	$loc = dox_pos_order_language( $order_id );
 	$loc = '' !== $loc ? $loc : dox_pos_polylang_locale();
 	return '' !== $loc ? $loc : dox_pos_site_locale();
 }
@@ -924,6 +989,7 @@ function dox_pos_js_config() {
 		'default_payment' => dox_pos_default_payment(),
 		'carriers'        => dox_pos_carriers(),                            // [{name, url}] para el modal de envío.
 		'ship_email'      => dox_pos_ship_email_on(),                       // ¿Se le manda correo a la clienta al marcar enviado?
+		'customer_langs'  => dox_pos_customer_languages(),                  // [{locale, name}] si la tienda tiene dos o más idiomas: en cuál se le escribe a la clienta.
 		'messaging'       => dox_pos_messaging(),                           // "whatsapp" o "sms": por dónde se le escribe a la clienta.
 		'messaging_name'  => dox_pos_messaging_name(),                      // Cómo se llama en los botones ("WhatsApp" o "Text message").
 		'state_label'     => dox_pos_state_label(),

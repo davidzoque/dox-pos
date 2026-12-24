@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 0.76.0
+Stable tag: 0.76.1
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -122,6 +122,10 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 == Changelog ==
 
+= 0.76.1 =
+* New: if your store has two or more languages in Polylang, Sell asks which language to write to the customer in. The emails sent from the register, the shipping notice and the WhatsApp message for that order go out in it.
+* Fix: the shipping notice and the WhatsApp message now use the language of the order when the store keeps it.
+
 = 0.76.0 =
 * New: split the payment in Sell. A paid sale can come in through two or more payment methods, for example part by bank transfer and part by card. With two methods, you write one amount and the other fills in on its own. If the amounts do not add up to the total, the register says so and does not record the sale. It is for paid sales, not for layaways.
 * New: the order, "Collected today" and the reports show how much came in through each payment method. Sales split at the Counter also show separated by method in the sales report now.
@@ -164,10 +168,5 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 = 0.73.0 =
 * Changed: the Plugins screen now lists the plugin as "Dox POS for WooCommerce", the same name it has on WordPress.org.
 * Under the hood: groundwork for connecting phones to the register. It is switched off by default and nothing changes in the register.
-
-= 0.72.0 =
-* Improved: turning off "Published in the store" now saves the product as a draft in WooCommerce instead of private, which is the signal Meta for WooCommerce uses to also remove it from its catalog and ads. The register still shows it as Hidden.
-* Note: products that were already hidden as private do not change. To take them out of Meta, publish them and hide them again.
-* Dox POS Pro users: update both together (this version and Dox POS Pro 0.45.0). On a store in several languages, hiding keeps using private until the Pro is updated.
 
 Full changelog: https://help.doxstudio.com/dox-pos-changelog/

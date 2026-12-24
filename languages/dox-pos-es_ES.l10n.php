@@ -577,6 +577,7 @@ return array(
 		'Ella dress · M · Pink' => 'Vestido Ella · M · Rosado',
 		'Email' => 'Correo',
 		'Email the customer when marking as shipped' => 'Correo a la clienta al marcar enviado',
+		'Emails and messages in' => 'Correos y mensajes en',
 		'Empty' => 'Vaciar',
 		'Empty all' => 'Vaciar todo',
 		'Empty all? The %d unit you added is removed. The stock does not change.' . "\0" . 'Empty all? The %d units you added are removed. The stock does not change.' => '¿Vaciar todo? Se quita la %d unidad que añadiste. El inventario no cambia.' . "\0" . '¿Vaciar todo? Se quitan las %d unidades que añadiste. El inventario no cambia.',

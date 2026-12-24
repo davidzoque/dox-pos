@@ -28,6 +28,7 @@
 	};
 
 	// Los canales y las formas de pago vienen de los ajustes (WooCommerce > Dox POS).
+	const IDIOMAS = cfg.customer_langs || []; // Los de la tienda, si tiene dos o más.
 	const CANALES = (cfg.channels && cfg.channels.length) ? cfg.channels : [{ name: "WhatsApp", pickup: false }];
 	const PAGOS = (cfg.payments && cfg.payments.length) ? cfg.payments.map((p) => [p.key, p.title]) : [["transferencia", __("Bank transfer", "dox-pos")]];
 	const pagoInicial = PAGOS.some((p) => p[0] === cfg.default_payment) ? cfg.default_payment : PAGOS[0][0];
@@ -110,6 +111,7 @@
 		tab: "vender",
 		pane: "buscar",
 		canal: CANALES[0].name,
+		lang: IDIOMAS.length ? IDIOMAS[0].locale : "", // En qué idioma se le escribe a la clienta.
 		pago: pagoInicial,
 		partes: null,                             // el pago repartido: [{key, v, m}] (m: escrito a mano; el que no, se completa solo). null: una sola forma de pago
 		lineas: [],                               // el pedido: [{vid, n}]
@@ -1981,6 +1983,7 @@
 			payload.ref = uuid();
 			st.refVenta = [huella, payload.ref];
 		}
+		if (IDIOMAS.length) payload.customer.lang = st.lang; // Fuera de la huella: un reintento tras actualizar la caja no puede salir como otra venta.
 		// Guardamos st.refVenta en el borrador antes de enviar: si el celular recarga en medio de la petición,
 		// un reintento del mismo pedido usa la misma referencia y el servidor devuelve el pedido ya creado sin duplicar.
 		guardarBorradorVenta();
@@ -2053,6 +2056,7 @@
 		st.taxPend = false;
 		st.clienteAuto = null;
 		pintarClienteAuto();
+		ponerIdioma("");
 		saldoPedido = "";
 		st.rate = null;
 		st.rates = [];
@@ -2888,6 +2892,7 @@
 				abono: st.abono,
 				vars: snapshotVars(st.lineas),
 				canal: st.canal,
+				lang: st.lang,
 				pago: st.pago,
 				partes: st.partes,
 				rate: st.rate ? { id: st.rate.id, method_id: st.rate.method_id, instance_id: st.rate.instance_id } : null,
@@ -2920,6 +2925,7 @@
 			st.abono = b.abono || null;
 			if (Array.isArray(b.refVenta) && b.refVenta.length === 2) st.refVenta = b.refVenta;
 			if (b.canal && CANALES.some((c) => c.name === b.canal)) st.canal = b.canal;
+			ponerIdioma(b.lang);
 			if (b.pago && PAGOS.some((x) => x[0] === b.pago)) st.pago = b.pago;
 			st.partes = partesGuardadas(b.partes);
 			pintarChips();
@@ -3016,6 +3022,7 @@
 			st.libres = (p.free || []).map((f) => ({ name: f.name || "", price: +f.price || 0, n: f.qty || 1, image: f.image || 0, url: f.url || "" }));
 			st.abono = p.deposit && +p.deposit.amount > 0 ? { name: p.deposit.name || "", amount: +p.deposit.amount } : null;
 			if (p.channel && CANALES.some((c) => c.name === p.channel)) st.canal = p.channel;
+			ponerIdioma(p.customer && p.customer.lang);
 			if (p.payment && PAGOS.some((x) => x[0] === p.payment)) st.pago = p.payment;
 			st.partes = partesGuardadas((p.payments || []).map((x) => ({ key: x.key, v: +x.amount || 0, m: true })));
 			const cu = p.customer || {};
@@ -3228,6 +3235,7 @@
 	};
 	const iconoChip = (k) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICONO_CHIP[k] || ICONO_CHIP.otro) + "</svg>";
 	function pintarChips() {
+		pintarIdioma();
 		chips($("#f-canal"), CANALES.map((c) => c.name), st.canal, (x) => { st.canal = x; pintarChips(); pintarSum(); pintarEnvio(); programarEnvio(); programarBorradorVenta(); });
 		if (st.partes) chips($("#f-pago"), PAGOS_YA, st.partes.map((p) => p.key), alternarParte);
 		else chips($("#f-pago"), PAGOS, st.pago, (x) => { st.pago = x; pintarChips(); programarBorradorVenta(); });
@@ -3240,6 +3248,15 @@
 			programarBorradorVenta();
 		};
 		pintarPartes();
+	}
+	// El idioma de la clienta: uno de los de la tienda, o el principal.
+	function ponerIdioma(x) {
+		if (!IDIOMAS.length) return;
+		st.lang = IDIOMAS.some((i) => i.locale === x) ? x : IDIOMAS[0].locale;
+		pintarIdioma();
+	}
+	function pintarIdioma() {
+		if ($("#f-lang")) chips($("#f-lang"), IDIOMAS.map((x) => [x.locale, x.name]), st.lang, (x) => { ponerIdioma(x); programarBorradorVenta(); });
 	}
 	// ---------- el pago repartido (parte en Nequi y parte en Daviplata) ----------
 	function alternarParte(k) {
