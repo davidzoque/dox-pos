@@ -63,8 +63,8 @@ Google privacy: https://policies.google.com/privacy
 **Sale alerts on connected phones** (only with the phone app connection, which is off by default) use a relay run by Dox Studio at **api.doxstudio.com**, which hands the alert to Apple's push notification service. Nothing is sent until someone turns sale alerts on in the app on their phone.
 
 * When someone turns them on: the store sends its address to api.doxstudio.com, which calls back to the store to hand it a key. The phone sends api.doxstudio.com its push token, its language and a random id of the phone's connection.
-* When an order is paid, when a cash on delivery order comes in, when a website order is waiting for payment, and when you ask for a test alert: the store sends the store name, the order number, the amount, the currency, the type of alert and the random ids of the phones to notify. No customer name, phone, address or products are sent.
-* When a phone is disconnected or its alerts are turned off, and when the plugin is deactivated or deleted: the store asks the relay to delete that phone.
+* When an order is paid, when a cash on delivery order comes in, when a website order is waiting for payment, and when you ask for a test alert: the store sends the store name, the order number, the amount, the currency (or how many sales, when several are paid at once), the type of alert and the random ids of the phones to notify. No customer name, phone, address or products are sent.
+* When a phone is disconnected or its alerts are turned off, and when the plugin is deactivated or deleted: the store asks the relay to delete that phone (all of its phones when the plugin goes).
 
 Apple receives the alert text (store name and amount) and the phone's push token. The relay keeps a delivery record (alert id, store, time and result) for 30 days.
 

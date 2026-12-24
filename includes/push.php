@@ -19,8 +19,10 @@ const DOX_POS_PUSH_DB       = '1';
 const DOX_POS_PUSH_SEND     = 'dox_pos_push_send'; // La tarea de Action Scheduler que reintenta.
 const DOX_POS_PUSH_FRESH    = HOUR_IN_SECONDS;     // Un pago más viejo que esto ya no es noticia.
 const DOX_POS_PUSH_LIFE     = DAY_IN_SECONDS;      // Un aviso que no salió en este tiempo se descarta.
-const DOX_POS_PUSH_CAP      = 5;                   // Avisos de pedidos sin pagar (los crea cualquiera desde la web)...
+const DOX_POS_PUSH_CAP      = 5;                   // Avisos de pedidos web sin pagar (los crea cualquiera)...
+const DOX_POS_PUSH_CAP_COD  = 20;                  // ...los de contraentrega, aparte, que son pedidos de verdad...
 const DOX_POS_PUSH_WINDOW   = 10 * MINUTE_IN_SECONDS; // ...cada este rato.
+const DOX_POS_PUSH_BATCH    = 5;                   // Más ventas pagadas que estas en una petición son un solo aviso.
 
 /**
  * La dirección del intermediario. La constante solo sirve para probar en local.
@@ -51,9 +53,21 @@ function dox_pos_push_log( $text ) {
 }
 
 /**
+ * ¿Sirve el alta? Con el secreto rechazado o la tienda en otra dirección (migración, copia) hay que volver a darse
+ * de alta, y los teléfonos tienen que registrarse otra vez.
+ *
+ * @param mixed $store La opción dox_pos_push_store.
+ * @return bool
+ */
+function dox_pos_push_store_ok( $store ) {
+	return ! empty( $store['secret'] ) && empty( $store['stale'] ) && dox_pos_push_home() === $store['url'];
+}
+
+/**
  * Las opciones que se miran en cada petición van en autoload y se leen de ahí, sin consultas aunque no existan.
  *
- * @param string $name dox_pos_push_on (hay algún teléfono con avisos) o dox_pos_push_next (cuándo toca reintentar).
+ * @param string $name dox_pos_push_on (hay algún teléfono con avisos), dox_pos_push_known (hay alguno apuntado) o
+ *                     dox_pos_push_next (cuándo toca reintentar).
  * @return int
  */
 function dox_pos_push_flag( $name ) {
@@ -104,6 +118,8 @@ function dox_pos_push_install() {
 			type varchar(20) NOT NULL,
 			capped tinyint(1) NOT NULL DEFAULT 0,
 			device char(36) NOT NULL DEFAULT '',
+			skip_user bigint(20) unsigned NOT NULL DEFAULT 0,
+			qty int(11) unsigned NOT NULL DEFAULT 0,
 			attempts int(11) NOT NULL DEFAULT 0,
 			next_at bigint(20) unsigned NOT NULL DEFAULT 0,
 			created_at bigint(20) unsigned NOT NULL DEFAULT 0,
@@ -175,13 +191,15 @@ function dox_pos_push_is_on( $uuid ) {
 }
 
 /**
- * Apunta si queda algún teléfono con avisos. Sin ninguno, lo pendiente de avisar ya no tiene a quién.
+ * Apunta si queda algún teléfono con avisos. enabled: 1 encendido, 0 solo pidió el boleto, 2 tiene que registrarse
+ * otra vez (la tienda se dio de alta como otra).
  */
 function dox_pos_push_recount() {
 	global $wpdb;
-	$on = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE enabled = 1', dox_pos_push_devices_table() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-	update_option( 'dox_pos_push_on', $on ? 1 : 0, true );
-	if ( ! $on ) {
+	$count = $wpdb->get_row( $wpdb->prepare( 'SELECT COUNT(*) AS known, COALESCE( SUM( enabled = 1 ), 0 ) AS live FROM %i', dox_pos_push_devices_table() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	update_option( 'dox_pos_push_on', (int) $count->live ? 1 : 0, true );
+	update_option( 'dox_pos_push_known', (int) $count->known ? 1 : 0, true );
+	if ( ! (int) $count->known ) {
 		$wpdb->query( $wpdb->prepare( "DELETE FROM %i WHERE type <> 'drop'", dox_pos_push_queue_table() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	}
 }
@@ -221,7 +239,7 @@ function dox_pos_push_sweep() {
 // app.php avisa cuando corta teléfonos; se mira al terminar, ya escrito todo.
 add_action( 'dox_pos_app_phones_changed', 'dox_pos_push_phones_changed' );
 function dox_pos_push_phones_changed() {
-	if ( dox_pos_push_flag( 'dox_pos_push_on' ) ) {
+	if ( dox_pos_push_flag( 'dox_pos_push_known' ) ) {
 		$GLOBALS['dox_pos_push_sweep'][ get_current_blog_id() ] = true;
 	}
 }
@@ -237,7 +255,8 @@ function dox_pos_push_note( $order_id, $from, $to ) {
 		}
 		$sold = in_array( $to, DOX_POS_SOLD, true ) && ! in_array( $from, DOX_POS_SOLD, true );
 		$held = 'on-hold' === $to && ! in_array( $from, DOX_POS_SOLD, true );
-		if ( ! $sold && ! $held ) {
+		// Sacar un pedido de la papelera no es una venta.
+		if ( 'trash' === $from || ( ! $sold && ! $held ) ) {
 			return;
 		}
 		$key  = get_current_blog_id() . ':' . (int) $order_id;
@@ -247,12 +266,16 @@ function dox_pos_push_note( $order_id, $from, $to ) {
 			'sold'  => false,
 			'held'  => false,
 			'phone' => '',
+			'user'  => 0,
 		);
 		$seen['sold'] = $seen['sold'] || $sold;
 		$seen['held'] = $seen['held'] || $held;
 		// El teléfono que hace la venta ya suena solo. Se apunta ahora: al terminar la petición ya no está.
 		if ( dox_pos_app_phone() ) {
 			$seen['phone'] = (string) $GLOBALS['dox_pos_app_phone']['id'];
+		} elseif ( defined( 'REST_REQUEST' ) && REST_REQUEST && dox_pos_app_is_route( $GLOBALS['wp']->query_vars['rest_route'] ?? '' ) ) {
+			// Vendido en la caja web: quien cobra (con PIN, quien lo puso) no necesita el aviso en su propio teléfono.
+			$seen['user'] = (int) dox_pos_actor_id();
 		}
 		$GLOBALS['dox_pos_push_seen'][ $key ] = $seen;
 	} catch ( Throwable $e ) {
@@ -261,54 +284,120 @@ function dox_pos_push_note( $order_id, $from, $to ) {
 }
 
 /**
- * Con el pedido ya guardado del todo (sus marcas se pueden escribir después del cambio de estado), decide si suena,
- * cómo, y lo deja en la cola.
+ * Lo que hay que cobrarle a la memoria de la venta: lo que entró por una forma de pago más lo que se pagó con saldo o
+ * abonos, sin el abono al saldo que vaya dentro (eso no es una venta).
+ *
+ * @param WC_Order $order El pedido.
+ * @return float
+ */
+function dox_pos_push_amount( $order ) {
+	return round( (float) $order->get_total() + dox_pos_order_credit_used( $order ) - dox_pos_order_deposit( $order ), 3 );
+}
+
+/**
+ * Con el pedido ya guardado del todo (sus marcas se pueden escribir después del cambio de estado), dice si suena y cómo.
  *
  * @param array $seen Lo que apuntó dox_pos_push_note().
+ * @return array|null order, type y web.
  */
-function dox_pos_push_decide( $seen ) {
-	global $wpdb;
-	$store = get_option( 'dox_pos_push_store' );
+function dox_pos_push_classify( $seen ) {
 	$order = wc_get_order( $seen['order'] );
-	if ( empty( $store['id'] ) || ! $order instanceof WC_Order || 'shop_order' !== $order->get_type()
-		|| $order->get_meta( '_dox_pos_demo' ) || $order->get_meta( '_dox_pos_layaway_of' ) ) {
-		return; // Una demostración o un abono no son una venta.
+	if ( ! $order instanceof WC_Order || 'shop_order' !== $order->get_type()
+		|| $order->get_meta( '_dox_pos_demo' ) || $order->get_meta( '_dox_pos_layaway_of' )
+		|| dox_pos_push_amount( $order ) <= 0 ) {
+		return null; // Una demostración, un abono o un pedido sin importe no son una venta.
 	}
-	$web  = 'web' === dox_pos_order_origin( $order );
-	$paid = $order->get_date_paid();
-	$type = '';
+	$web    = 'web' === dox_pos_order_origin( $order );
+	$paid   = $order->get_date_paid();
+	$method = $order->get_payment_method();
+	$type   = '';
 	if ( $seen['sold'] && in_array( $order->get_status(), DOX_POS_SOLD, true ) ) {
-		// Cuenta la fecha de pago y no la de creación: un apartado viejo que se paga hoy suena hoy.
-		if ( $paid && $paid->getTimestamp() < time() - DOX_POS_PUSH_FRESH ) {
-			return;
+		// Cuenta la fecha de pago y no la de creación: un apartado viejo que se paga hoy suena hoy. Sin fecha de pago
+		// solo se sabe cuándo se creó: un pedido viejo que alguien mueve no es una venta de hoy, salvo que sea
+		// contraentrega o transferencia, que justo así es como se dan por vendidas.
+		$made = $paid ? $paid : $order->get_date_created();
+		if ( $made && $made->getTimestamp() < time() - DOX_POS_PUSH_FRESH && ( $paid || ! in_array( $method, array( 'cod', 'bacs', 'dox_pos_transfer' ), true ) ) ) {
+			return null;
 		}
-		$type = 'cod' === $order->get_payment_method() && ! $order->has_status( 'completed' ) ? 'cod' : 'paid';
+		$type = 'cod' === $method && ! $order->has_status( 'completed' ) ? 'cod' : 'paid';
 	} elseif ( $seen['held'] && $web && $order->has_status( 'on-hold' ) && ! $paid ) {
 		$type = 'unpaid';
 	}
-	if ( '' === $type ) {
+	return $type ? array(
+		'order' => $order->get_id(),
+		'type'  => $type,
+		'web'   => $web,
+	) : null;
+}
+
+/**
+ * ¿Hay alguien más a quien avisar, aparte de quien vendió?
+ */
+function dox_pos_push_others( $seen ) {
+	global $wpdb;
+	return (bool) $wpdb->get_var( $wpdb->prepare( 'SELECT 1 FROM %i WHERE enabled = 1 AND app_uuid <> %s AND ( %d = 0 OR user_id <> %d ) LIMIT 1', dox_pos_push_devices_table(), $seen['phone'], $seen['user'], $seen['user'] ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+}
+
+/**
+ * Deja en la cola lo que se vendió en esta petición, en este sitio. Cada pedido va por su cuenta: uno que falle no
+ * calla a los demás.
+ *
+ * @param array[] $list Lo que apuntó dox_pos_push_note().
+ */
+function dox_pos_push_decide( $list ) {
+	$store = get_option( 'dox_pos_push_store' );
+	if ( empty( $store['id'] ) ) {
 		return;
 	}
-	$event = $store['id'] . ':' . $order->get_id() . ':' . $type;
-	// Sin nadie más a quien avisar (solo está el teléfono que vendió) no hay nada que enviar.
-	$others = $wpdb->get_var( $wpdb->prepare( 'SELECT 1 FROM %i WHERE enabled = 1 AND app_uuid <> %s LIMIT 1', dox_pos_push_devices_table(), $seen['phone'] ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-	if ( ! $others ) {
-		return;
+	$found = array();
+	foreach ( $list as $seen ) {
+		try {
+			$one = dox_pos_push_classify( $seen );
+			if ( $one && dox_pos_push_others( $seen ) ) {
+				$found[] = $one + $seen;
+			}
+		} catch ( Throwable $e ) {
+			dox_pos_push_log( $e->getMessage() );
+		}
 	}
-	$capped = 'unpaid' === $type || ( 'cod' === $type && $web );
-	if ( ! $capped ) {
-		dox_pos_push_insert( $event, $order->get_id(), $type, $seen['phone'] );
-		return;
+	// Muchas ventas de golpe (una importación a mano, un cambio en lote): un solo cachín que las cuenta.
+	$paid  = count( array_keys( array_column( $found, 'type' ), 'paid', true ) );
+	$batch = $paid > DOX_POS_PUSH_BATCH;
+	$many  = null;
+	foreach ( $found as $one ) {
+		try {
+			$event = $store['id'] . ':' . $one['order'] . ':' . $one['type'];
+			if ( 'paid' === $one['type'] && $batch ) {
+				dox_pos_push_insert( $event, $one['order'], 'paid', '', array( 'sent_at' => time() ) ); // Apuntada: no suena después.
+				$many = $one;
+			} elseif ( 'unpaid' === $one['type'] || ( 'cod' === $one['type'] && $one['web'] ) ) {
+				dox_pos_push_insert_capped( $store['id'], $event, $one );
+			} else {
+				dox_pos_push_insert( $event, $one['order'], $one['type'], $one['phone'], array( 'skip_user' => $one['user'] ) );
+			}
+		} catch ( Throwable $e ) {
+			dox_pos_push_log( $e->getMessage() );
+		}
 	}
-	// El tope: con candado, para que dos pedidos a la vez no cuenten lo mismo.
+	if ( $many ) {
+		dox_pos_push_insert( $store['id'] . ':manypaid:' . time() . wp_rand( 100, 999 ), 0, 'many_paid', $many['phone'], array( 'skip_user' => $many['user'], 'qty' => $paid ) );
+	}
+}
+
+/**
+ * Los pedidos sin pagar de la web tienen tope. Con candado, para que dos a la vez no cuenten lo mismo.
+ */
+function dox_pos_push_insert_capped( $store_id, $event, $one ) {
+	global $wpdb;
 	$lock = 'dox_pos_push_cap_' . md5( $wpdb->prefix . DB_NAME );
 	$wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 5)', $lock ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	$table = dox_pos_push_queue_table();
 	$since = time() - DOX_POS_PUSH_WINDOW;
-	if ( (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE capped = 1 AND created_at > %d', $table, $since ) ) < DOX_POS_PUSH_CAP ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		dox_pos_push_insert( $event, $order->get_id(), $type, $seen['phone'], 1 );
+	$cap   = 'cod' === $one['type'] ? DOX_POS_PUSH_CAP_COD : DOX_POS_PUSH_CAP;
+	if ( (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE capped = 1 AND type = %s AND created_at > %d', $table, $one['type'], $since ) ) < $cap ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		dox_pos_push_insert( $event, $one['order'], $one['type'], $one['phone'], array( 'capped' => 1, 'skip_user' => $one['user'] ) );
 	} elseif ( ! $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM %i WHERE type = 'many_unpaid' AND created_at > %d LIMIT 1", $table, $since ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		dox_pos_push_insert( $store['id'] . ':many:' . time(), 0, 'many_unpaid', '' );
+		dox_pos_push_insert( $store_id . ':many:' . time(), 0, 'many_unpaid', '' );
 	}
 	$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 }
@@ -318,23 +407,32 @@ function dox_pos_push_decide( $seen ) {
  *
  * @param string $event_id El id del aviso.
  * @param int    $order_id El pedido, o 0.
- * @param string $type     paid, cod, unpaid, many_unpaid o drop (borrar un teléfono en el intermediario).
+ * @param string $type     paid, many_paid, cod, unpaid, many_unpaid o drop (borrar un teléfono en el intermediario).
  * @param string $device   El teléfono que vendió (no se le avisa) o, en drop, el que se borra.
- * @param int    $capped   Cuenta para el tope de pedidos sin pagar.
+ * @param array  $more     capped, skip_user, qty o sent_at.
  */
-function dox_pos_push_insert( $event_id, $order_id, $type, $device, $capped = 0 ) {
+function dox_pos_push_insert( $event_id, $order_id, $type, $device, $more = array() ) {
 	global $wpdb;
+	$more += array(
+		'capped'    => 0,
+		'skip_user' => 0,
+		'qty'       => 0,
+		'sent_at'   => 0,
+	);
 	$wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$wpdb->prepare(
-			'INSERT IGNORE INTO %i (event_id, order_id, type, capped, device, next_at, created_at) VALUES (%s, %d, %s, %d, %s, %d, %d)',
+			'INSERT IGNORE INTO %i (event_id, order_id, type, capped, device, skip_user, qty, next_at, created_at, sent_at) VALUES (%s, %d, %s, %d, %s, %d, %d, %d, %d, %d)',
 			dox_pos_push_queue_table(),
 			$event_id,
 			$order_id,
 			$type,
-			$capped,
+			$more['capped'],
 			$device,
+			$more['skip_user'],
+			$more['qty'],
 			time(),
-			time()
+			time(),
+			$more['sent_at']
 		)
 	);
 	$GLOBALS['dox_pos_push_due'][ get_current_blog_id() ] = true;
@@ -359,30 +457,36 @@ function dox_pos_push_shutdown() {
 		if ( ! dox_pos_app_enabled() ) {
 			return;
 		}
+		$finish = function_exists( 'fastcgi_finish_request' ) ? 'fastcgi_finish_request' : ( function_exists( 'litespeed_finish_request' ) ? 'litespeed_finish_request' : '' );
+		// Primero se responde: nada de lo que sigue lo puede esperar nadie. Con la sesión abierta, la siguiente
+		// petición de ese navegador esperaría por ella.
+		if ( $finish ) {
+			if ( PHP_SESSION_ACTIVE === session_status() ) {
+				session_write_close();
+			}
+			$finish();
+		}
 		foreach ( array_keys( $sweep ) as $blog ) {
 			dox_pos_push_on_blog( $blog, 'dox_pos_push_sweep' );
 		}
+		$sales = array();
 		foreach ( $seen as $one ) {
-			dox_pos_push_on_blog( $one['blog'], fn() => dox_pos_push_decide( $one ) );
+			$sales[ $one['blog'] ][] = $one;
+		}
+		foreach ( $sales as $blog => $list ) {
+			dox_pos_push_on_blog( $blog, fn() => dox_pos_push_decide( $list ) );
 		}
 		$blogs = array_keys( $GLOBALS['dox_pos_push_due'] ?? array() );
 		unset( $GLOBALS['dox_pos_push_due'] );
 		if ( $retry ) {
 			$blogs[] = get_current_blog_id();
 		}
-		if ( ! $blogs ) {
-			return;
-		}
-		$finish = function_exists( 'fastcgi_finish_request' ) ? 'fastcgi_finish_request' : ( function_exists( 'litespeed_finish_request' ) ? 'litespeed_finish_request' : '' );
 		// Sin forma de cerrar la respuesta lo manda Action Scheduler; en una tarea o por consola no hay nadie esperando.
 		if ( ! $finish && ! wp_doing_cron() && 'cli' !== PHP_SAPI ) {
 			foreach ( array_unique( $blogs ) as $blog ) {
 				dox_pos_push_on_blog( $blog, fn() => dox_pos_push_schedule( time() ) );
 			}
 			return;
-		}
-		if ( $finish ) {
-			$finish();
 		}
 		foreach ( array_unique( $blogs ) as $blog ) {
 			dox_pos_push_on_blog( $blog, 'dox_pos_push_flush' );
@@ -429,57 +533,84 @@ function dox_pos_push_schedule( $when ) {
 
 add_action( DOX_POS_PUSH_SEND, 'dox_pos_push_flush' );
 /**
- * Envía lo que está pendiente y ya toca.
+ * Envía lo que está pendiente y ya toca. Un solo proceso a la vez: con el intermediario caído espera uno y no todos.
  */
 function dox_pos_push_flush() {
 	global $wpdb;
 	if ( ! dox_pos_app_enabled() || DOX_POS_PUSH_DB !== (string) get_option( 'dox_pos_push_db', '0' ) ) {
 		return;
 	}
+	$lock = 'dox_pos_push_flush_' . md5( $wpdb->prefix . DB_NAME );
+	if ( ! $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 0)', $lock ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		dox_pos_push_schedule( time() + MINUTE_IN_SECONDS ); // Lo recoge quien está enviando; esto, por si no.
+		return;
+	}
+	$table = dox_pos_push_queue_table();
+	$down  = false;
 	try {
-		$table = dox_pos_push_queue_table();
-		$now   = time();
+		// El reintento queda puesto antes de empezar: si el proceso se corta a la mitad, alguien vuelve.
+		update_option( 'dox_pos_push_next', time() + MINUTE_IN_SECONDS, true );
+		dox_pos_push_schedule( time() + MINUTE_IN_SECONDS );
+		$now = time();
 		// Lo viejo se descarta; lo enviado se guarda unos días para no repetirlo.
 		$wpdb->query( $wpdb->prepare( 'DELETE FROM %i WHERE (sent_at = 0 AND created_at < %d) OR (sent_at > 0 AND sent_at < %d)', $table, $now - DOX_POS_PUSH_LIFE, $now - WEEK_IN_SECONDS ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i WHERE sent_at = 0 AND next_at <= %d ORDER BY id LIMIT 20', $table, $now ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		$down = false;
-		foreach ( (array) $rows as $row ) {
-			$wait = $row->attempts < 1 ? MINUTE_IN_SECONDS : ( $row->attempts < 2 ? 5 * MINUTE_IN_SECONDS : 30 * MINUTE_IN_SECONDS );
-			// Se toma la fila antes de enviarla: dos peticiones a la vez no mandan lo mismo.
-			if ( 1 !== (int) $wpdb->query( $wpdb->prepare( 'UPDATE %i SET next_at = %d, attempts = attempts + 1 WHERE id = %d AND sent_at = 0 AND next_at <= %d', $table, time() + $wait, $row->id, $now ) ) || $down ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-				continue;
+		for ( $round = 0; $round < 5 && ! $down; $round++ ) {
+			$now  = time();
+			$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM %i WHERE sent_at = 0 AND next_at <= %d ORDER BY id LIMIT 20', $table, $now ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			if ( ! $rows ) {
+				break;
 			}
-			$result = 'drop' === $row->type ? dox_pos_push_drop( $row->device ) : dox_pos_push_event( $row );
-			if ( 'done' === $result ) {
-				$wpdb->update( $table, array( 'sent_at' => time() ), array( 'id' => $row->id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-			} elseif ( 'discard' === $result ) {
-				$wpdb->delete( $table, array( 'id' => $row->id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-			} elseif ( 'soon' === $result ) {
-				$wpdb->update( $table, array( 'next_at' => time() + 30 ), array( 'id' => $row->id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-			} elseif ( 'down' === $result ) {
-				$down = true; // No contesta: las demás no esperan otros tres segundos cada una.
+			foreach ( $rows as $row ) {
+				$wait = $row->attempts < 1 ? MINUTE_IN_SECONDS : ( $row->attempts < 2 ? 5 * MINUTE_IN_SECONDS : 30 * MINUTE_IN_SECONDS );
+				// Se toma la fila antes de enviarla.
+				if ( 1 !== (int) $wpdb->query( $wpdb->prepare( 'UPDATE %i SET next_at = %d, attempts = attempts + 1 WHERE id = %d AND sent_at = 0 AND next_at <= %d', $table, time() + $wait, $row->id, $now ) ) || $down ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+					continue;
+				}
+				try {
+					$result = 'drop' === $row->type ? dox_pos_push_drop( $row->device ) : dox_pos_push_event( $row );
+				} catch ( Throwable $e ) {
+					dox_pos_push_log( $e->getMessage() );
+					continue;
+				}
+				if ( 'done' === $result ) {
+					$wpdb->update( $table, array( 'sent_at' => time() ), array( 'id' => $row->id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+				} elseif ( 'discard' === $result ) {
+					$wpdb->delete( $table, array( 'id' => $row->id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+				} elseif ( 'soon' === $result ) {
+					$wpdb->update( $table, array( 'next_at' => time() + 30 ), array( 'id' => $row->id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+				} elseif ( 'down' === $result ) {
+					$down = true; // No contesta: las demás no esperan otros tres segundos cada una.
+				}
 			}
 		}
 		$next = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT MIN(next_at) FROM %i WHERE sent_at = 0', $table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		update_option( 'dox_pos_push_next', $next, true );
+		if ( function_exists( 'as_unschedule_all_actions' ) ) {
+			as_unschedule_all_actions( DOX_POS_PUSH_SEND, array(), 'dox-pos' );
+		}
 		if ( $next ) {
 			dox_pos_push_schedule( max( $next, time() + 30 ) );
 		}
 	} catch ( Throwable $e ) {
 		dox_pos_push_log( $e->getMessage() );
+	} finally {
+		$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	}
+	// Lo que otra petición dejó mientras se soltaba el candado.
+	if ( ! $down && $wpdb->get_var( $wpdb->prepare( 'SELECT 1 FROM %i WHERE sent_at = 0 AND attempts = 0 LIMIT 1', $table ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		dox_pos_push_flush();
 	}
 }
 
 /**
  * Los teléfonos a los que hoy se les puede avisar. Se comprueba cada llave justo antes de enviar.
  *
- * @param string $skip   El que vendió.
- * @param int    $before Solo los que ya tenían los avisos encendidos cuando pasó.
+ * @param object $row La fila: no van el teléfono ni la persona que vendieron, ni quien encendió los avisos después.
  * @return string[]
  */
-function dox_pos_push_recipients( $skip, $before ) {
+function dox_pos_push_recipients( $row ) {
 	global $wpdb;
-	$uuids = $wpdb->get_col( $wpdb->prepare( 'SELECT app_uuid FROM %i WHERE enabled = 1 AND app_uuid <> %s AND created_at <= %d', dox_pos_push_devices_table(), $skip, $before ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	$uuids = $wpdb->get_col( $wpdb->prepare( 'SELECT app_uuid FROM %i WHERE enabled = 1 AND app_uuid <> %s AND ( %d = 0 OR user_id <> %d ) AND created_at <= %d', dox_pos_push_devices_table(), $row->device, $row->skip_user, $row->skip_user, $row->created_at ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	$out   = array();
 	foreach ( (array) $uuids as $uuid ) {
 		$state = dox_pos_push_key_state( $uuid );
@@ -499,25 +630,33 @@ function dox_pos_push_recipients( $skip, $before ) {
  * @return string done, discard, soon (volver a preguntar ya), retry o down (no contesta).
  */
 function dox_pos_push_event( $row ) {
-	$devices = dox_pos_push_recipients( $row->device, (int) $row->created_at );
+	global $wpdb;
+	$devices = dox_pos_push_recipients( $row );
 	if ( ! $devices ) {
-		return 'discard';
+		// Con teléfonos por volver a registrarse se espera; sin nadie, no hay a quién.
+		return $wpdb->get_var( $wpdb->prepare( 'SELECT 1 FROM %i WHERE enabled = 2 LIMIT 1', dox_pos_push_devices_table() ) ) ? 'retry' : 'discard'; // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	}
-	$body = array(
-		'event_id'   => $row->event_id,
+	$store = get_option( 'dox_pos_push_store' );
+	$body  = array(
+		// Con el id de hoy: la tienda pudo volver a darse de alta con el aviso en la cola.
+		'event_id'   => ( $store['id'] ?? '' ) . strstr( $row->event_id, ':' ),
 		'type'       => $row->type,
 		'store_name' => wp_specialchars_decode( dox_pos_brand_name(), ENT_QUOTES ),
 		'devices'    => $devices,
 	);
+	if ( 'many_paid' === $row->type ) {
+		$body['count'] = (int) $row->qty;
+	}
 	if ( $row->order_id ) {
 		$order = wc_get_order( (int) $row->order_id );
-		if ( ! $order instanceof WC_Order || $order->has_status( array( 'cancelled', 'refunded', 'trash' ) ) ) {
-			return 'discard'; // Ya no hay venta que celebrar.
+		if ( ! $order instanceof WC_Order || $order->has_status( array( 'cancelled', 'refunded', 'trash' ) )
+			|| ( 'unpaid' === $row->type && ( ! $order->has_status( 'on-hold' ) || $order->get_date_paid() ) ) ) {
+			return 'discard'; // Ya no hay venta que celebrar, o ya no está sin pagar.
 		}
 		$body += array(
 			'order_id'     => $order->get_id(),
 			'order_number' => (string) $order->get_order_number(),
-			'amount'       => (float) $order->get_total(),
+			'amount'       => dox_pos_push_amount( $order ),
 			'currency'     => $order->get_currency(),
 		);
 	}
@@ -554,11 +693,14 @@ function dox_pos_push_failed( $res ) {
 	if ( 0 === $res['code'] ) {
 		return 'down';
 	}
+	if ( $res['code'] < 0 ) {
+		return 'retry'; // El alta no sirve: la fila espera a que un teléfono la renueve.
+	}
 	if ( 401 === $res['code'] ) {
 		// El intermediario ya no reconoce a la tienda: el siguiente boleto la vuelve a dar de alta.
 		if ( 'dox_push_time' !== ( $res['body']['code'] ?? '' ) ) {
 			$store = get_option( 'dox_pos_push_store' );
-			if ( is_array( $store ) ) {
+			if ( is_array( $store ) && ! empty( $store['secret'] ) ) {
 				update_option( 'dox_pos_push_store', array_merge( $store, array( 'stale' => 1 ) ), false );
 			}
 		}
@@ -580,16 +722,16 @@ function dox_pos_push_unknown( $res ) {
 }
 
 /**
- * Una llamada firmada al intermediario: HMAC del sello de tiempo y el cuerpo con el secreto de la tienda.
+ * Una llamada firmada al intermediario: HMAC del método, la ruta, el sello de tiempo y el cuerpo con el secreto.
  *
- * @return array{code:int,body:array} code 0 = no contestó.
+ * @return array{code:int,body:array} code 0 = no contestó; -1 = sin un alta que sirva, no se llamó.
  */
 function dox_pos_push_call( $method, $path, $body, $timeout ) {
 	$store = get_option( 'dox_pos_push_store' );
 	// Una copia de la tienda (pruebas, migración) conserva el secreto: no puede avisar a los teléfonos de la original.
-	if ( empty( $store['secret'] ) || dox_pos_push_home() !== $store['url'] ) {
+	if ( ! dox_pos_push_store_ok( $store ) ) {
 		return array(
-			'code' => 403,
+			'code' => -1,
 			'body' => array(),
 		);
 	}
@@ -603,7 +745,7 @@ function dox_pos_push_call( $method, $path, $body, $timeout ) {
 		array(
 			'X-Dox-Store'     => $store['id'],
 			'X-Dox-Timestamp' => $time,
-			'X-Dox-Signature' => hash_hmac( 'sha256', $time . '.' . $json, $store['secret'] ),
+			'X-Dox-Signature' => hash_hmac( 'sha256', $method . "\n" . $path . "\n" . $time . "\n" . $json, $store['secret'] ),
 		)
 	);
 }
@@ -612,11 +754,12 @@ function dox_pos_push_request( $method, $path, $json, $timeout, $headers = array
 	$res = wp_remote_request(
 		dox_pos_push_relay() . $path,
 		array(
-			'method'      => $method,
-			'timeout'     => $timeout,
-			'redirection' => 0,
-			'headers'     => array( 'Content-Type' => 'application/json' ) + $headers,
-			'body'        => $json,
+			'method'              => $method,
+			'timeout'             => $timeout,
+			'redirection'         => 0,
+			'limit_response_size' => 16 * KB_IN_BYTES,
+			'headers'             => array( 'Content-Type' => 'application/json' ) + $headers,
+			'body'                => $json,
 		)
 	);
 	if ( is_wp_error( $res ) ) {
@@ -627,9 +770,14 @@ function dox_pos_push_request( $method, $path, $json, $timeout, $headers = array
 		);
 	}
 	$body = json_decode( wp_remote_retrieve_body( $res ), true );
+	$body = is_array( $body ) ? $body : array();
+	// El código acaba en el registro: solo letras, números y guiones.
+	if ( isset( $body['code'] ) ) {
+		$body['code'] = is_string( $body['code'] ) ? sanitize_key( $body['code'] ) : '';
+	}
 	return array(
 		'code' => (int) wp_remote_retrieve_response_code( $res ),
-		'body' => is_array( $body ) ? $body : array(),
+		'body' => $body,
 	);
 }
 
@@ -639,7 +787,7 @@ function dox_pos_push_request( $method, $path, $json, $timeout, $headers = array
  * El secreto de la tienda. Si no lo tiene (o ya no sirve) se da de alta: el intermediario no lo responde, se lo
  * entrega a la dirección de la tienda, y esta solo lo recibe si fue ella quien empezó.
  *
- * @return array|null id, secret y url.
+ * @return array|null id, secret, url y at (cuándo se dio de alta).
  */
 function dox_pos_push_store() {
 	global $wpdb;
@@ -650,10 +798,15 @@ function dox_pos_push_store() {
 	try {
 		wp_cache_delete( 'dox_pos_push_store', 'options' );
 		$store = get_option( 'dox_pos_push_store' );
-		$good  = ! empty( $store['secret'] ) && empty( $store['stale'] ) && dox_pos_push_home() === $store['url'];
-		// Sin ningún teléfono encendido se renueva: es gratis y arregla un alta que el intermediario haya perdido.
-		if ( $good && dox_pos_push_flag( 'dox_pos_push_on' ) ) {
+		$good  = dox_pos_push_store_ok( $store );
+		// Un alta que sirve se renueva como mucho una vez al día (por si el intermediario la perdió).
+		if ( $good && (int) ( $store['at'] ?? 0 ) > time() - DAY_IN_SECONDS ) {
 			return $store;
+		}
+		// Una que dejó de servir no se rehace más de una vez por hora.
+		$broken = ! $good && ! empty( $store['secret'] );
+		if ( $broken && (int) get_option( 'dox_pos_push_tried', 0 ) > time() - HOUR_IN_SECONDS ) {
+			return null;
 		}
 		$request  = bin2hex( random_bytes( 16 ) );
 		$verifier = bin2hex( random_bytes( 32 ) );
@@ -671,13 +824,24 @@ function dox_pos_push_store() {
 			12
 		);
 		delete_transient( 'dox_pos_push_req_' . $request );
+		if ( $broken && $res['code'] ) {
+			update_option( 'dox_pos_push_tried', time(), false );
+		}
 		// Lo dejó la otra petición (push/enroll), que corrió aparte mientras esta esperaba.
 		$got = get_transient( 'dox_pos_push_got_' . $request );
 		delete_transient( 'dox_pos_push_got_' . $request );
 		if ( 200 !== $res['code'] || ! is_array( $got ) ) {
 			return $good ? $store : null;
 		}
-		$store = $got + array( 'url' => dox_pos_push_home() );
+		// Si ahora es otra tienda para el intermediario, los teléfonos de antes tienen que registrarse de nuevo.
+		if ( ! empty( $store['id'] ) && $store['id'] !== $got['id'] ) {
+			$wpdb->query( $wpdb->prepare( 'UPDATE %i SET enabled = 2 WHERE enabled = 1', dox_pos_push_devices_table() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			dox_pos_push_recount();
+		}
+		$store = $got + array(
+			'url' => dox_pos_push_home(),
+			'at'  => time(),
+		);
 		update_option( 'dox_pos_push_store', $store, false ); // Sin autoload: el secreto no va en cada visita.
 		return $store;
 	} finally {
@@ -715,17 +879,27 @@ function dox_pos_push_routes() {
 			array(
 				'methods'             => WP_REST_Server::CREATABLE,
 				'callback'            => $callback,
-				'permission_callback' => 'dox_pos_rest_permission',
+				'permission_callback' => '/app/push' === $route ? 'dox_pos_push_set_permission' : 'dox_pos_rest_permission',
 			)
 		);
 	}
 }
 
+/**
+ * Apagar los avisos del propio teléfono lo puede quien sea, también el cajero de mostrador.
+ */
+function dox_pos_push_set_permission( $request ) {
+	if ( dox_pos_app_phone() && current_user_can( DOX_POS_CAP ) && false === ( ( (array) $request->get_json_params() )['enabled'] ?? null ) ) {
+		return true;
+	}
+	return dox_pos_rest_permission( $request );
+}
+
 function dox_pos_rest_push_enroll( WP_REST_Request $request ) {
 	$b       = (array) $request->get_json_params();
-	$id      = is_string( $b['request_id'] ?? null ) && preg_match( '/^[0-9a-f]{32}$/', $b['request_id'] ) ? $b['request_id'] : '';
-	$store   = is_string( $b['store_id'] ?? null ) && preg_match( '/^st_[0-9a-f]{16,32}$/', $b['store_id'] ) ? $b['store_id'] : '';
-	$secret  = is_string( $b['secret'] ?? null ) && preg_match( '/^[0-9a-f]{64}$/', $b['secret'] ) ? $b['secret'] : '';
+	$id      = is_string( $b['request_id'] ?? null ) && preg_match( '/^[0-9a-f]{32}$/D', $b['request_id'] ) ? $b['request_id'] : '';
+	$store   = is_string( $b['store_id'] ?? null ) && preg_match( '/^st_[0-9a-f]{16,32}$/D', $b['store_id'] ) ? $b['store_id'] : '';
+	$secret  = is_string( $b['secret'] ?? null ) && preg_match( '/^[0-9a-f]{64}$/D', $b['secret'] ) ? $b['secret'] : '';
 	$pending = $id ? get_transient( 'dox_pos_push_req_' . $id ) : false;
 	// Borrarlo antes de responder: la petición sirve una sola vez.
 	if ( ! $pending || ! $store || ! $secret || ! delete_transient( 'dox_pos_push_req_' . $id ) ) {
@@ -764,9 +938,10 @@ function dox_pos_push_phone() {
  */
 function dox_pos_push_me() {
 	$available = dox_pos_push_allowed( wp_get_current_user() );
+	// Con el alta rota dice apagado: la app vuelve a registrarse y con eso se arregla.
 	return array(
 		'available' => $available,
-		'enabled'   => $available && dox_pos_app_phone() && dox_pos_push_is_on( (string) $GLOBALS['dox_pos_app_phone']['id'] ),
+		'enabled'   => $available && dox_pos_app_phone() && dox_pos_push_is_on( (string) $GLOBALS['dox_pos_app_phone']['id'] ) && dox_pos_push_store_ok( get_option( 'dox_pos_push_store' ) ),
 	);
 }
 
@@ -775,6 +950,7 @@ function dox_pos_push_unavailable() {
 }
 
 function dox_pos_rest_push_ticket() {
+	global $wpdb;
 	$uuid = dox_pos_push_phone();
 	if ( is_wp_error( $uuid ) ) {
 		return $uuid;
@@ -783,6 +959,9 @@ function dox_pos_rest_push_ticket() {
 	if ( ! $store ) {
 		return dox_pos_push_unavailable();
 	}
+	// Se apunta ya: aunque la app registre el token y no llegue a encender, al desconectarse se manda el borrado.
+	$wpdb->query( $wpdb->prepare( 'INSERT IGNORE INTO %i (app_uuid, user_id, enabled, created_at) VALUES (%s, %d, 0, %d)', dox_pos_push_devices_table(), $uuid, get_current_user_id(), time() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	dox_pos_push_recount();
 	$payload = rtrim( strtr( base64_encode( wp_json_encode( array( 's' => $store['id'], 'u' => $uuid, 'e' => time() + 5 * MINUTE_IN_SECONDS ) ) ), '+/', '-_' ), '=' ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- El boleto firmado, no ofusca nada.
 	return rest_ensure_response(
 		array(
@@ -811,11 +990,11 @@ function dox_pos_rest_push_set( WP_REST_Request $request ) {
 		return $uuid;
 	}
 	$store = get_option( 'dox_pos_push_store' );
-	if ( empty( $store['secret'] ) || ! dox_pos_push_install() ) {
+	if ( ! dox_pos_push_store_ok( $store ) || ! dox_pos_push_install() ) {
 		return dox_pos_push_unavailable();
 	}
 	$table = dox_pos_push_devices_table();
-	$done  = $wpdb->query( $wpdb->prepare( 'INSERT INTO %i (app_uuid, user_id, created_at) VALUES (%s, %d, %d) ON DUPLICATE KEY UPDATE enabled = 1', $table, $uuid, get_current_user_id(), time() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	$done  = $wpdb->query( $wpdb->prepare( 'INSERT INTO %i (app_uuid, user_id, created_at) VALUES (%s, %d, %d) ON DUPLICATE KEY UPDATE created_at = IF(enabled = 0, VALUES(created_at), created_at), enabled = 1', $table, $uuid, get_current_user_id(), time() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	if ( false === $done ) {
 		return dox_pos_app_db_error();
 	}
@@ -865,38 +1044,32 @@ function dox_pos_rest_push_test() {
 /* ------------------------------------------------------------------- Limpieza */
 
 /**
- * Al desactivar o desinstalar: el intermediario borra los teléfonos de este sitio y la tienda, la cola y la tarea.
- * El secreto se queda hasta desinstalar. Sirve también desde uninstall.php, sin el resto del plugin.
+ * Al desactivar o desinstalar: el intermediario borra de una vez todos los teléfonos de este sitio, y aquí se van los
+ * teléfonos, la cola, la tarea y el secreto (volver a activar da de alta con uno nuevo). Sirve también desde
+ * uninstall.php, sin el resto del plugin.
  *
- * @param bool $all También las tablas, el secreto y las opciones.
+ * @param bool $all También las tablas.
  */
 function dox_pos_push_clean( $all = false ) {
 	global $wpdb;
 	try {
 		if ( DOX_POS_PUSH_DB === (string) get_option( 'dox_pos_push_db', '0' ) ) {
-			$table = dox_pos_push_devices_table();
-			$uuids = array_merge(
-				(array) $wpdb->get_col( $wpdb->prepare( 'SELECT app_uuid FROM %i', $table ) ), // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-				(array) $wpdb->get_col( $wpdb->prepare( "SELECT device FROM %i WHERE type = 'drop' AND sent_at = 0", dox_pos_push_queue_table() ) ) // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-			);
-			$wpdb->query( $wpdb->prepare( 'DELETE FROM %i', $table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			dox_pos_push_call( 'DELETE', '/devices', new stdClass(), 3 ); // Si no contesta, sin filas aquí tampoco se manda nada.
+			$wpdb->query( $wpdb->prepare( 'DELETE FROM %i', dox_pos_push_devices_table() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			$wpdb->query( $wpdb->prepare( 'DELETE FROM %i', dox_pos_push_queue_table() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-			foreach ( $uuids as $uuid ) {
-				if ( 0 === dox_pos_push_call( 'DELETE', '/devices/' . $uuid, array( 'uuid' => $uuid ), 3 )['code'] ) {
-					break; // No contesta: sin filas aquí, tampoco se le va a mandar nada.
-				}
-			}
 		}
+		delete_option( 'dox_pos_push_store' );
+		delete_option( 'dox_pos_push_tried' );
 		if ( function_exists( 'as_unschedule_all_actions' ) ) {
 			as_unschedule_all_actions( DOX_POS_PUSH_SEND );
 		}
 		delete_option( 'dox_pos_push_on' );
+		delete_option( 'dox_pos_push_known' );
 		delete_option( 'dox_pos_push_next' );
 		if ( $all ) {
 			$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', dox_pos_push_devices_table() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', dox_pos_push_queue_table() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			delete_option( 'dox_pos_push_db' );
-			delete_option( 'dox_pos_push_store' );
 		}
 	} catch ( Throwable $e ) {
 		dox_pos_push_log( $e->getMessage() );
