@@ -477,10 +477,34 @@ function dox_pos_history_refunds( $range ) {
 			// Del cajón, en efectivo; sin salida de dinero, vacío; si no, por la forma de pago con que se pagó.
 			'method' => $no_out ? '' : dox_pos_refund_method_title( $r, $parent, $titles ),
 			'no_out' => $no_out,
+			'parts'  => $no_out ? array() : dox_pos_refund_split_parts( $r, $parent, $amount, $titles ),
 			'order'  => $parent->get_order_number(),
 		);
 	}
 	return $out;
+}
+
+/**
+ * Un pago repartido que se devolvió entero por donde entró: cuánto sale de cada forma de pago. De una devolución parcial
+ * no se sabe por cuál salió, y va con el nombre de todas.
+ *
+ * @param WC_Order_Refund $refund La devolución.
+ * @param WC_Order        $parent Su pedido.
+ * @param float           $amount Lo devuelto.
+ * @param array           $titles Mapa clave => título.
+ * @return array<string,float> Nombre => importe. Vacío si no aplica.
+ */
+function dox_pos_refund_split_parts( $refund, $parent, $amount, $titles ) {
+	if ( 'dox_pos_split' !== $parent->get_payment_method() || ! in_array( (string) $refund->get_meta( '_dox_pos_refund_method' ), array( '', 'original' ), true ) ) {
+		return array();
+	}
+	$out   = array();
+	$parts = $parent->get_meta( '_dox_pos_payments' );
+	foreach ( is_array( $parts ) ? $parts : array() as $p ) {
+		$name         = $titles[ (string) ( $p['key'] ?? '' ) ] ?? (string) ( $p['title'] ?? '' );
+		$out[ $name ] = ( $out[ $name ] ?? 0.0 ) + (float) ( $p['amount'] ?? 0 );
+	}
+	return abs( array_sum( $out ) - $amount ) <= 0.02 ? $out : array();
 }
 
 /**
@@ -588,7 +612,7 @@ function dox_pos_history_sales( $from, $to, $seller = 0, $limit = 300, $include_
 	// (descontando envíos devueltos y acotado a lo que quedó de cada pedido). net_sales: sold - shipping.
 	// credit_used: lo que se pagó con saldo a favor (no suma: contó cuando entró como abono o cuando se pagó la
 	// venta devuelta). deposits: lo que entró como abono.
-	$t         = array( 'orders' => 0, 'units' => 0, 'sold' => 0.0, 'net_sales' => 0.0, 'shipping' => 0.0, 'avg' => 0.0, 'pending_n' => 0, 'pending' => 0.0, 'cancelled_n' => 0, 'refunded' => 0.0, 'refunded_no_out' => 0.0, 'credit_used' => 0.0, 'deposits' => 0.0 );
+	$t         = array( 'orders' => 0, 'split_n' => 0, 'units' => 0, 'sold' => 0.0, 'net_sales' => 0.0, 'shipping' => 0.0, 'avg' => 0.0, 'pending_n' => 0, 'pending' => 0.0, 'cancelled_n' => 0, 'refunded' => 0.0, 'refunded_no_out' => 0.0, 'credit_used' => 0.0, 'deposits' => 0.0 );
 	if ( $see ) {
 		// La ganancia suma solo las ventas con el costo de todas sus líneas; las que no lo tienen se cuentan aparte.
 		$t += array( 'cost' => 0.0, 'profit' => 0.0, 'revenue' => 0.0, 'margin' => null, 'profit_n' => 0, 'no_cost_n' => 0 );
@@ -730,7 +754,22 @@ function dox_pos_history_sales( $from, $to, $seller = 0, $limit = 300, $include_
 					}
 				}
 				$add( $by['channel'], $channel, $net, $units, $profit, $shipping, $net_sales );
-				$add( $by['payment'], $payment, $net, $units, $profit, $shipping, $net_sales );
+				// Un pago repartido cuenta en cada forma de pago, con la parte que entró por ella.
+				$parts = dox_pos_order_split_parts( $o );
+				$whole = array_sum( array_column( $parts, 'amount' ) );
+				$left  = array( $net, $profit, $shipping, $net_sales );
+				foreach ( $parts as $i => $p ) {
+					$last  = count( $parts ) - 1 === $i;
+					$share = array_map( fn( $v ) => null === $v ? null : round( $v * $p['amount'] / $whole, 2 ), array( $net, $profit, $shipping, $net_sales ) );
+					$share = $last ? $left : $share; // La última se lleva lo que queda, para que sume justo.
+					$left  = array_map( fn( $v, $s ) => null === $v ? null : round( $v - $s, 2 ), $left, $share );
+					$add( $by['payment'], $p['title'], $share[0], $units, $share[1], $share[2], $share[3] );
+				}
+				if ( $parts ) {
+					$t['split_n']++;
+				} else {
+					$add( $by['payment'], $payment, $net, $units, $profit, $shipping, $net_sales );
+				}
 				$add( $by['seller'], $seller_key, $net, $units, $profit, $shipping, $net_sales );
 				$add( $by['day'], $day, $net, $units, $profit, $shipping, $net_sales );
 			} elseif ( $is_open ) {
@@ -949,14 +988,16 @@ function dox_pos_history_cash( $from, $to, $include_pending = true, $include_wri
 		$m                              = '' !== $r['method'] ? $r['method'] : __( 'No payment method', 'dox-pos' );
 		$days[ $day ]['refunded']      += $r['amount'];
 		$days[ $day ]['cashed']        -= $r['amount'];
-		$days[ $day ]['methods'][ $m ]  = ( $days[ $day ]['methods'][ $m ] ?? 0 ) - $r['amount'];
 		$t['cashed']                   -= $r['amount'];
 		$t['refunded']                 += $r['amount'];
 		$t['refunds_n']++;
-		if ( ! isset( $methods[ $m ] ) ) {
-			$methods[ $m ] = array( 'name' => $m, 'n' => 0, 'total' => 0.0 );
+		foreach ( $r['parts'] ? $r['parts'] : array( $m => $r['amount'] ) as $name => $out ) {
+			$days[ $day ]['methods'][ $name ] = ( $days[ $day ]['methods'][ $name ] ?? 0 ) - $out;
+			if ( ! isset( $methods[ $name ] ) ) {
+				$methods[ $name ] = array( 'name' => (string) $name, 'n' => 0, 'total' => 0.0 );
+			}
+			$methods[ $name ]['total'] -= $out;
 		}
-		$methods[ $m ]['total'] -= $r['amount'];
 	}
 	// Lo dado de baja (dañado, perdido): sale del kardex, al costo/valor registrado en cada unidad.
 	$writeoffs = array();
@@ -1222,7 +1263,8 @@ function dox_pos_sales_xlsx( $d ) {
 		$c       = $cols2;
 		$c[0][0] = $title;
 		$lines[] = dox_pos_xlsx_header( $c, $n );
-		$lines[] = dox_pos_xlsx_rows( $c, $d[ $key ], $n, $sum );
+		// Una venta con el pago repartido sale en varias formas de pago: ahí sumar ventas y unidades la contaría dos veces.
+		$lines[] = dox_pos_xlsx_rows( $c, $d[ $key ], $n, 'by_payment' === $key && ! empty( $t['split_n'] ) ? array_values( array_diff( $sum, array( 'n', 'units' ) ) ) : $sum );
 	}
 	$n      += 2;
 	$extra   = array(

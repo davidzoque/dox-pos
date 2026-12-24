@@ -771,10 +771,11 @@ function dox_pos_counter_order_payments( $order ) {
  * @param string $pay_key La forma de pago elegida (cuando es una sola).
  * @param float  $total   El total del pedido.
  * @param float  $tendered En efectivo: con cuánto pagó.
+ * @param array  $methods  Las formas de pago que valen; sin ellas, las del Mostrador.
  * @return array|WP_Error { parts: [{key,title,amount}], change, tendered }
  */
-function dox_pos_counter_split( $parts, $pay_key, $total, $tendered ) {
-	$methods = dox_pos_counter_payments();
+function dox_pos_counter_split( $parts, $pay_key, $total, $tendered, $methods = null ) {
+	$methods = null === $methods ? dox_pos_counter_payments() : $methods;
 	$dec     = dox_pos_decimals();
 	$total   = round( max( 0.0, (float) $total ), $dec );
 	// Cortesía o 100 % de descuento (total $0 sin saldo): se registra en la forma elegida con $0.
@@ -828,6 +829,29 @@ function dox_pos_counter_split( $parts, $pay_key, $total, $tendered ) {
 		unset( $p );
 	}
 	return array( 'parts' => $out, 'change' => $over, 'tendered' => $cash > 0 ? $cash : null );
+}
+
+/**
+ * El pago repartido de una venta de Vender (parte en Nequi y parte en Daviplata, por ejemplo). Solo con formas de pago
+ * que entran ya, y sumando justo el total: en Vender no hay cambio.
+ *
+ * @param array $parts [{key, amount}] como llegó.
+ * @param float $total El total del pedido.
+ * @return array|WP_Error [{key, title, amount}]
+ */
+function dox_pos_sale_split( $parts, $total ) {
+	$methods = array_filter( dox_pos_payment_methods(), fn( $m ) => ! empty( $m['paid'] ) );
+	foreach ( (array) $parts as $p ) {
+		if ( ! is_array( $p ) || ! isset( $methods[ sanitize_key( $p['key'] ?? '' ) ] ) ) {
+			return new WP_Error( 'dox_pos_pago', __( 'One of the payment methods is no longer available. Choose them again.', 'dox-pos' ) );
+		}
+	}
+	$split = dox_pos_counter_split( $parts, '', $total, null, $methods );
+	if ( is_wp_error( $split ) || $split['change'] > 0 ) {
+		/* translators: %s: order total */
+		return new WP_Error( 'dox_pos_reparto', sprintf( __( 'The total is %s and the payments do not add up to it. Check the amounts.', 'dox-pos' ), dox_pos_money( $total ) ), array( 'total' => $total ) );
+	}
+	return $split['parts'];
 }
 
 // ---------- el ticket ----------

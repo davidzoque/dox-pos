@@ -111,6 +111,7 @@
 		pane: "buscar",
 		canal: CANALES[0].name,
 		pago: pagoInicial,
+		partes: null,                             // el pago repartido: [{key, v, m}] (m: escrito a mano; el que no, se completa solo). null: una sola forma de pago
 		lineas: [],                               // el pedido: [{vid, n}]
 		libres: [],                               // lo que se vende sin producto: [{name, price, n, image, url}] (image: la foto subida, si tiene)
 		abono: null,                              // un abono al saldo a favor: {name, amount}
@@ -1088,6 +1089,7 @@
 			(t.cred ? "<div><span>" + esc(__("Paid with store credit", "dox-pos")) + "</span><span>−" + dinero(t.cred) + "</span></div>" : "") +
 			'<div class="tot"><span>' + esc(t.cred ? __("To pay", "dox-pos") : __("Total", "dox-pos")) + "</span><span>" + dinero(t.tot) + "</span></div>";
 		if (!escribiendo) pintarSaldo(t);
+		if (st.partes) pintarPartes();
 		$("#reg").disabled = st.ocupado || st.preparando || !hayVenta();
 		$("#apartar").disabled = st.ocupado || st.preparando || !(st.lineas.length || st.libres.length) || !!st.abono; // Un abono es plata que entra ya: no se aparta.
 		const uds = st.entrada.reduce((a, l) => a + l.n, 0);
@@ -1938,6 +1940,12 @@
 			cm.focus();
 			return;
 		}
+		const mal = hold ? null : problemaPartes(tt.tot);
+		if (mal) {
+			toast(mal[0]);
+			if (mal[1]) mal[1].focus();
+			return;
+		}
 		st.ocupado = true;
 		pintarSum();
 		const soltar = ocupar(hold ? $("#apartar") : $("#reg"), hold ? __("Putting on layaway\u2026", "dox-pos") : __("Recording\u2026", "dox-pos"));
@@ -1960,6 +1968,11 @@
 			shipping: conEnvio ? { label: st.rate ? st.rate.label : __("Shipping", "dox-pos"), method_id: st.rate ? st.rate.method_id : "dox_pos", instance_id: st.rate ? st.rate.instance_id : 0, cost: num($("#f-env").value) } : null,
 			backdate: otroDia,                                                     // Venta de otro día: {date: AAAA-MM-DD, reason}, o null.
 		};
+		// El pago repartido solo viaja si lo hay: así la huella de una venta normal que quedó a medias no cambia.
+		if (!hold && st.partes) {
+			payload.payment = st.partes[0].key;
+			if (st.partes.length > 1 && tt.tot > 0) payload.payments = st.partes.map((p) => ({ key: p.key, amount: p.v }));
+		}
 		// Misma huella = misma ref (evita duplicados en cortes de red o 504); si cambia el carrito o el tipo, rota la ref para no devolver un pedido anterior.
 		const huella = JSON.stringify(payload);
 		if (st.refVenta && st.refVenta[0] === huella && st.refVenta[1]) {
@@ -2029,6 +2042,7 @@
 		st.lineas = [];
 		st.libres = [];
 		st.abono = null;
+		if (st.partes) { st.pago = st.partes[0].key; st.partes = null; pintarChips(); }
 		st.saldo = null;
 		st.otras = [];
 		st.usar = 0;
@@ -2227,7 +2241,8 @@
 		const cifra = (titulo, cuerpo, sub) => '<div class="pd-cifra"><small>' + esc(titulo) + "</small>" + cuerpo + (sub ? '<span class="pd-sub">' + sub + "</span>" : "") + "</div>";
 		const fila = (k, v) => "<span>" + esc(k) + "</span><span>" + v + "</span>";
 		const kPago = d.payment ? clasePago(d.payment) : d.cod ? "cod" : "otro";
-		const cifraPago = cifra(__("Payment", "dox-pos"), '<span class="pd-lin">' + ico(kPago) + esc(d.payment || (d.cod ? __("Pays on delivery", "dox-pos") : __("No payment method", "dox-pos"))) + "</span>", pago);
+		const partido = (d.payments || []).length > 1;
+		const cifraPago = cifra(__("Payment", "dox-pos"), partido ? d.payments.map((x) => '<span class="pd-lin">' + ico(clasePago(x.title)) + esc(x.title) + " · " + dinero(x.amount) + "</span>").join("") : '<span class="pd-lin">' + ico(kPago) + esc(d.payment || (d.cod ? __("Pays on delivery", "dox-pos") : __("No payment method", "dox-pos"))) + "</span>", pago);
 
 		// ----- la cabecera -----
 		let h = '<div class="pd-cab"><div class="pd-top"><h3>' + esc(sprintf(abono ? __("Deposit #%s", "dox-pos") : __("Order #%s", "dox-pos"), d.number)) + '</h3><span class="tag ' + cls + '">' + esc(d.label) + '</span><button type="button" class="pd-x" id="m-no" aria-label="' + esc(__("Close", "dox-pos")) + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>';
@@ -2874,6 +2889,7 @@
 				vars: snapshotVars(st.lineas),
 				canal: st.canal,
 				pago: st.pago,
+				partes: st.partes,
 				rate: st.rate ? { id: st.rate.id, method_id: st.rate.method_id, instance_id: st.rate.instance_id } : null,
 				refVenta: st.refVenta || null,
 				nomAuto: nomAuto || "",
@@ -2905,6 +2921,8 @@
 			if (Array.isArray(b.refVenta) && b.refVenta.length === 2) st.refVenta = b.refVenta;
 			if (b.canal && CANALES.some((c) => c.name === b.canal)) st.canal = b.canal;
 			if (b.pago && PAGOS.some((x) => x[0] === b.pago)) st.pago = b.pago;
+			st.partes = partesGuardadas(b.partes);
+			pintarChips();
 			if ($("#f-nom")) $("#f-nom").value = b.nom || "";
 			if ($("#f-tel")) $("#f-tel").value = b.tel || "";
 			if ($("#f-mail")) $("#f-mail").value = b.mail || "";
@@ -2999,6 +3017,7 @@
 			st.abono = p.deposit && +p.deposit.amount > 0 ? { name: p.deposit.name || "", amount: +p.deposit.amount } : null;
 			if (p.channel && CANALES.some((c) => c.name === p.channel)) st.canal = p.channel;
 			if (p.payment && PAGOS.some((x) => x[0] === p.payment)) st.pago = p.payment;
+			st.partes = partesGuardadas((p.payments || []).map((x) => ({ key: x.key, v: +x.amount || 0, m: true })));
 			const cu = p.customer || {};
 			if ($("#f-nom")) $("#f-nom").value = cu.name || "";
 			if ($("#f-tel")) $("#f-tel").value = cu.phone || "";
@@ -3172,7 +3191,7 @@
 		const tipo = CHIP_TIPO[el.id]; // Canales y formas de pago: cada uno con su color y su icono.
 		lista.forEach((x) => {
 			const par = Array.isArray(x) ? x : [x, x];
-			const b = chip(par[1], sel === par[0], () => cb(par[0]));
+			const b = chip(par[1], Array.isArray(sel) ? sel.includes(par[0]) : sel === par[0], () => cb(par[0]));
 			if (tipo) {
 				b.dataset.k = tipo === "canal" ? claseCanal(par[1]) : clasePago(par[0]) !== "otro" ? clasePago(par[0]) : clasePago(par[1]); // Las formas de pago propias (p_…) se reconocen por el nombre.
 				b.insertAdjacentHTML("afterbegin", '<span class="ic">' + iconoChip(b.dataset.k) + "</span>");
@@ -3210,7 +3229,74 @@
 	const iconoChip = (k) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICONO_CHIP[k] || ICONO_CHIP.otro) + "</svg>";
 	function pintarChips() {
 		chips($("#f-canal"), CANALES.map((c) => c.name), st.canal, (x) => { st.canal = x; pintarChips(); pintarSum(); pintarEnvio(); programarEnvio(); programarBorradorVenta(); });
-		chips($("#f-pago"), PAGOS, st.pago, (x) => { st.pago = x; pintarChips(); programarBorradorVenta(); });
+		if (st.partes) chips($("#f-pago"), PAGOS_YA, st.partes.map((p) => p.key), alternarParte);
+		else chips($("#f-pago"), PAGOS, st.pago, (x) => { st.pago = x; pintarChips(); programarBorradorVenta(); });
+		const b = $("#f-dividir");
+		b.hidden = PAGOS_YA.length < 2;
+		b.textContent = st.partes ? __("Only one method", "dox-pos") : __("Split the payment", "dox-pos");
+		b.onclick = () => {
+			if (st.partes) { st.pago = st.partes[0].key; st.partes = null; } else st.partes = [{ key: pagoYa(), v: 0, m: false }];
+			pintarChips();
+			programarBorradorVenta();
+		};
+		pintarPartes();
+	}
+	// ---------- el pago repartido (parte en Nequi y parte en Daviplata) ----------
+	function alternarParte(k) {
+		if (!st.partes.some((p) => p.key === k)) st.partes.push({ key: k, v: 0, m: false });
+		else if (st.partes.length > 1) st.partes = st.partes.filter((p) => p.key !== k);
+		if (st.partes.length === 1) st.partes[0].m = false; // Una sola paga todo.
+		pintarChips();
+		programarBorradorVenta();
+	}
+	// Lo que falta por repartir (negativo si sobra). La primera que no se ha escrito a mano se lleva el resto.
+	function repartir(total) {
+		const auto = st.partes.filter((p) => !p.m);
+		auto.forEach((p) => { p.v = 0; });
+		const falta = () => redondear(total - st.partes.reduce((a, p) => a + p.v, 0));
+		if (auto.length) auto[0].v = Math.max(0, falta());
+		return falta();
+	}
+	function pintarPartes() {
+		const box = $("#f-partes");
+		if (!box) return;
+		box.hidden = !st.partes;
+		if (!st.partes) { box.innerHTML = ""; return; }
+		const total = totales().tot, falta = repartir(total);
+		const llaves = st.partes.map((p) => p.key).join("|");
+		if (box.dataset.llaves !== llaves || !box.firstChild) {
+			box.dataset.llaves = llaves;
+			box.innerHTML = st.partes.map((p, i) => '<div class="parte"><label for="f-parte-' + i + '">' + esc((PAGOS_YA.find((x) => x[0] === p.key) || ["", p.key])[1]) + '</label><input id="f-parte-' + i + '" inputmode="' + IM + '" autocomplete="off" placeholder="0"></div>').join("") + '<div class="repar-est" aria-live="polite"></div>';
+			[...box.querySelectorAll("input")].forEach((inp, i) => {
+				inp.addEventListener("focus", () => inp.select());
+				inp.addEventListener("input", () => {
+					formatearMiles(inp, false, formatoDe(monActual()));
+					st.partes[i].v = num(inp.value);
+					st.partes[i].m = true;
+					if (st.partes.length === 2) st.partes[1 - i].m = false; // Con dos, la otra siempre se completa sola.
+					pintarPartes();
+					programarBorradorVenta();
+				});
+			});
+		}
+		[...box.querySelectorAll("input")].forEach((inp, i) => { if (inp !== document.activeElement || !st.partes[i].m) inp.value = st.partes[i].v ? miles(st.partes[i].v) : ""; });
+		const est = box.querySelector(".repar-est"), solo = st.partes.length < 2;
+		est.classList.toggle("mal", solo || falta !== 0);
+		est.innerHTML = solo ? "<span>" + esc(__("Choose another method above.", "dox-pos")) + "</span>" : "<span>" + esc(falta > 0 ? __("Missing", "dox-pos") : falta < 0 ? __("Too much", "dox-pos") : __("Complete", "dox-pos")) + "</span><span>" + dinero(falta ? Math.abs(falta) : total) + "</span>";
+	}
+	// Las que siguen en la tienda, de lo guardado en el teléfono.
+	function partesGuardadas(arr) {
+		const out = (Array.isArray(arr) ? arr : []).filter((p) => p && PAGOS_YA.some((x) => x[0] === p.key)).map((p) => ({ key: p.key, v: +p.v || 0, m: !!p.m }));
+		return out.length ? out : null;
+	}
+	// Lo que impide cobrar con el pago repartido, y el campo por corregir. Null si está bien.
+	function problemaPartes(total) {
+		if (!st.partes || st.partes.length < 2 || total <= 0) return null;
+		const falta = repartir(total);
+		const i = st.partes.findIndex((p) => !(p.v > 0));
+		const campo = (n) => $("#f-parte-" + n);
+		if (falta) return [sprintf(__("The payments do not add up to the total (%s). Check the amounts.", "dox-pos"), dinero(total)), campo(0)];
+		return i < 0 ? null : [sprintf(__("Write how much was paid with %s, or take it off.", "dox-pos"), (PAGOS_YA.find((x) => x[0] === st.partes[i].key) || ["", ""])[1]), campo(i)];
 	}
 	function pintarDepartamentos() {
 		const sel = $("#f-dep");

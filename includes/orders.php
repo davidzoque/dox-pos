@@ -865,6 +865,23 @@ function dox_pos_create_order_locked( $data, $hold ) {
 		$order->set_payment_method( $pay['id'] );
 		$order->set_payment_method_title( $pay['title'] );
 	}
+	// En Vender, el pago repartido entre varias formas de pago. Lo del Mostrador va más abajo, con su cambio y su caja.
+	if ( ! $counter && ! $hold && ! $all_credit && ! empty( $data['payments'] ) && is_array( $data['payments'] ) ) {
+		$split = dox_pos_sale_split( $data['payments'], (float) $order->get_total() );
+		if ( is_wp_error( $split ) ) {
+			$order->delete( true );
+			return $split;
+		}
+		if ( count( $split ) > 1 ) {
+			$pay = array( 'id' => 'dox_pos_split', 'title' => implode( ' + ', wp_list_pluck( $split, 'title' ) ), 'paid' => true );
+			$order->update_meta_data( '_dox_pos_pay_key', 'dividido' );
+			$order->update_meta_data( '_dox_pos_payments', $split );
+		} else {
+			$pay = dox_pos_payment_methods()[ $split[0]['key'] ];
+		}
+		$order->set_payment_method( $pay['id'] );
+		$order->set_payment_method_title( $pay['title'] );
+	}
 	// Una venta de otro día tiene que estar cobrada: con una forma de pago pagada, o entera con saldo (que se sabe recién ahora).
 	if ( $backdate && empty( $pay['paid'] ) ) {
 		$order->delete( true );
@@ -2149,6 +2166,23 @@ function dox_pos_order_status_look( $status, $caja ) {
 }
 
 /**
+ * Cuánto entró por cada forma de pago en un pedido con el pago repartido. Vacío si se pagó con una sola.
+ *
+ * @param WC_Order $order El pedido.
+ * @return array<int,array{title:string,amount:float}>
+ */
+function dox_pos_order_split_parts( $order ) {
+	$parts = 'dox_pos_split' === $order->get_payment_method() ? $order->get_meta( '_dox_pos_payments' ) : array();
+	$out   = array();
+	foreach ( is_array( $parts ) ? $parts : array() as $p ) {
+		if ( is_array( $p ) && (float) ( $p['amount'] ?? 0 ) > 0 ) {
+			$out[] = array( 'title' => (string) ( $p['title'] ?? '' ), 'amount' => (float) $p['amount'] );
+		}
+	}
+	return count( $out ) > 1 ? $out : array();
+}
+
+/**
  * Un pedido tal como lo entiende la caja. Los estados se leen según el origen: en la
  * caja, "en espera" es un apartado; en la web, "pendiente" es que dejó el pago a medias
  * (sin inventario descontado), "en espera" que el pago va en camino (PSE) y "fallido"
@@ -2216,6 +2250,7 @@ function dox_pos_format_order( $order ) {
 		'source'       => 'web' === $origin ? dox_pos_order_source( $order ) : '',
 		'channel'      => $caja ? $order->get_meta( '_dox_pos_channel' ) : dox_pos_origin_label( $origin ),
 		'payment'      => $order->get_payment_method_title(),
+		'payments'     => dox_pos_order_split_parts( $order ), // Cuánto entró por cada una, si el pago fue repartido.
 		// Al teléfono, un contraentrega sin entregar no está pagado. La caja web mira paid junto con cod y sigue igual.
 		'paid'         => $order->is_paid() && ! ( 'cod' === $order->get_payment_method() && in_array( $st[0], array( 'por_enviar', 'enviado' ), true ) && dox_pos_app_phone() ),
 		'cod'          => 'cod' === $order->get_payment_method(), // Contraentrega: "procesando" no es pagado.

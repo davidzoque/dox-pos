@@ -111,9 +111,13 @@ dox_pos_enqueue_caja( $cfg );
 							<?php endif; ?>
 						</div>
 						<div class="grp">
-							<h4><?php esc_html_e( 'Payment', 'dox-pos' ); ?></h4>
+							<h4>
+								<?php esc_html_e( 'Payment', 'dox-pos' ); ?>
+								<button type="button" class="undo" id="f-dividir" hidden></button>
+							</h4>
 							<div class="saldo" id="f-saldo" hidden></div>
 							<div class="chips" id="f-pago"></div>
+							<div class="partes repar" id="f-partes" hidden></div>
 							<div class="field mt"<?php echo 0 === dox_pos_discount_max() ? ' hidden' : ''; // Sin descuentos para este usuario (Ajustes > Ventas). ?>><label for="f-desc"><?php esc_html_e( 'Discount', 'dox-pos' ); ?></label><input id="f-desc" value="0" inputmode="<?php echo esc_attr( $im ); ?>"></div>
 						</div>
 						<div class="grp" id="g-envio">

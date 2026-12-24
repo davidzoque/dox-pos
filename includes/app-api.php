@@ -988,6 +988,11 @@ function dox_pos_app_quote( $data, $q ) {
 	}
 
 	$owed = max( 0.0, round( $grand - $credit, $dec ) );
+	if ( ! $counter && ! $hold && ! $covered && ! empty( $data['payments'] ) && is_array( $data['payments'] ) ) {
+		$split = dox_pos_sale_split( $data['payments'], $owed ); // El pago repartido de Vender.
+		$report( $split );
+		$pay = array( 'paid' => true );
+	}
 	if ( $abono > 0 ) {
 		$report( dox_pos_deposit_amount_problem( $abono, $owed, dox_pos_currency() ) ); // La regla del abono a un apartado.
 	}
