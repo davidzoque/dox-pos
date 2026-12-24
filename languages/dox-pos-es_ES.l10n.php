@@ -1995,6 +1995,7 @@ return array(
 		'Write how many pieces carry each size on their tag.' => 'Escribe cuántas prendas llevan cada talla en la etiqueta.',
 		'Write how much the deposit is.' => 'Escribe de cuánto es el abono.',
 		'Write how much was paid with %s, or take it off.' => 'Escribe cuánto se pagó con %s, o quítala.',
+		'Write how much was paid with each one.' => 'Escribe cuánto se pagó con cada una.',
 		'Write off' => 'Dar de baja',
 		'Write off stock' => 'Dar de baja inventario',
 		'Write the amount.' => 'Escribe el importe.',

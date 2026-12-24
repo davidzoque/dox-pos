@@ -486,7 +486,8 @@ function dox_pos_history_refunds( $range ) {
 
 /**
  * Un pago repartido que se devolvió entero por donde entró: cuánto sale de cada forma de pago. De una devolución parcial
- * no se sabe por cuál salió, y va con el nombre de todas.
+ * no se sabe por cuál salió, y va con el nombre de todas. Las del Mostrador quedan como estaban: el cierre de su caja solo
+ * descuenta del cajón lo que se devolvió en efectivo, y la caja del día tiene que decir lo mismo.
  *
  * @param WC_Order_Refund $refund La devolución.
  * @param WC_Order        $parent Su pedido.
@@ -495,7 +496,7 @@ function dox_pos_history_refunds( $range ) {
  * @return array<string,float> Nombre => importe. Vacío si no aplica.
  */
 function dox_pos_refund_split_parts( $refund, $parent, $amount, $titles ) {
-	if ( 'dox_pos_split' !== $parent->get_payment_method() || ! in_array( (string) $refund->get_meta( '_dox_pos_refund_method' ), array( '', 'original' ), true ) ) {
+	if ( 'dox_pos_split' !== $parent->get_payment_method() || $parent->get_meta( '_dox_pos_shift' ) || ! in_array( (string) $refund->get_meta( '_dox_pos_refund_method' ), array( '', 'original' ), true ) ) {
 		return array();
 	}
 	$out   = array();

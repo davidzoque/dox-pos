@@ -3280,18 +3280,20 @@
 			});
 		}
 		[...box.querySelectorAll("input")].forEach((inp, i) => { if (inp !== document.activeElement || !st.partes[i].m) inp.value = st.partes[i].v ? miles(st.partes[i].v) : ""; });
-		const est = box.querySelector(".repar-est"), solo = st.partes.length < 2;
-		est.classList.toggle("mal", solo || falta !== 0);
-		est.innerHTML = solo ? "<span>" + esc(__("Choose another method above.", "dox-pos")) + "</span>" : "<span>" + esc(falta > 0 ? __("Missing", "dox-pos") : falta < 0 ? __("Too much", "dox-pos") : __("Complete", "dox-pos")) + "</span><span>" + dinero(falta ? Math.abs(falta) : total) + "</span>";
+		// Suma el total pero alguna quedó en cero: todavía no está completo, falta decir cuánto entró con cada una.
+		const est = box.querySelector(".repar-est"), solo = st.partes.length < 2, vacia = !falta && st.partes.some((p) => !(p.v > 0));
+		est.classList.toggle("mal", solo || vacia || falta !== 0);
+		est.innerHTML = solo || vacia ? "<span>" + esc(solo ? __("Choose another method above.", "dox-pos") : __("Write how much was paid with each one.", "dox-pos")) + "</span>" : "<span>" + esc(falta > 0 ? __("Missing", "dox-pos") : falta < 0 ? __("Too much", "dox-pos") : __("Complete", "dox-pos")) + "</span><span>" + dinero(falta ? Math.abs(falta) : total) + "</span>";
 	}
 	// Las que siguen en la tienda, de lo guardado en el teléfono.
 	function partesGuardadas(arr) {
 		const out = (Array.isArray(arr) ? arr : []).filter((p) => p && PAGOS_YA.some((x) => x[0] === p.key)).map((p) => ({ key: p.key, v: +p.v || 0, m: !!p.m }));
+		if (out.length && out.length < arr.length) out.forEach((p) => { p.m = true; }); // Falta una que ya no está: lo suyo no se le carga a otra, queda por repartir.
 		return out.length ? out : null;
 	}
 	// Lo que impide cobrar con el pago repartido, y el campo por corregir. Null si está bien.
 	function problemaPartes(total) {
-		if (!st.partes || st.partes.length < 2 || total <= 0) return null;
+		if (!st.partes || (st.partes.length < 2 && !st.partes[0].m) || total <= 0) return null;
 		const falta = repartir(total);
 		const i = st.partes.findIndex((p) => !(p.v > 0));
 		const campo = (n) => $("#f-parte-" + n);

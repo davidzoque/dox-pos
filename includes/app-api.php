@@ -974,6 +974,12 @@ function dox_pos_app_quote( $data, $q ) {
 		$credit = round( max( 0.0, min( $all ? $balance : $want, $balance, $room ) ), $dec ); // Nunca más del que tiene.
 	}
 	$covered = $credit > 0 && $grand - $credit <= 0.00001; // Pagada entera con saldo.
+	$owed = max( 0.0, round( $grand - $credit, $dec ) );
+	if ( ! $counter && ! $hold && $owed > 0 && ! empty( $data['payments'] ) && is_array( $data['payments'] ) ) {
+		$split = dox_pos_sale_split( $data['payments'], $owed ); // El pago repartido de Vender, antes de mirar si está cobrada (igual que al registrar).
+		$report( $split );
+		$pay = array( 'paid' => true );
+	}
 
 	if ( ! empty( $data['backdate'] ) ) {
 		$backdate = dox_pos_backdate_check( $data['backdate'] );
@@ -987,12 +993,6 @@ function dox_pos_app_quote( $data, $q ) {
 		$report( dox_pos_counter_split( (array) ( $data['payments'] ?? array() ), $pay_key, round( $grand - $credit, $dec ), isset( $data['tendered'] ) ? (float) wc_format_decimal( $data['tendered'] ) : null ) );
 	}
 
-	$owed = max( 0.0, round( $grand - $credit, $dec ) );
-	if ( ! $counter && ! $hold && ! $covered && ! empty( $data['payments'] ) && is_array( $data['payments'] ) ) {
-		$split = dox_pos_sale_split( $data['payments'], $owed ); // El pago repartido de Vender.
-		$report( $split );
-		$pay = array( 'paid' => true );
-	}
 	if ( $abono > 0 ) {
 		$report( dox_pos_deposit_amount_problem( $abono, $owed, dox_pos_currency() ) ); // La regla del abono a un apartado.
 	}

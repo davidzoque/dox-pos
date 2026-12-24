@@ -866,7 +866,7 @@ function dox_pos_create_order_locked( $data, $hold ) {
 		$order->set_payment_method_title( $pay['title'] );
 	}
 	// En Vender, el pago repartido entre varias formas de pago. Lo del Mostrador va más abajo, con su cambio y su caja.
-	if ( ! $counter && ! $hold && ! $all_credit && ! empty( $data['payments'] ) && is_array( $data['payments'] ) ) {
+	if ( ! $counter && ! $hold && ! $all_credit && (float) $order->get_total() > 0 && ! empty( $data['payments'] ) && is_array( $data['payments'] ) ) {
 		$split = dox_pos_sale_split( $data['payments'], (float) $order->get_total() );
 		if ( is_wp_error( $split ) ) {
 			$order->delete( true );

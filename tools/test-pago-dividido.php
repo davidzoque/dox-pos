@@ -121,6 +121,21 @@ list( , $d, $o ) = $sell( array( 'discount' => 10, 'shipping' => array( 'label' 
 $check( 'con descuento y envío', $o && 105.0 === (float) $o->get_total(), $d );
 list( , $d, $o ) = $sell( array( 'hold' => true, 'payments' => $parts( array( 'p_nequi1', 60 ), array( 'p_davi11', 40 ) ) ) );
 $check( 'un apartado no se da por pagado', $o && 'on-hold' === $o->get_status() && '' === $o->get_meta( '_dox_pos_payments' ), $d );
+list( , $d, $o ) = $sell( array( 'payment' => 'p_davi11', 'discount' => 100, 'payments' => $parts( array( 'p_nequi1', 60 ), array( 'p_davi11', 40 ) ) ) );
+$check( 'con total cero queda la forma elegida', $o && 0.0 === (float) $o->get_total() && 'DaviPlata' === $o->get_payment_method_title() && '' === $o->get_meta( '_dox_pos_payments' ), $d );
+$otro = array( 'payment' => 'contraentrega', 'backdate' => array( 'date' => gmdate( 'Y-m-d', strtotime( $today . ' -2 days' ) ), 'reason' => 'prueba' ), 'payments' => $parts( array( 'p_nequi1', 60 ), array( 'p_davi11', 40 ) ) );
+$q    = $quote( $otro );
+list( , $d, $o ) = $sell( $otro );
+$check( 'de otro día: el cálculo previo y el registro dicen lo mismo', $q['ok'] && $o, array( $q, $d ) );
+
+// Una del Mostrador devuelta entera: la caja del día dice lo mismo que el cierre de su caja, que solo descuenta el efectivo devuelto.
+list( , , $o ) = $sell( array( 'payments' => $parts( array( 'p_nequi1', 60 ), array( 'p_davi11', 40 ) ) ) );
+$o->update_meta_data( '_dox_pos_shift', 999999 );
+$o->save();
+$cm = $cash();
+wc_create_refund( array( 'order_id' => $o->get_id(), 'amount' => 100 ) );
+$cn = $cash();
+$check( 'Mostrador: la devolución no se reparte', 0.0 === $diff( $cm, $cn, 'Nequi' ) && -100.0 === $diff( $cm, $cn, 'Nequi + DaviPlata' ), array( $cm, $cn ) );
 
 // El mismo envío dos veces.
 $ref             = wp_generate_uuid4();
@@ -144,7 +159,7 @@ list( , , $o ) = $sell( array( 'payments' => $parts( array( 'p_nequi1', 60 ), ar
 $c3            = $cash();
 wc_create_refund( array( 'order_id' => $o->get_id(), 'amount' => 100 ) );
 $c4 = $cash();
-$check( 'devuelta entera: cada una lo suyo', abs( $c4[1] - $c3[1] + ( 'refunded' === wc_get_order( $o->get_id() )->get_status() ? 100 : 100 ) ) < 0.01 && ! isset( $c4[0]['Nequi + DaviPlata'] ) && -60.0 === $diff( $c3, $c4, 'Nequi' ) && -40.0 === $diff( $c3, $c4, 'DaviPlata' ), array( $c3, $c4 ) );
+$check( 'devuelta entera: cada una lo suyo', abs( $c4[1] - $c3[1] + ( 'refunded' === wc_get_order( $o->get_id() )->get_status() ? 100 : 100 ) ) < 0.01 && 0.0 === $diff( $c3, $c4, 'Nequi + DaviPlata' ) && -60.0 === $diff( $c3, $c4, 'Nequi' ) && -40.0 === $diff( $c3, $c4, 'DaviPlata' ), array( $c3, $c4 ) );
 list( , , $o ) = $sell( array( 'payments' => $parts( array( 'p_nequi1', 60 ), array( 'p_davi11', 40 ) ) ) );
 $c5            = $cash();
 wc_create_refund( array( 'order_id' => $o->get_id(), 'amount' => 25 ) );
