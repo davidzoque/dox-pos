@@ -354,8 +354,21 @@ function dox_pos_top_products( $days = 30, $fresh = false ) {
 	}
 	$t0    = new DateTime( wp_date( 'Y-m-d' ) . ' 12:00:00', wp_timezone() );
 	$range = dox_pos_history_range( ( clone $t0 )->modify( '-' . ( $days - 1 ) . ' days' )->format( 'Y-m-d' ), $t0->format( 'Y-m-d' ) );
-	$ids   = dox_pos_history_order_ids( $range, 0, DOX_POS_SOLD );
-	$agg   = array();
+	$top   = dox_pos_top_in_range( $range );
+	set_transient( $key, $top, HOUR_IN_SECONDS );
+	return $top;
+}
+
+/**
+ * Lo más vendido entre dos fechas, sin caché: unidades e importe ya sin lo devuelto.
+ *
+ * @param array $range Lo de dox_pos_history_range().
+ * @param int   $limit Cuántos productos.
+ * @return array [{id, units, total}]
+ */
+function dox_pos_top_in_range( $range, $limit = 30 ) {
+	$ids = dox_pos_history_order_ids( $range, 0, DOX_POS_SOLD );
+	$agg = array();
 	if ( $ids ) {
 		global $wpdb;
 		$oi   = $wpdb->prefix . 'woocommerce_order_items';
@@ -424,9 +437,7 @@ function dox_pos_top_products( $days = 30, $fresh = false ) {
 		}
 	}
 	uasort( $agg, fn( $a, $b ) => $b['units'] <=> $a['units'] ?: $b['total'] <=> $a['total'] );
-	$top = array_slice( array_values( $agg ), 0, 30 );
-	set_transient( $key, $top, HOUR_IN_SECONDS );
-	return $top;
+	return array_slice( array_values( $agg ), 0, $limit );
 }
 
 /**

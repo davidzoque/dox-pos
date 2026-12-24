@@ -1,6 +1,6 @@
 <?php
 /**
- * Lo que la caja le da a las apps nativas además de lo que ya usa la web: las rutas /app/home, /app/scan y
+ * Lo que la caja le da a las apps nativas además de lo que ya usa la web: las rutas /app/home, /app/reports, /app/scan y
  * /app/products/{id}, y los campos añadidos a la lista de pedidos y a la cotización. Las cuentas y las reglas
  * viven aquí, en el servidor, para que la app no calcule nada. Todo existe solo con la conexión encendida
  * (ver includes/app.php); con ella apagada, la caja responde igual que siempre.
@@ -14,6 +14,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 const DOX_POS_APP_HOME_RECENT = 6;  // Las últimas ventas del Inicio.
 const DOX_POS_APP_HOME_ITEMS  = 20; // Cuántos pedidos por cobrar y por enviar trae el Inicio.
+const DOX_POS_APP_REPORT_TOP = 10; // Cuántos productos trae lo más vendido.
+const DOX_POS_APP_REPORT_DAYS = 62; // Con más días que estos la gráfica va por meses.
 const DOX_POS_APP_MAX_STOCK   = 1000000; // Más que esto en existencias es un dedo mal puesto.
 
 /**
@@ -28,6 +30,15 @@ function dox_pos_app_api_routes() {
 			'methods'             => WP_REST_Server::READABLE,
 			'callback'            => fn() => rest_ensure_response( dox_pos_app_home() ),
 			'permission_callback' => 'dox_pos_rest_permission',
+		)
+	);
+	register_rest_route(
+		$ns,
+		'/app/reports',
+		array(
+			'methods'             => WP_REST_Server::READABLE,
+			'callback'            => fn( WP_REST_Request $request ) => rest_ensure_response( dox_pos_app_reports( $request->get_param( 'period' ), $request->get_param( 'from' ), $request->get_param( 'to' ) ) ),
+			'permission_callback' => 'dox_pos_rest_history_permission',
 		)
 	);
 	register_rest_route(
@@ -1082,5 +1093,193 @@ function dox_pos_app_quote( $data, $q ) {
 			'errors'  => $errors,
 			'ok'      => ! $errors,
 		)
+	);
+}
+
+/* -------------------------------------------------------------- Los informes */
+
+/**
+ * Las fechas de un informe y las del periodo con que se compara, con las mismas reglas del Panel: la semana empieza
+ * el lunes, y lo que va de semana o de mes se compara con los mismos días de antes, no con el periodo entero.
+ *
+ * @param mixed       $period today, week, month, last_month o custom (con from y to).
+ * @param mixed       $from   AAAA-MM-DD.
+ * @param mixed       $to     AAAA-MM-DD.
+ * @param string|null $today  Hoy en la tienda (las pruebas pasan otro).
+ * @return array{period:string,from:string,to:string,prev_from:string,prev_to:string}
+ */
+function dox_pos_app_report_dates( $period, $from = '', $to = '', $today = null ) {
+	$today = $today ? $today : wp_date( 'Y-m-d' );
+	$t0    = new DateTime( $today . ' 12:00:00', wp_timezone() ); // Al mediodía: sumar días no tropieza con cambios de hora.
+	$day   = fn( $date, $move ) => ( clone $date )->modify( $move )->format( 'Y-m-d' );
+	switch ( $period ) {
+		case 'week':
+			$back = (int) $t0->format( 'N' ) - 1;
+			$out  = array( $day( $t0, "-$back days" ), $today, $day( $t0, '-' . ( $back + 7 ) . ' days' ), $day( $t0, '-7 days' ) );
+			break;
+		case 'month':
+			$last = ( clone $t0 )->modify( 'first day of last month' );
+			$same = min( (int) $t0->format( 'j' ), (int) $last->format( 't' ) );
+			$out  = array( $t0->format( 'Y-m-01' ), $today, $last->format( 'Y-m-d' ), $last->format( 'Y-m-' ) . sprintf( '%02d', $same ) );
+			break;
+		case 'last_month':
+			$last = ( clone $t0 )->modify( 'first day of last month' );
+			$prev = ( clone $last )->modify( 'first day of last month' );
+			$out  = array( $last->format( 'Y-m-01' ), $last->format( 'Y-m-t' ), $prev->format( 'Y-m-01' ), $prev->format( 'Y-m-t' ) );
+			break;
+		case 'custom':
+			$range = dox_pos_history_range( is_string( $from ) ? $from : '', is_string( $to ) ? $to : '' );
+			$start = new DateTime( $range['from'] . ' 12:00:00', wp_timezone() );
+			$days  = (int) $start->diff( new DateTime( $range['to'] . ' 12:00:00', wp_timezone() ) )->days + 1;
+			$out   = array( $range['from'], $range['to'], $day( $start, "-$days days" ), $day( $start, '-1 day' ) );
+			break;
+		default:
+			$period = 'today';
+			$out    = array( $today, $today, $day( $t0, '-1 day' ), $day( $t0, '-1 day' ) );
+	}
+	return array(
+		'period'    => $period,
+		'from'      => $out[0],
+		'to'        => $out[1],
+		'prev_from' => $out[2],
+		'prev_to'   => $out[3],
+	);
+}
+
+/**
+ * Lo vendido en un día hasta una hora de reloj, con la regla de dox_pos_history_sales().
+ *
+ * @param string $day   AAAA-MM-DD.
+ * @param string $clock HH:MM:SS.
+ * @return array{sold:float,orders:int}
+ */
+function dox_pos_app_sold_until( $day, $clock ) {
+	$sum = array(
+		'sold'   => 0.0,
+		'orders' => 0,
+	);
+	dox_pos_history_each_order(
+		dox_pos_history_order_ids( dox_pos_history_range( $day, $day ), 0, DOX_POS_SOLD ),
+		function ( $o ) use ( $clock, &$sum ) {
+			$at = dox_pos_order_sale_date( $o );
+			if ( $at && $at->date_i18n( 'H:i:s' ) <= $clock ) {
+				$sum['sold'] += round( (float) $o->get_total() - (float) $o->get_total_refunded(), 2 );
+				++$sum['orders'];
+			}
+		}
+	);
+	$sum['sold'] = round( $sum['sold'], 2 );
+	return $sum;
+}
+
+/**
+ * Los informes de la app en una sola petición, sin la lista de pedidos: totales, comparación, gráfica, ganancia y los
+ * repartos. Las cifras son las de dox_pos_history_sales(), las mismas del Historial de la caja.
+ *
+ * @param mixed $period Ver dox_pos_app_report_dates().
+ * @param mixed $from   AAAA-MM-DD.
+ * @param mixed $to     AAAA-MM-DD.
+ * @return array
+ */
+function dox_pos_app_reports( $period, $from = '', $to = '' ) {
+	dox_pos_big_job();
+	$dates    = dox_pos_app_report_dates( $period, $from, $to );
+	$sales    = dox_pos_history_sales( $dates['from'], $dates['to'], 0, 0, false );
+	$totals   = $sales['totals'];
+	$currency = strtoupper( dox_pos_report_currency() ? dox_pos_report_currency() : dox_pos_currency() );
+	if ( 'today' === $dates['period'] ) {
+		$before = dox_pos_app_sold_until( $dates['prev_from'], wp_date( 'H:i:s' ) ); // Como en el Inicio: ayer a esta misma hora.
+	} else {
+		$prev   = dox_pos_history_sales( $dates['prev_from'], $dates['prev_to'], 0, 0, false )['totals'];
+		$before = array(
+			'sold'   => $prev['sold'],
+			'orders' => $prev['orders'],
+		);
+	}
+
+	// La gráfica: cada día, o cada mes si son muchos. Lo que no vendió va en cero, para no saltarse huecos.
+	$tz      = wp_timezone();
+	$at      = new DateTime( $dates['from'] . ' 12:00:00', $tz );
+	$end     = new DateTime( $dates['to'] . ' 12:00:00', $tz );
+	$monthly = (int) $at->diff( $end )->days + 1 > DOX_POS_APP_REPORT_DAYS;
+	$series  = array();
+	for ( ; $at <= $end; $at->modify( '+1 day' ) ) {
+		$key            = $at->format( $monthly ? 'Y-m-01' : 'Y-m-d' );
+		$series[ $key ] = array(
+			'date'   => $key,
+			'sold'   => 0.0,
+			'orders' => 0,
+		);
+	}
+	foreach ( $sales['by_day'] as $row ) {
+		$key = $monthly ? substr( $row['name'], 0, 7 ) . '-01' : $row['name'];
+		if ( isset( $series[ $key ] ) ) {
+			$series[ $key ]['sold']    = round( $series[ $key ]['sold'] + $row['total'], 2 );
+			$series[ $key ]['orders'] += $row['n'];
+		}
+	}
+
+	$split = fn( $rows ) => array_map(
+		fn( $row ) => array(
+			'name'   => (string) $row['name'],
+			'sold'   => $row['total'],
+			'orders' => (int) $row['n'],
+		),
+		$rows
+	);
+	$top   = array();
+	foreach ( dox_pos_top_in_range( dox_pos_history_range( $dates['from'], $dates['to'] ), DOX_POS_APP_REPORT_TOP * 2 ) as $row ) {
+		$product = wc_get_product( $row['id'] );
+		if ( ! $product || 'trash' === $product->get_status() ) {
+			continue;
+		}
+		$top[] = array(
+			'id'    => (int) $row['id'],
+			'name'  => $product->get_name(),
+			'image' => $product->get_image_id() ? (string) wp_get_attachment_image_url( $product->get_image_id(), 'woocommerce_thumbnail' ) : '',
+			'units' => (int) $row['units'],
+			'sold'  => round( (float) $row['total'], 2 ),
+		);
+		if ( count( $top ) >= DOX_POS_APP_REPORT_TOP ) {
+			break;
+		}
+	}
+
+	return array(
+		'period'    => $dates['period'],
+		'from'      => $dates['from'],
+		'to'        => $dates['to'],
+		'today'     => wp_date( 'Y-m-d' ),
+		'currency'  => $currency,
+		'decimals'  => dox_pos_decimals( $currency ),
+		'totals'    => array(
+			'sold'     => $totals['sold'],
+			'orders'   => $totals['orders'],
+			'units'    => $totals['units'],
+			'avg'      => $totals['avg'],
+			'shipping' => $totals['shipping'],
+			'refunded' => $totals['refunded'],
+		),
+		'previous'  => array(
+			'from'     => $dates['prev_from'],
+			'to'       => $dates['prev_to'],
+			'sold'     => $before['sold'],
+			'orders'   => $before['orders'],
+			'sold_pct' => $before['sold'] > 0 ? round( ( $totals['sold'] - $before['sold'] ) / $before['sold'] * 100, 1 ) : null,
+		),
+		// null: esta persona no ve costos. Las ventas sin costo se cuentan aparte, no suman ganancia.
+		'profit'    => $sales['costs'] ? array(
+			'amount'       => $totals['profit'],
+			'margin'       => $totals['margin'],
+			'with_cost'    => $totals['profit_n'],
+			'without_cost' => $totals['no_cost_n'],
+			'losses'       => $sales['losses'] ? $totals['losses_total'] : 0.0,
+		) : null,
+		'unit'      => $monthly ? 'month' : 'day',
+		'series'    => array_values( $series ),
+		'top'       => $top,
+		'payments'  => $split( $sales['by_payment'] ),
+		'channels'  => $split( $sales['by_channel'] ),
+		'sellers'   => $split( $sales['by_seller'] ),
 	);
 }
