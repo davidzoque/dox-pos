@@ -2,6 +2,17 @@
 
 Every version, newest first. The readme on WordPress.org shows only the recent ones.
 
+= 0.76.0 =
+* New: split the payment in Sell. A paid sale can come in through two or more payment methods, for example part by bank transfer and part by card. With two methods, you write one amount and the other fills in on its own. If the amounts do not add up to the total, the register says so and does not record the sale. It is for paid sales, not for layaways.
+* New: the order, "Collected today" and the reports show how much came in through each payment method. Sales split at the Counter also show separated by method in the sales report now.
+* New: a split sale from Sell that is refunded in full takes its part out of each payment method. A partial refund keeps the name of all of them.
+* Fix: when several sales of the same product come in at the same moment, from the register or from the website, one that still had units available is no longer rejected, and with WooCommerce older than 11.3.1 the register no longer oversells the last ones.
+* Improved: a sale no longer waits for a slow plugin that is working on another sale.
+* Fix: the email the customer gets for a sale made in the register goes out in the main language of the store when it uses Polylang, instead of in English when the WordPress language was never set.
+* Fix: a product that is not published, or a size that is turned off, no longer shows its details in the register to someone who cannot edit products.
+* Fix: the names of the address fields (State, Postcode...) show in the language of the register even if the store does not have WooCommerce's translation installed.
+* Under the hood: more groundwork for connecting phones to the register. It is still switched off by default.
+
 = 0.75.0 =
 * New: "Restore" on cancelled orders. It asks first and says which status the order goes back to, takes its units out of the stock again (with the same actual sizes if they are still there) and uses the customer's store credit again. If a unit is missing, the credit was already spent or there is a refund, nothing changes and it says why. No emails are sent and it does not count as a new sale.
 * New: orders cancelled with an earlier version go back to the status in their notes, in any language the store has installed. If that status cannot be known, only administrators and shop managers can restore them.

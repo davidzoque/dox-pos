@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 0.75.0
+Stable tag: 0.76.0
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -122,6 +122,17 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 == Changelog ==
 
+= 0.76.0 =
+* New: split the payment in Sell. A paid sale can come in through two or more payment methods, for example part by bank transfer and part by card. With two methods, you write one amount and the other fills in on its own. If the amounts do not add up to the total, the register says so and does not record the sale. It is for paid sales, not for layaways.
+* New: the order, "Collected today" and the reports show how much came in through each payment method. Sales split at the Counter also show separated by method in the sales report now.
+* New: a split sale from Sell that is refunded in full takes its part out of each payment method. A partial refund keeps the name of all of them.
+* Fix: when several sales of the same product come in at the same moment, from the register or from the website, one that still had units available is no longer rejected, and with WooCommerce older than 11.3.1 the register no longer oversells the last ones.
+* Improved: a sale no longer waits for a slow plugin that is working on another sale.
+* Fix: the email the customer gets for a sale made in the register goes out in the main language of the store when it uses Polylang, instead of in English when the WordPress language was never set.
+* Fix: a product that is not published, or a size that is turned off, no longer shows its details in the register to someone who cannot edit products.
+* Fix: the names of the address fields (State, Postcode...) show in the language of the register even if the store does not have WooCommerce's translation installed.
+* Under the hood: more groundwork for connecting phones to the register. It is still switched off by default.
+
 = 0.75.0 =
 * New: "Restore" on cancelled orders. It asks first and says which status the order goes back to, takes its units out of the stock again (with the same actual sizes if they are still there) and uses the customer's store credit again. If a unit is missing, the credit was already spent or there is a refund, nothing changes and it says why. No emails are sent and it does not count as a new sale.
 * New: orders cancelled with an earlier version go back to the status in their notes, in any language the store has installed. If that status cannot be known, only administrators and shop managers can restore them.
@@ -158,12 +169,5 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 * Improved: turning off "Published in the store" now saves the product as a draft in WooCommerce instead of private, which is the signal Meta for WooCommerce uses to also remove it from its catalog and ads. The register still shows it as Hidden.
 * Note: products that were already hidden as private do not change. To take them out of Meta, publish them and hide them again.
 * Dox POS Pro users: update both together (this version and Dox POS Pro 0.45.0). On a store in several languages, hiding keeps using private until the Pro is updated.
-
-= 0.71.0 =
-* New: inventory write-offs now show and add up as Losses across Reports (Sales, Daily Cash, Movements and Excel exports, each with a Write-offs sheet), even on stores with no product costs set. When writing stock off, you can type a loss value per unit by hand (or leave it blank and set or edit it later from Reports with one tap).
-* New: Reports > Sales now shows "Sales · no shipping" (net sales without shipping) alongside gross sales and total shipping, with matching columns in the Excel export.
-* Improved: "By day" in Reports > Sales now uses the full width in a 3-column calendar grid, Reports > Movements and Performance have a dedicated green Excel download button on a single-row toolbar, and mobile report tabs wrap cleanly into balanced rows with no unreachable hidden menu.
-* Fix: sticky table header in Orders no longer lets scrolled rows peek through above it; fixed horizontal overflow at 320px to 390px across the register (including the top bar with long usernames, 90-day chart labels and Settings fields).
-* Fix: hardened accounting, currency and concurrency edge cases across layaway refunds, partial-refund cancellations, Counter double-charge locks, tax recalculation, camera scanner cleanup and offline queue error handling.
 
 Full changelog: https://help.doxstudio.com/dox-pos-changelog/
