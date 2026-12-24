@@ -32,8 +32,11 @@ delete_transient( 'dox_pos_stock_terms_retry' );
 flush_rewrite_rules();
 
 // Las llaves de los teléfonos y los códigos de la app se borran siempre, en todos los sitios de la red.
+// Antes, los avisos de venta: el intermediario borra los teléfonos y aquí se van sus tablas y el secreto.
+require_once __DIR__ . '/includes/push.php';
 foreach ( is_multisite() ? get_sites( array( 'fields' => 'ids', 'number' => 0 ) ) : array( get_current_blog_id() ) as $dox_pos_site ) {
 	$dox_pos_switched = is_multisite() && switch_to_blog( $dox_pos_site );
+	dox_pos_push_clean( true );
 	$GLOBALS['wpdb']->query( $GLOBALS['wpdb']->prepare( 'DROP TABLE IF EXISTS %i', $GLOBALS['wpdb']->prefix . 'dox_pos_app_codes' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	$GLOBALS['wpdb']->query( $GLOBALS['wpdb']->prepare( 'DROP TABLE IF EXISTS %i', $GLOBALS['wpdb']->prefix . 'dox_pos_app_phones' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	delete_option( 'dox_pos_app_db' );

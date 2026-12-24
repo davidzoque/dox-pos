@@ -512,6 +512,9 @@ function dox_pos_app_maker_ok( $row, $user ) {
 function dox_pos_app_expire() {
 	global $wpdb;
 	$wpdb->query( $wpdb->prepare( 'UPDATE %i SET revoked_at = %s WHERE revoked_at IS NULL AND COALESCE(last_used_at, created_at) < %s', dox_pos_app_phones_table(), gmdate( 'Y-m-d H:i:s' ), dox_pos_app_idle_cutoff() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	if ( $wpdb->rows_affected ) {
+		do_action( 'dox_pos_app_phones_changed' );
+	}
 }
 
 /**
@@ -758,6 +761,7 @@ function dox_pos_app_taken( $user, $phone ) {
 		return false;
 	}
 	$wpdb->query( $wpdb->prepare( 'UPDATE %i SET revoked_at = %s WHERE user_id = %d AND id <> %s AND revoked_at IS NULL', dox_pos_app_phones_table(), gmdate( 'Y-m-d H:i:s' ), $user->ID, $phone ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	do_action( 'dox_pos_app_phones_changed' );
 	return true;
 }
 
@@ -887,6 +891,7 @@ function dox_pos_app_revoke( $user_id, $given = false ) {
 	}
 	$wpdb->query( $wpdb->prepare( 'UPDATE %i SET revoked_at = %s WHERE ( user_id = %d OR created_by = %d ) AND revoked_at IS NULL', dox_pos_app_phones_table(), gmdate( 'Y-m-d H:i:s' ), $user_id, $given ? $user_id : 0 ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	$wpdb->query( $wpdb->prepare( 'UPDATE %i SET used_at = %s WHERE used_at IS NULL AND (user_id = %d OR created_by = %d OR actor_id = %d)', dox_pos_app_table(), gmdate( 'Y-m-d H:i:s' ), $user_id, $user_id, $user_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	do_action( 'dox_pos_app_phones_changed' );
 }
 
 /**
@@ -1346,7 +1351,7 @@ function dox_pos_app_pin_active( $active ) {
 }
 
 // El Pro corta con 423 antes de llegar a la ruta (rest_pre_dispatch, 10 y 11): se levanta para el
-// teléfono conectado, y para las dos rutas públicas de la conexión, que no tienen cajero.
+// teléfono conectado, y para las rutas públicas de la conexión y de los avisos, que no tienen cajero.
 function dox_pos_app_lift_pin( $result, $server, $request ) {
 	if ( ! is_wp_error( $result ) || 'dox_pos_pin' !== $result->get_error_code() ) {
 		return $result;
@@ -1355,7 +1360,7 @@ function dox_pos_app_lift_pin( $result, $server, $request ) {
 	if ( 0 !== strpos( $route, '/dox-pos/v1/' ) ) {
 		return $result;
 	}
-	return preg_match( '#^/dox-pos/v1/app/(info|claim)$#', $route ) || dox_pos_app_skips_pin() ? null : $result;
+	return preg_match( '#^/dox-pos/v1/(app/(info|claim)|push/enroll)$#', $route ) || dox_pos_app_skips_pin() ? null : $result;
 }
 
 // El código es para quien lo pide. Un administrador que no usa la app lo pide para quien sí: así le enseña el
@@ -1465,6 +1470,7 @@ function dox_pos_rest_app_me() {
 			),
 			'site' => dox_pos_app_site_info(),
 			'cfg'  => $cfg,
+			'push' => dox_pos_push_me(), // Los avisos de venta de ESTE teléfono (includes/push.php).
 		)
 	);
 }
@@ -1599,6 +1605,7 @@ function dox_pos_app_disconnect( $uid, $uuid ) {
 	if ( ! $done ) {
 		return new WP_Error( 'dox_pos_app_device', __( 'That phone is no longer connected.', 'dox-pos' ), array( 'status' => 404 ) );
 	}
+	do_action( 'dox_pos_app_phones_changed' );
 	return true;
 }
 

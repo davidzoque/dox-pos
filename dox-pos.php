@@ -52,6 +52,7 @@ require_once DOX_POS_PATH . 'includes/roles.php';
 require_once DOX_POS_PATH . 'includes/page.php';
 require_once DOX_POS_PATH . 'includes/app.php';
 require_once DOX_POS_PATH . 'includes/app-api.php';
+require_once DOX_POS_PATH . 'includes/push.php';
 require_once DOX_POS_PATH . 'includes/catalog.php';
 require_once DOX_POS_PATH . 'includes/settings.php';
 require_once DOX_POS_PATH . 'includes/shipping.php';
@@ -135,7 +136,11 @@ function dox_pos_activate() {
 }
 
 register_deactivation_hook( DOX_POS_FILE, 'dox_pos_deactivate' );
-function dox_pos_deactivate() {
+function dox_pos_deactivate( $network_wide = false ) {
+	// Los avisos de venta se apagan en los teléfonos: sin el plugin no hay quién los mande.
+	foreach ( $network_wide && is_multisite() ? get_sites( array( 'fields' => 'ids', 'number' => 0 ) ) : array( get_current_blog_id() ) as $site ) {
+		dox_pos_push_on_blog( $site, 'dox_pos_push_clean' );
+	}
 	if ( function_exists( 'as_unschedule_all_actions' ) ) {
 		as_unschedule_all_actions( 'dox_pos_clean_images' ); // La limpieza diaria de fotos sin usar.
 	}

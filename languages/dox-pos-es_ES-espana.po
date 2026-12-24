@@ -8233,3 +8233,39 @@ msgstr "Escribe cuánto se ha pagado con cada una."
 #: templates/caja.php
 msgid "Emails and messages in"
 msgstr "Correos y mensajes en"
+
+#: includes/push.php
+msgid "This store did not ask for that."
+msgstr "Esta tienda no ha pedido eso."
+
+#: includes/push.php
+msgid "Sale alerts are turned on from the phone app."
+msgstr "Los avisos de venta se activan desde la app del móvil."
+
+#: includes/push.php
+msgid "Your user cannot get sale alerts: it needs access to the orders."
+msgstr "Tu usuario no puede recibir avisos de venta: necesita acceso a los pedidos."
+
+#: includes/push.php
+msgid "Sale alerts could not be set up right now. Try again in a few minutes."
+msgstr "No se han podido preparar los avisos de venta. Vuelve a intentarlo en unos minutos."
+
+#: includes/push.php
+msgid "Say whether sale alerts are on or off."
+msgstr "Indica si los avisos de venta quedan activados o desactivados."
+
+#: includes/push.php
+msgid "Turn on sale alerts on this phone first."
+msgstr "Primero activa los avisos de venta en este móvil."
+
+#: includes/push.php
+msgid "Too many test alerts. Wait a minute and try again."
+msgstr "Demasiados avisos de prueba. Espera un minuto y vuelve a intentarlo."
+
+#: includes/push.php
+msgid "This phone is no longer registered for sale alerts. Turn them off and on again."
+msgstr "Este móvil ya no está registrado para los avisos de venta. Desactívalos y vuelve a activarlos."
+
+#: includes/push.php
+msgid "The test alert could not be sent. Try again in a moment."
+msgstr "No se ha podido enviar el aviso de prueba. Vuelve a intentarlo en un momento."
