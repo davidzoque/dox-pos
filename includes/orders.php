@@ -943,7 +943,6 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	$who = $counter
 		? sprintf( /* translators: %s: user */ __( 'Recorded at the counter by %s.', 'dox-pos' ), $user->display_name )
 		: sprintf( /* translators: 1: user, 2: sales channel */ __( 'Recorded from the register by %1$s. Channel: %2$s.', 'dox-pos' ), $user->display_name, $channel );
-	dox_pos_stock_turn_start( $order ); // Se suelta solo al descontar, antes de los correos.
 	if ( $hold ) {
 		/* translators: %s: "It expires on ..." or "It has no deadline." */
 		$order->update_status( 'on-hold', sprintf( __( 'On layaway. %s', 'dox-pos' ), dox_pos_deadline_phrase( $hours ) ) . ' ' . $who );
@@ -1006,7 +1005,7 @@ function dox_pos_stock_free( $p, $exclude = 0 ) {
 /**
  * Lo mismo, sin tomar por agotado lo que se está descontando en este instante: WooCommerce baja las existencias y
  * enseguida la reserva, y en medio esas unidades se cuentan dos veces. Si lo que falta es por lo retenido, se espera
- * el turno del producto (dox_pos_stock_lock_names) y se vuelve a leer.
+ * el turno del producto (dox_pos_stock_turn_acquire) y se vuelve a leer.
  *
  * @param WC_Product $p       Producto o variación.
  * @param int        $qty     Unidades que se piden.
@@ -1020,7 +1019,7 @@ function dox_pos_stock_free_sure( $p, $qty, $exclude = 0 ) {
 		return array( $free, $held );
 	}
 	$locks = dox_pos_stock_lock_names( array( $p ) );
-	if ( ! $locks || ! dox_pos_pool_lock_acquire( $locks, 10 ) ) {
+	if ( ! $locks || ! dox_pos_stock_turn_acquire( $locks ) ) {
 		return array( $free, $held );
 	}
 	try {
@@ -1166,8 +1165,8 @@ function dox_pos_shared_stock_problem( $lines, $exclude = 0, $check_near = true 
  * Reserva las unidades del pedido con el mecanismo del checkout de WooCommerce
  * (wc_reserve_stock_for_order): un INSERT condicionado que bloquea la fila del
  * inventario mientras compara, así que de dos pedidos simultáneos solo uno la consigue.
- * Además espera el turno de cada producto (dox_pos_stock_lock_names): así no cae a mitad del descuento de otra venta,
- * ni entre dos variaciones distintas de la misma bolsa.
+ * Si no alcanza, puede ser que otra venta esté descontando y sus unidades se cuenten dos veces: se espera el turno de
+ * los productos y se intenta otra vez. Quien tiene unidades de sobra no espera a nadie.
  *
  * @param WC_Order $order Pedido recién guardado, todavía pendiente.
  * @param array    $lines [ [product, qty] ], para decir cuál faltó.
@@ -1177,14 +1176,35 @@ function dox_pos_reserve_stock( $order, $lines ) {
 	if ( ! function_exists( 'wc_reserve_stock_for_order' ) ) {
 		return true; // WooCommerce anterior a 4.3: queda solo la comprobación previa.
 	}
-	$pool_locks = function_exists( 'dox_pos_pool_lock_names' ) ? dox_pos_pool_lock_names( array_column( $lines, 'product' ) ) : array();
-	$locks      = dox_pos_stock_lock_names( array_column( $lines, 'product' ) );
-	if ( ! dox_pos_pool_lock_acquire( $locks, 10 ) ) {
-		if ( $pool_locks ) {
-			return new WP_Error( 'dox_pos_ocupado', __( 'One of the products is being sold on another device. Try again in a moment.', 'dox-pos' ) );
-		}
-		$locks = array(); // Sin bolsas, la reserva de WooCommerce basta para no vender de más.
+	$out = dox_pos_reserve_stock_try( $order, $lines );
+	if ( ! is_wp_error( $out ) || 'dox_pos_sin_stock' !== $out->get_error_code() ) {
+		return $out;
 	}
+	$locks = dox_pos_stock_lock_names( array_column( $lines, 'product' ) );
+	if ( ! $locks || ! dox_pos_stock_turn_acquire( $locks ) ) {
+		return $out;
+	}
+	try {
+		return dox_pos_reserve_stock_try( $order, $lines );
+	} finally {
+		dox_pos_pool_lock_release( $locks );
+	}
+}
+
+/**
+ * Un intento de reserva. Las bolsas y los totales compartidos llevan además su candado común, el mismo del checkout,
+ * las entradas y las bajas, para que no compitan dos variaciones distintas de la misma bolsa.
+ *
+ * @param WC_Order $order Pedido pendiente.
+ * @param array    $lines [ [product, qty] ].
+ * @return true|WP_Error
+ */
+function dox_pos_reserve_stock_try( $order, $lines ) {
+	$pool_locks = function_exists( 'dox_pos_pool_lock_names' ) ? dox_pos_pool_lock_names( array_column( $lines, 'product' ) ) : array();
+	if ( $pool_locks && ! dox_pos_pool_lock_acquire( $pool_locks, 10 ) ) {
+		return new WP_Error( 'dox_pos_ocupado', __( 'One of the products is being sold on another device. Try again in a moment.', 'dox-pos' ) );
+	}
+	add_filter( 'woocommerce_query_for_reserved_stock', 'dox_pos_reserved_until_reduced', 20 );
 	try {
 		if ( $pool_locks ) {
 			// Con el candado común de la bolsa puesto, validamos existencias frescas contra la base antes de reservar.
@@ -1237,25 +1257,41 @@ function dox_pos_reserve_stock( $order, $lines ) {
 		}
 		return new WP_Error( 'dox_pos_sin_stock', __( 'One of the products was just sold somewhere else. Check the stock and try again.', 'dox-pos' ) );
 	} finally {
-		dox_pos_pool_lock_release( $locks );
+		remove_filter( 'woocommerce_query_for_reserved_stock', 'dox_pos_reserved_until_reduced', 20 );
+		if ( $pool_locks ) {
+			dox_pos_pool_lock_release( $pool_locks );
+		}
 	}
 	return true;
 }
 
 /**
- * Los candados de existencias de unos productos: los de sus bolsas y totales compartidos, que ya usan las entradas, las
- * bajas, la edición y el checkout, y uno por cada producto o talla que lleva las suyas. En una sola lista ordenada: todos
- * los piden en el mismo orden y no se traban.
+ * Al reservar en la caja, la reserva de otro pedido cuenta hasta que se suelta (al descontar), esté en el estado que
+ * esté. WooCommerce anterior a la 11.3.1 deja de contarla en cuanto el pedido figura como pagado, y cualquiera si otro
+ * plugin deja lo pagado en un estado suyo: en ese hueco, la misma unidad se vendía dos veces. Lo cancelado no cuenta.
+ *
+ * @param string $query La consulta de WooCommerce, ya preparada.
+ * @return string
+ */
+function dox_pos_reserved_until_reduced( $query ) {
+	return preg_replace( '/((?:posts\.post_|orders\.)status) IN \([^)]*\)/', "( $0 OR $1 NOT IN ( 'wc-cancelled', 'wc-refunded', 'wc-failed', 'trash', 'auto-draft' ) )", (string) $query, 1 );
+}
+
+/**
+ * El turno de unos productos: uno por bolsa, por total compartido o por cada producto o talla que lleva sus existencias.
+ * Lo tiene quien las está descontando. Es distinto del candado de las bolsas: quien solo reserva no espera a un
+ * descuento lento. Van ordenados: todos los piden en el mismo orden y no se traban.
  *
  * @param WC_Product[] $products Productos o variaciones.
  * @return string[]
  */
 function dox_pos_stock_lock_names( $products ) {
 	global $wpdb;
-	$names = dox_pos_pool_lock_names( $products );
+	$names = array();
 	foreach ( (array) $products as $p ) {
-		if ( $p instanceof WC_Product && $p->managing_stock() && ! $p->backorders_allowed() && ! dox_pos_pool_lock_names( array( $p ) ) ) {
-			$names[] = 'dox_pos_stock_' . md5( DB_NAME . $wpdb->prefix . $p->get_id() ); // Los candados son de todo el servidor de base de datos, no de cada tienda.
+		if ( $p instanceof WC_Product && $p->managing_stock() && ! $p->backorders_allowed() ) {
+			$shared  = dox_pos_pool_lock_names( array( $p ) );
+			$names[] = 'dox_pos_stock_' . md5( DB_NAME . $wpdb->prefix . ( $shared ? $shared[0] : $p->get_id() ) ); // Los candados son de todo el servidor de base de datos, no de cada tienda.
 		}
 	}
 	$names = array_values( array_unique( $names ) );
@@ -1263,31 +1299,43 @@ function dox_pos_stock_lock_names( $products ) {
 	return $names;
 }
 
+/**
+ * Pide el turno de unos productos. Toda la petición comparte unos 3 segundos de espera, y si una vez no llegó, las
+ * siguientes solo miran si está libre: con un plugin lento en el descuento de otra venta, esta no se queda esperando en
+ * cada producto. Ir sin turno no vende de más; como mucho, rechaza una venta que cabía.
+ *
+ * @param string[] $names Resultado de dox_pos_stock_lock_names().
+ * @param int      $max   Lo más que se espera por cada uno, en segundos.
+ * @return bool
+ */
+function dox_pos_stock_turn_acquire( $names, $max = 3 ) {
+	static $left = 3.0;
+	$taken = array();
+	foreach ( $names as $name ) {
+		$start = microtime( true );
+		$got   = dox_pos_pool_lock_acquire( array( $name ), min( $max, (int) round( $left ) ) );
+		$left  = $got ? max( 0.0, $left - ( microtime( true ) - $start ) ) : 0.0;
+		if ( ! $got ) {
+			dox_pos_pool_lock_release( $taken );
+			return false;
+		}
+		$taken[] = $name;
+	}
+	return true;
+}
+
 add_filter( 'woocommerce_can_reduce_order_stock', 'dox_pos_stock_turn_on_reduce', PHP_INT_MAX, 2 );
 /**
- * WooCommerce va a descontar un pedido, de la caja o de la web: que ninguna venta de la caja cuente esos productos a medias.
+ * WooCommerce va a descontar un pedido, de la caja o de la web: toma el turno de sus productos, para que ninguna venta
+ * de la caja los cuente a medias. La venta ya está hecha: si el turno no llega en un segundo se descuenta sin él.
  *
  * @param bool     $can   Si se descuenta.
  * @param WC_Order $order Pedido.
  * @return bool
  */
 function dox_pos_stock_turn_on_reduce( $can, $order = null ) {
-	if ( $can && $order instanceof WC_Order ) {
-		dox_pos_stock_turn_start( $order );
-	}
-	return $can;
-}
-
-/**
- * Toma el turno de los productos de un pedido que se va a descontar. Al vender se toma antes de cambiar el estado:
- * WooCommerce anterior a la 11.3.1 (y cualquiera, si otro plugin deja lo pagado en un estado suyo) deja de contar la
- * reserva en cuanto el pedido figura como pagado, y otra caja se llevaría la misma unidad antes de que se descuente. Si no llega el turno se sigue como siempre.
- *
- * @param WC_Order $order Pedido.
- */
-function dox_pos_stock_turn_start( $order ) {
-	if ( (int) $order->get_id() === ( $GLOBALS['dox_pos_stock_turn']['order'] ?? 0 ) ) {
-		return;
+	if ( ! $can || ! $order instanceof WC_Order ) {
+		return $can;
 	}
 	dox_pos_stock_turn_end(); // De un pedido anterior de esta misma petición que se cortó a medias.
 	$products = array();
@@ -1295,14 +1343,36 @@ function dox_pos_stock_turn_start( $order ) {
 		$products[] = $item instanceof WC_Order_Item_Product && ! $item->get_meta( '_reduced_stock' ) ? $item->get_product() : null;
 	}
 	$locks = dox_pos_stock_lock_names( $products );
-	if ( $locks && dox_pos_pool_lock_acquire( $locks, 10 ) ) {
+	if ( $locks && dox_pos_stock_turn_acquire( $locks, 1 ) ) {
 		$GLOBALS['dox_pos_stock_turn'] = array( 'order' => (int) $order->get_id(), 'locks' => $locks );
 	}
+	return $can;
 }
 
-// Ya descontado: antes de los correos de "quedan pocas" y "agotado", que tardan, y si no los hay, al terminar.
+add_action( 'woocommerce_reduce_order_item_stock', 'dox_pos_stock_lower_held', 0, 3 );
+/**
+ * Lo que ya bajó de las existencias deja de contar como reservado. WooCommerce lo hace desde la 11.3.1; en los
+ * anteriores la reserva entera sigue hasta después de descontar, y la caja la cuenta (dox_pos_reserved_until_reduced).
+ *
+ * @param WC_Order_Item_Product $item   Línea.
+ * @param array                 $change {product, from, to}.
+ * @param WC_Order              $order  Pedido.
+ */
+function dox_pos_stock_lower_held( $item, $change, $order ) {
+	global $wpdb;
+	if ( empty( $wpdb->wc_reserved_stock ) || method_exists( '\Automattic\WooCommerce\Checkout\Helpers\ReserveStock', 'lower_held_stock_for_product' ) || dox_pos_stock_lost( $change['product']->get_stock_managed_by_id() ) ) {
+		return;
+	}
+	$wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->wc_reserved_stock} SET stock_quantity = GREATEST( 0, stock_quantity - %f ) WHERE order_id = %d AND product_id = %d", (float) $change['from'] - (float) $change['to'], $order->get_id(), $change['product']->get_stock_managed_by_id() ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+}
+
+// Ya descontado: antes de los correos de "quedan pocas" y "agotado", que tardan, y si no los hay, al terminar. Y después
+// del cambio de estado, por si otro plugin dijo que no se descontara cuando el turno ya estaba tomado.
 foreach ( array( 'woocommerce_low_stock', 'woocommerce_no_stock', 'woocommerce_reduce_order_stock' ) as $dox_pos_hook ) {
 	add_action( $dox_pos_hook, 'dox_pos_stock_turn_end', 0, 0 );
+}
+foreach ( array( 'woocommerce_order_status_processing', 'woocommerce_order_status_on-hold', 'woocommerce_order_status_completed', 'woocommerce_payment_complete' ) as $dox_pos_hook ) {
+	add_action( $dox_pos_hook, 'dox_pos_stock_turn_end', 11, 0 ); // WooCommerce descuenta en el 10.
 }
 unset( $dox_pos_hook );
 /**
@@ -1313,6 +1383,19 @@ function dox_pos_stock_turn_end() {
 	unset( $GLOBALS['dox_pos_stock_turn'] );
 	if ( $turn ) {
 		dox_pos_pool_lock_release( $turn['locks'] );
+	}
+}
+
+add_action( 'woocommerce_order_note_added', 'dox_pos_stock_turn_on_note', 10, 2 );
+/**
+ * Si algo revienta al descontar, los avisos de arriba no llegan: WooCommerce atrapa el error y deja una nota en el pedido.
+ *
+ * @param int      $note_id Nota.
+ * @param WC_Order $order   Pedido.
+ */
+function dox_pos_stock_turn_on_note( $note_id, $order = null ) {
+	if ( $order instanceof WC_Order && (int) $order->get_id() === ( $GLOBALS['dox_pos_stock_turn']['order'] ?? 0 ) ) {
+		dox_pos_stock_turn_end();
 	}
 }
 

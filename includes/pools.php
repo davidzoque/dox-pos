@@ -847,6 +847,8 @@ function dox_pos_pool_store_api_cart_errors( $errors, $cart ) {
  * @return string[]
  */
 function dox_pos_pool_lock_names( $products ) {
+	global $wpdb;
+	$scope = DB_NAME . $wpdb->prefix; // Los candados son de todo el servidor de base de datos: sin esto, dos tiendas se esperarían entre sí.
 	$names = array();
 	foreach ( (array) $products as $p ) {
 		if ( ! $p instanceof WC_Product ) {
@@ -855,12 +857,12 @@ function dox_pos_pool_lock_names( $products ) {
 		if ( $p->is_type( 'variation' ) ) {
 			$key = dox_pos_pool_key( $p );
 			if ( '' !== $key ) {
-				$names[] = 'dox_pos_pool_' . md5( (int) $p->get_parent_id() . ':' . $key );
+				$names[] = 'dox_pos_pool_' . md5( $scope . (int) $p->get_parent_id() . ':' . $key );
 			} elseif ( 'parent' === $p->get_manage_stock() && $p->get_parent_id() ) {
-				$names[] = 'dox_pos_parent_' . (int) $p->get_parent_id();
+				$names[] = 'dox_pos_parent_' . md5( $scope . (int) $p->get_parent_id() );
 			}
 		} elseif ( $p->is_type( 'variable' ) && $p->managing_stock() ) {
-			$names[] = 'dox_pos_parent_' . (int) $p->get_id();
+			$names[] = 'dox_pos_parent_' . md5( $scope . (int) $p->get_id() );
 		}
 	}
 	$names = array_values( array_unique( $names ) );
@@ -883,7 +885,7 @@ function &dox_pos_pool_lock_depth() {
  * Reentrante por nombre de candado. Si alguno falla, libera los nuevos ya tomados y devuelve false.
  *
  * @param string[] $names   Resultado de dox_pos_pool_lock_names().
- * @param int      $timeout Segundos de espera por candado.
+ * @param int      $timeout Segundos de espera por candado (0: solo si está libre).
  * @return bool
  */
 function dox_pos_pool_lock_acquire( $names, $timeout = 10 ) {
@@ -900,7 +902,7 @@ function dox_pos_pool_lock_acquire( $names, $timeout = 10 ) {
 			continue;
 		}
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$got = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $lock, max( 1, (int) $timeout ) ) );
+		$got = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $lock, max( 0, (int) $timeout ) ) );
 		if ( 1 !== $got ) {
 			dox_pos_pool_lock_release( $taken );
 			return false;

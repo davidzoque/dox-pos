@@ -718,6 +718,7 @@ function dox_pos_restore_order_locked( $order, $ref = '' ) {
 		try {
 			wc_maybe_reduce_stock_levels( $id );
 		} finally {
+			dox_pos_stock_turn_end(); // Por si algo cortó el descuento.
 			remove_action( 'woocommerce_reduce_order_item_stock', $watch, 4 );
 			foreach ( $mails as $m ) {
 				remove_filter( 'woocommerce_should_send_' . $m . '_notification', '__return_false', 99 );
