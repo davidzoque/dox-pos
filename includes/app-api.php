@@ -514,13 +514,46 @@ function dox_pos_app_card_prices( $card ) {
 }
 
 /**
- * Cambia de un producto solo lo que llega: precio normal, oferta, existencias, nombre y publicado. No toca fotos,
- * categorías, descripción ni opciones, y no lo oculta si no se pide. Se valida todo antes de guardar nada.
+ * Las fotos de un producto en su orden: la principal y después la galería.
+ *
+ * @param WC_Product $p El producto.
+ * @return int[]
+ */
+function dox_pos_app_product_images( $p ) {
+	$ids = array_merge( array( (int) $p->get_image_id( 'edit' ) ), array_map( 'intval', $p->get_gallery_image_ids( 'edit' ) ) );
+	return array_values( array_filter( array_unique( $ids ), 'wp_attachment_is_image' ) );
+}
+
+/**
+ * Una lista de ids de fotos sin repetidos, o null si llegó otra cosa.
+ *
+ * @param mixed $v Lo que llegó.
+ * @return int[]|null
+ */
+function dox_pos_app_ids( $v ) {
+	if ( ! is_array( $v ) || array_values( $v ) !== $v ) {
+		return null;
+	}
+	$ids = array();
+	foreach ( $v as $one ) {
+		$id = dox_pos_app_int( $one, 1, PHP_INT_MAX );
+		if ( null === $id || in_array( $id, $ids, true ) ) {
+			return null;
+		}
+		$ids[] = $id;
+	}
+	return $ids;
+}
+
+/**
+ * Cambia de un producto solo lo que llega: precio normal, oferta, existencias, nombre, publicado y sus fotos. No toca
+ * categorías, descripción, opciones ni la foto propia de cada variación, y no lo oculta si no se pide. Se valida todo
+ * antes de guardar nada.
  *
  * @param int   $id   Producto (o una de sus tallas).
  * @param array $data {name?, published?, price_currency?, regular_price?, sale_price?, stock?, stock_was?,
- *                    variations?: [{id, regular_price?, sale_price?, stock?, stock_was?}]}. null es como no mandarlo;
- *                    sale_price "" quita la oferta.
+ *                    variations?: [{id, regular_price?, sale_price?, stock?, stock_was?}], images?: int[],
+ *                    images_was?: int[]}. null es como no mandarlo; sale_price "" quita la oferta e images [] las fotos.
  * @return array|WP_Error La ficha, como GET products/{id}/card.
  */
 function dox_pos_app_edit_product( $id, $data ) {
@@ -632,6 +665,30 @@ function dox_pos_app_edit_product_locked( $pid, $vids, $data ) {
 		return dox_pos_app_bad_value( 'published' );
 	}
 	$changed = $changed || null !== $published;
+
+	// Las fotos, en el orden final: la primera es la principal y el resto la galería.
+	$images = null;
+	if ( array_key_exists( 'images', $data ) ) {
+		$images = dox_pos_app_ids( $data['images'] );
+		if ( null === $images ) {
+			return dox_pos_app_bad_value( 'images' );
+		}
+		if ( array_key_exists( 'images_was', $data ) ) {
+			$was = dox_pos_app_ids( $data['images_was'] );
+			if ( null === $was ) {
+				return dox_pos_app_bad_value( 'images_was' );
+			}
+			if ( dox_pos_app_product_images( $p ) !== $was ) {
+				return new WP_Error( 'dox_pos_fotos_cambio', __( 'The photos of this product changed while you were editing. Reload the product and try again.', 'dox-pos' ), array( 'status' => 409 ) );
+			}
+		}
+		foreach ( $images as $iid ) {
+			if ( 'attachment' !== get_post_type( $iid ) || ! wp_attachment_is_image( $iid ) ) {
+				return new WP_Error( 'dox_pos_foto', __( 'One of the photos no longer exists. Reload the product and try again.', 'dox-pos' ) );
+			}
+		}
+		$changed = true;
+	}
 
 	// Los de arriba van a todo el producto; los de una variación mandan sobre ellos.
 	$prices = array();
@@ -757,6 +814,10 @@ function dox_pos_app_edit_product_locked( $pid, $vids, $data ) {
 		if ( null !== $name ) {
 			$p->set_name( $name );
 		}
+		if ( null !== $images ) {
+			$p->set_image_id( $images[0] ?? 0 );
+			$p->set_gallery_image_ids( array_slice( $images, 1 ) );
+		}
 		if ( true === $published ) {
 			$p->set_status( 'publish' );
 		} elseif ( false === $published && 'publish' === $p->get_status( 'edit' ) ) {
@@ -781,6 +842,17 @@ function dox_pos_app_edit_product_locked( $pid, $vids, $data ) {
 		dox_pos_stock_context_end( $ctx );
 	}
 	dox_pos_pool_forget();
+	foreach ( $images ?? array() as $iid ) {
+		delete_post_meta( $iid, '_dox_pos_pending' ); // Ya es del producto: la limpieza diaria no la borra.
+		if ( (int) get_post_field( 'post_parent', $iid ) !== $pid ) {
+			wp_update_post(
+				array(
+					'ID'          => $iid,
+					'post_parent' => $pid,
+				)
+			);
+		}
+	}
 	if ( $variable && $prices ) {
 		WC_Product_Variable::sync( $pid );
 	}

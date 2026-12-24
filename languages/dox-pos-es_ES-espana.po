@@ -8269,3 +8269,11 @@ msgstr "Este móvil ya no está registrado para los avisos de venta. Desactíval
 #: includes/push.php
 msgid "The test alert could not be sent. Try again in a moment."
 msgstr "No se ha podido enviar el aviso de prueba. Vuelve a intentarlo en un momento."
+
+#: includes/app-api.php
+msgid "One of the photos no longer exists. Reload the product and try again."
+msgstr "Una de las fotos ya no existe. Vuelve a cargar el producto e inténtalo de nuevo."
+
+#: includes/app-api.php
+msgid "The photos of this product changed while you were editing. Reload the product and try again."
+msgstr "Las fotos de este producto han cambiado mientras editabas. Vuelve a abrir el producto e inténtalo de nuevo."

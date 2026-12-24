@@ -8273,3 +8273,11 @@ msgstr "Este teléfono ya no está registrado para los avisos de venta. Apágalo
 #: includes/push.php
 msgid "The test alert could not be sent. Try again in a moment."
 msgstr "No se pudo enviar el aviso de prueba. Intenta de nuevo en un momento."
+
+#: includes/app-api.php
+msgid "One of the photos no longer exists. Reload the product and try again."
+msgstr "Una de las fotos ya no existe. Vuelve a cargar el producto e intenta de nuevo."
+
+#: includes/app-api.php
+msgid "The photos of this product changed while you were editing. Reload the product and try again."
+msgstr "Las fotos de este producto cambiaron mientras editabas. Vuelve a abrir el producto e intenta de nuevo."

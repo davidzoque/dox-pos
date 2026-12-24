@@ -3617,6 +3617,16 @@ function dox_pos_product_card( $id ) {
 		$out['cost_max']      = $cs['max'];
 		$out['cost_currency'] = strtoupper( (string) get_woocommerce_currency() ); // El costo se guarda en moneda base.
 	}
+	if ( dox_pos_app_enabled() ) {
+		// Las fotos en su orden, principal primero (la app las reordena con app/products/{id}).
+		$out['images'] = array_map(
+			fn( $iid ) => array(
+				'id'  => $iid,
+				'url' => (string) wp_get_attachment_image_url( $iid, 'woocommerce_thumbnail' ),
+			),
+			dox_pos_app_product_images( $p )
+		);
+	}
 	if ( dox_pos_app_enabled() && $out['editable'] ) {
 		$out = dox_pos_app_card_prices( $out ); // La app edita los precios guardados (includes/app-api.php).
 	}
