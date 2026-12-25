@@ -145,6 +145,7 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 * Fixed: a sale without choosing the size of a product that has sizes, or with an impossible amount, is rejected with a clear message.
 * Fixed: a unit written off on the web register is not taken out twice if the connection drops and you try again.
 * Fixed: the note of a return to store credit shows the phone number the credit went to.
+* Fixed: if a sale, a refund or cash taken out comes in while the drawer is being counted, closing asks to count again instead of saving a difference that does not exist.
 
 = 0.76.1 =
 * New: if your store has two or more languages in Polylang, Sell asks which language to write to the customer in. The emails sent from the register, the shipping notice and the WhatsApp message for that order go out in it.

@@ -1595,6 +1595,7 @@ return array(
 		'The camera could not be opened. Check that the browser has permission to use it.' => 'No se pudo abrir la cámara. Revisa que el navegador tenga permiso para usarla.',
 		'The carrier, the tracking number and the link, in the store\'s email design.' => 'La transportadora, la guía y el enlace, con el diseño de correo de la tienda.',
 		'The cash' => 'La caja',
+		'The cash in this till changed after you started counting. Count the drawer again to close it.' => 'El efectivo de esta caja cambió después de que empezaste a contar. Cuenta el cajón otra vez para cerrarla.',
 		'The catalogue could not be loaded. Check the connection and try again.' => 'No se pudo cargar el catálogo. Revisa la conexión e inténtalo otra vez.',
 		'The category %1$s could not be created: %2$s' => 'No se pudo crear la categoría %1$s: %2$s',
 		'The category marked %1$d values of %2$s. If the product does not come in all of them, go back and remove the extra ones.' => 'La categoría marcó %1$d valores de %2$s. Si el producto no viene en todos, vuelve y quita los que sobran.',

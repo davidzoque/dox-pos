@@ -680,13 +680,27 @@ function dox_pos_counter_summary( $shift ) {
 }
 
 /**
+ * Marca del efectivo que debería haber en un turno. Cambia cuando cambia ese efectivo y no deja saber cuánto es,
+ * así que también la recibe quien cuenta a ciegas.
+ *
+ * @param object $shift El turno.
+ * @param array  $sum   Su resumen al momento.
+ * @return string
+ */
+function dox_pos_counter_mark( $shift, $sum ) {
+	return substr( hash_hmac( 'sha256', (int) $shift->id . '|' . number_format( (float) ( $sum['expected'] ?? 0 ), 4, '.', '' ), wp_salt( 'nonce' ) ), 0, 20 );
+}
+
+/**
  * Cierra la caja: lo contado contra lo esperado. Guarda el resumen tal como quedó.
  *
- * @param float  $counted El efectivo contado en el cajón.
- * @param string $note    Una nota (por qué falta o sobra).
+ * @param float  $counted  El efectivo contado en el cajón.
+ * @param string $note     Una nota (por qué falta o sobra).
+ * @param int    $shift_id Turno que se contó (0: el que esté abierto).
+ * @param string $mark     Marca del efectivo al empezar a contar (vacía: no se comprueba).
  * @return array|WP_Error El turno cerrado con su resumen.
  */
-function dox_pos_counter_close( $counted, $note = '', $shift_id = 0 ) {
+function dox_pos_counter_close( $counted, $note = '', $shift_id = 0, $mark = '' ) {
 	global $wpdb;
 	$lock = 'dox_pos_shift_' . dox_pos_counter_register();
 	if ( ! $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $lock ) ) ) {
@@ -706,6 +720,11 @@ function dox_pos_counter_close( $counted, $note = '', $shift_id = 0 ) {
 			return new WP_Error( 'dox_pos_pin', __( 'Enter your PIN to carry on.', 'dox-pos' ), array( 'status' => 423 ) );
 		}
 		$sum = dox_pos_counter_summary( $shift );
+		// Se contó con otro efectivo (una venta, una devolución o una salida entró después, quizá desde otro equipo):
+		// cerrar ahora daría un sobrante o un faltante que no existe.
+		if ( '' !== $mark && ! hash_equals( dox_pos_counter_mark( $shift, $sum ), $mark ) ) {
+			return new WP_Error( 'dox_pos_turno_cambio', __( 'The cash in this till changed after you started counting. Count the drawer again to close it.', 'dox-pos' ), array( 'status' => 409 ) );
+		}
 		$wpdb->update( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			$wpdb->prefix . 'dox_pos_shifts',
 			array(
@@ -741,6 +760,7 @@ function dox_pos_counter_format_shift( $shift ) {
 	$open      = 'open' === $shift->status;
 	$sum       = $open ? dox_pos_counter_summary( $shift ) : json_decode( (string) $shift->summary, true );
 	$shift_cur = dox_pos_shift_currency( $shift );
+	$mark      = $open && is_array( $sum ) ? dox_pos_counter_mark( $shift, $sum ) : '';
 	// Cierre a ciegas: quien no administra cuenta el cajón sin saber cuánto debería haber (si lo viera,
 	// podría quedarse lo que sobra). Ve las ventas; el efectivo esperado, solo al cerrar.
 	if ( $open && is_array( $sum ) && ! dox_pos_counter_actor_can( 'manage_woocommerce' ) ) {
@@ -770,6 +790,7 @@ function dox_pos_counter_format_shift( $shift ) {
 		'difference'    => null === $shift->counted ? null : round( (float) $shift->counted - (float) $shift->expected, dox_pos_decimals( $shift_cur ) ),
 		'note'          => (string) $shift->note,
 		'summary'       => is_array( $sum ) ? $sum : array(),
+		'mark'          => $mark, // Vuelve al cerrar: si el efectivo cambió desde que se contó, se cuenta otra vez.
 	);
 }
 
@@ -1442,7 +1463,7 @@ function dox_pos_rest_counter_shift_open( WP_REST_Request $request ) {
 
 function dox_pos_rest_counter_shift_close( WP_REST_Request $request ) {
 	$b = (array) $request->get_json_params();
-	$r = dox_pos_once( 'shift_close', $b['ref'] ?? '', fn() => dox_pos_counter_close( (float) wc_format_decimal( $b['counted'] ?? 0 ), (string) ( $b['note'] ?? '' ), (int) ( $b['shift'] ?? 0 ) ) );
+	$r = dox_pos_once( 'shift_close', $b['ref'] ?? '', fn() => dox_pos_counter_close( (float) wc_format_decimal( $b['counted'] ?? 0 ), (string) ( $b['note'] ?? '' ), (int) ( $b['shift'] ?? 0 ), is_scalar( $b['mark'] ?? '' ) ? (string) ( $b['mark'] ?? '' ) : '' ) );
 	return dox_pos_rest_out( is_wp_error( $r ) ? $r : array( 'shift' => $r, 'store' => dox_pos_counter_receipt_settings() ) );
 }
 

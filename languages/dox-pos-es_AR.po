@@ -606,7 +606,7 @@ msgstr "Contrarreembolso"
 msgid "Cash payment"
 msgstr "Efectivo"
 
-#: assets/js/mostrador.js:864
+#: assets/js/mostrador.js:865
 msgid "Card"
 msgstr "Tarjeta"
 
@@ -1130,7 +1130,7 @@ msgstr "Vestido Ella"
 msgid "How they pay"
 msgstr "Cómo paga"
 
-#: assets/js/mostrador.js:864
+#: assets/js/mostrador.js:865
 msgid "Paid: record the sale"
 msgstr "Ya pagó: registrar la venta"
 
@@ -1667,7 +1667,7 @@ msgstr "Ya no existe"
 msgid "Edit"
 msgstr "Editar"
 
-#: assets/js/caja.js:2193 assets/js/mostrador.js:1005 assets/js/ticket.js:79
+#: assets/js/caja.js:2193 assets/js/mostrador.js:1006 assets/js/ticket.js:79
 msgid "Order #%s"
 msgstr "Pedido #%s"
 
@@ -3993,7 +3993,7 @@ msgstr "Mostrador"
 msgid "The Counter is turned off. Ask whoever manages the shop to turn it on in Settings, Sales tab."
 msgstr "El Mostrador está apagado. Pedile a quien administra el negocio que lo prenda en Ajustes, pestaña Ventas."
 
-#: assets/js/mostrador.js:987
+#: assets/js/mostrador.js:988
 msgid "Return"
 msgstr "Devolución"
 
@@ -4004,7 +4004,7 @@ msgstr "Último ticket"
 msgid "Close the till"
 msgstr "Cerrar caja"
 
-#: assets/js/mostrador.js:1174
+#: assets/js/mostrador.js:1175
 msgid "This device"
 msgstr "Este equipo"
 
@@ -4026,7 +4026,7 @@ msgstr "Elegir botones"
 msgid "This sale"
 msgstr "Esta venta"
 
-#: assets/js/caja.js:3626 assets/js/mostrador.js:1018
+#: assets/js/caja.js:3626 assets/js/mostrador.js:1019
 msgid "Customer phone"
 msgstr "Teléfono del cliente"
 
@@ -4034,7 +4034,7 @@ msgstr "Teléfono del cliente"
 msgid "On hold"
 msgstr "En espera"
 
-#: assets/js/mostrador.js:1091
+#: assets/js/mostrador.js:1092
 msgid "Empty"
 msgstr "Vaciar"
 
@@ -4245,31 +4245,31 @@ msgstr "Caja cerrada"
 msgid "Print the closing"
 msgstr "Imprimir el cierre"
 
-#: assets/js/mostrador.js:751
+#: assets/js/mostrador.js:752
 msgid "The browser did not let the receipt print."
 msgstr "El navegador no dejó imprimir el ticket."
 
-#: assets/js/mostrador.js:770
+#: assets/js/mostrador.js:771
 msgid "That order was not found."
 msgstr "No se encontró ese pedido."
 
-#: assets/js/mostrador.js:774
+#: assets/js/mostrador.js:775
 msgid "No signal: the receipt could not be loaded."
 msgstr "Sin señal: no se pudo cargar el ticket."
 
-#: assets/js/mostrador.js:805
+#: assets/js/mostrador.js:806
 msgid "No signal: the total could not be calculated."
 msgstr "Sin señal: no se pudo calcular el total."
 
-#: assets/js/mostrador.js:817
+#: assets/js/mostrador.js:818
 msgid "Total to charge"
 msgstr "Total a cobrar"
 
-#: assets/js/mostrador.js:817
+#: assets/js/mostrador.js:818
 msgid "Received"
 msgstr "Recibido"
 
-#: assets/js/mostrador.js:817
+#: assets/js/mostrador.js:818
 msgid "Exact"
 msgstr "Justo"
 
@@ -4277,183 +4277,183 @@ msgstr "Justo"
 msgid "Charge"
 msgstr "Cobrar"
 
-#: assets/js/caja.js:3306 assets/js/mostrador.js:825
+#: assets/js/caja.js:3306 assets/js/mostrador.js:826
 msgid "Missing"
 msgstr "Falta"
 
-#: assets/js/mostrador.js:864
+#: assets/js/mostrador.js:865
 msgid "Charge it on the shop’s card machine. When the payment goes through, record the sale."
 msgstr "Cobralo en el posnet del negocio. Cuando el pago pase, registrá la venta."
 
-#: assets/js/mostrador.js:878
+#: assets/js/mostrador.js:879
 msgid "One payment method or several: write how much goes on each. “The rest” fills in what is missing."
 msgstr "Un medio de pago o varios: escribí cuánto va en cada uno. “El resto” completa lo que falta."
 
-#: assets/js/mostrador.js:878
+#: assets/js/mostrador.js:879
 msgid "The rest"
 msgstr "El resto"
 
-#: assets/js/mostrador.js:893
+#: assets/js/mostrador.js:894
 msgid "Too much (only cash gives change)"
 msgstr "De más (solo el efectivo da vuelto)"
 
-#: assets/js/caja.js:3306 assets/js/mostrador.js:894
+#: assets/js/caja.js:3306 assets/js/mostrador.js:895
 msgid "Complete"
 msgstr "Completo"
 
-#: assets/js/mostrador.js:957
+#: assets/js/mostrador.js:958
 msgid "No signal: the sale was not recorded. Try again when the connection is back."
 msgstr "Sin señal: la venta no se registró. Probá de nuevo cuando vuelva la conexión."
 
-#: assets/js/mostrador.js:972
+#: assets/js/mostrador.js:973
 msgid "Sale #%s recorded"
 msgstr "Venta #%s registrada"
 
-#: assets/js/mostrador.js:972
+#: assets/js/mostrador.js:973
 msgid "The stock has already gone down."
 msgstr "El stock ya bajó."
 
-#: assets/js/mostrador.js:972
+#: assets/js/mostrador.js:973
 msgid "Print again"
 msgstr "Imprimir de nuevo"
 
-#: assets/js/mostrador.js:972
+#: assets/js/mostrador.js:973
 msgid "Print receipt"
 msgstr "Imprimir ticket"
 
-#: assets/js/mostrador.js:972
+#: assets/js/mostrador.js:973
 msgid "Next customer"
 msgstr "Siguiente cliente"
 
-#: assets/js/mostrador.js:983
+#: assets/js/mostrador.js:984
 msgid "Charge the current sale or put it on hold before a return."
 msgstr "Cobrá la venta actual o dejala en espera antes de una devolución."
 
-#: assets/js/mostrador.js:987
+#: assets/js/mostrador.js:988
 msgid "Scan the barcode on the receipt, or type the order number."
 msgstr "Escaneá el código de barras del ticket, o escribí el número del pedido."
 
-#: assets/js/mostrador.js:987
+#: assets/js/mostrador.js:988
 msgid "Order number"
 msgstr "Número de pedido"
 
-#: assets/js/mostrador.js:987
+#: assets/js/mostrador.js:988
 msgid "Find the order"
 msgstr "Buscar el pedido"
 
-#: assets/js/mostrador.js:998
+#: assets/js/mostrador.js:999
 msgid "No signal: the order could not be looked up."
 msgstr "Sin señal: no se pudo buscar el pedido."
 
-#: assets/js/mostrador.js:1001
+#: assets/js/mostrador.js:1002
 msgid "No order has the number %s."
 msgstr "Ningún pedido tiene el número %s."
 
-#: assets/js/mostrador.js:1005
+#: assets/js/mostrador.js:1006
 msgid "Everything on this order has already been returned."
 msgstr "Todo lo de este pedido ya se devolvió."
 
-#: assets/js/mostrador.js:1018
+#: assets/js/mostrador.js:1019
 msgid "Return from order #%s"
 msgstr "Devolución del pedido #%s"
 
-#: assets/js/caja.js:3623 assets/js/mostrador.js:1018
+#: assets/js/caja.js:3623 assets/js/mostrador.js:1019
 msgid "%1$d of %2$d can be returned"
 msgstr "Se pueden devolver %1$d de %2$d"
 
-#: assets/js/caja.js:3675 assets/js/mostrador.js:1018
+#: assets/js/caja.js:3675 assets/js/mostrador.js:1019
 msgid "Cash from the drawer"
 msgstr "Efectivo del cajón"
 
-#: assets/js/caja.js:3676 assets/js/mostrador.js:1018
+#: assets/js/caja.js:3676 assets/js/mostrador.js:1019
 msgid "Same method (%s)"
 msgstr "Mismo medio (%s)"
 
-#: assets/js/mostrador.js:1018
+#: assets/js/mostrador.js:1019
 msgid "Make the return"
 msgstr "Hacer la devolución"
 
-#: assets/js/mostrador.js:1027
+#: assets/js/mostrador.js:1028
 msgid "Give back in cash"
 msgstr "Devolver en efectivo"
 
-#: assets/js/mostrador.js:1027
+#: assets/js/mostrador.js:1028
 msgid "Give back by the same method"
 msgstr "Devolver por el mismo medio"
 
-#: assets/js/mostrador.js:1052
+#: assets/js/mostrador.js:1053
 msgid "Return done"
 msgstr "Devolución hecha"
 
-#: assets/js/mostrador.js:1051
+#: assets/js/mostrador.js:1052
 msgid "Give the money back from the drawer. The pieces are back in stock."
 msgstr "Devolvé la plata del cajón. Las prendas ya volvieron al stock."
 
-#: assets/js/mostrador.js:1051
+#: assets/js/mostrador.js:1052
 msgid "Give the money back on the card machine or by the original payment method. The pieces are back in stock."
 msgstr "Devolvé la plata en el posnet o por el medio de pago original. Las prendas ya volvieron al stock."
 
-#: assets/js/mostrador.js:1091
+#: assets/js/mostrador.js:1092
 msgid "Empty this sale? Nothing is recorded."
 msgstr "¿Vaciar esta venta? No se registra nada."
 
-#: assets/js/mostrador.js:1113
+#: assets/js/mostrador.js:1114
 msgid "Point at the barcode"
 msgstr "Apuntá al código de barras"
 
-#: assets/js/mostrador.js:1117
+#: assets/js/mostrador.js:1118
 msgid "The camera could not be opened. Check that the browser has permission to use it."
 msgstr "No se pudo abrir la cámara. Revisá que el navegador tenga permiso para usarla."
 
-#: assets/js/mostrador.js:1144
+#: assets/js/mostrador.js:1145
 msgid "The barcode reader could not be loaded. Check the connection."
 msgstr "No se pudo cargar el lector de códigos. Revisá la conexión."
 
-#: assets/js/mostrador.js:1175
+#: assets/js/mostrador.js:1176
 msgid "This device is the counter"
 msgstr "Este equipo es el mostrador"
 
-#: assets/js/mostrador.js:1175
+#: assets/js/mostrador.js:1176
 msgid "It always opens on the Counter."
 msgstr "Abre siempre en el Mostrador."
 
-#: assets/js/mostrador.js:1176
+#: assets/js/mostrador.js:1177
 msgid "Print the receipt when charging"
 msgstr "Imprimir el ticket al cobrar"
 
-#: assets/js/mostrador.js:1176
+#: assets/js/mostrador.js:1177
 msgid "Without asking, on this device’s printer."
 msgstr "Sin preguntar, en la impresora de este equipo."
 
-#: assets/js/mostrador.js:1177
+#: assets/js/mostrador.js:1178
 msgid "Keyboard shortcuts"
 msgstr "Atajos de teclado"
 
-#: assets/js/mostrador.js:1178
+#: assets/js/mostrador.js:1179
 msgid "Search a product by name"
 msgstr "Buscar un producto por nombre"
 
-#: assets/js/mostrador.js:1178
+#: assets/js/mostrador.js:1179
 msgid "Charge in cash"
 msgstr "Cobrar en efectivo"
 
-#: assets/js/mostrador.js:1178
+#: assets/js/mostrador.js:1179
 msgid "Charge by card"
 msgstr "Cobrar con tarjeta"
 
-#: assets/js/mostrador.js:1179
+#: assets/js/mostrador.js:1180
 msgid "Another payment method, or split"
 msgstr "Otro medio de pago, o dividir"
 
-#: assets/js/mostrador.js:1179
+#: assets/js/mostrador.js:1180
 msgid "Put the sale on hold, or pick one up"
 msgstr "Dejar la venta en espera, o retomar una"
 
-#: assets/js/mostrador.js:1180
+#: assets/js/mostrador.js:1181
 msgid "Clear the search, or empty the sale"
 msgstr "Borrar la búsqueda, o vaciar la venta"
 
-#: assets/js/mostrador.js:1181
+#: assets/js/mostrador.js:1182
 msgid "The scanner works without tapping anything: when it reads a barcode the product goes into the sale, and the barcode of a receipt opens its return. On a laptop the F keys may need the Fn key."
 msgstr "El lector funciona sin tocar nada: cuando lee un código de barras el producto entra en la venta, y el código de un ticket abre su devolución. En una notebook, las teclas F pueden necesitar la tecla Fn."
 
@@ -4521,7 +4521,7 @@ msgstr "Contado"
 msgid "Receipt"
 msgstr "Ticket"
 
-#: assets/js/mostrador.js:825 assets/js/ticket.js:105
+#: assets/js/mostrador.js:826 assets/js/ticket.js:105
 msgid "Change due"
 msgstr "Vuelto"
 
@@ -4535,7 +4535,7 @@ msgctxt "pay in cash"
 msgid "Cash"
 msgstr "Efectivo"
 
-#: assets/js/mostrador.js:1051
+#: assets/js/mostrador.js:1052
 msgid "The money is already back on the customer’s card. The pieces are back in stock."
 msgstr "La plata ya volvió a la tarjeta del cliente. Las prendas ya volvieron al stock."
 
@@ -4662,7 +4662,7 @@ msgstr "El saldo se lleva por teléfono, y este pedido no tiene. Escribilo."
 msgid "To store credit: %s"
 msgstr "Al saldo a favor: %s"
 
-#: assets/js/mostrador.js:1018 assets/js/ticket.js:86
+#: assets/js/mostrador.js:1019 assets/js/ticket.js:86
 msgid "To store credit"
 msgstr "Al saldo a favor"
 
@@ -4734,7 +4734,7 @@ msgstr "Diseño personalizado"
 msgid "Amount of the deposit"
 msgstr "Importe del anticipo"
 
-#: assets/js/caja.js:820 assets/js/mostrador.js:1043
+#: assets/js/caja.js:820 assets/js/mostrador.js:1044
 msgid "Write the customer’s phone: the store credit is kept under it."
 msgstr "Escribí el teléfono del cliente: el saldo a favor queda a su nombre ahí."
 
@@ -4782,11 +4782,11 @@ msgstr "Anticipo registrado y saldo a favor usado"
 msgid "Deposit recorded"
 msgstr "Anticipo registrado"
 
-#: assets/js/caja.js:2035 assets/js/mostrador.js:972
+#: assets/js/caja.js:2035 assets/js/mostrador.js:973
 msgid "%1$s now has %2$s in store credit."
 msgstr "%1$s tiene ahora %2$s de saldo a favor."
 
-#: assets/js/caja.js:2035 assets/js/mostrador.js:972
+#: assets/js/caja.js:2035 assets/js/mostrador.js:973
 msgid "The customer"
 msgstr "El cliente"
 
@@ -4814,7 +4814,7 @@ msgstr "No sale dinero: lo que valen las prendas queda como saldo a favor del cl
 msgid "The pieces go back to stock"
 msgstr "Las prendas vuelven al stock"
 
-#: assets/js/caja.js:3625 assets/js/mostrador.js:1018
+#: assets/js/caja.js:3625 assets/js/mostrador.js:1019
 msgid "Exchange fee (%)"
 msgstr "Cargo por cambio (%)"
 
@@ -4834,7 +4834,7 @@ msgstr "Lo que valen"
 msgid "Exchange fee (%s%%)"
 msgstr "Cargo por cambio (%s%%)"
 
-#: assets/js/caja.js:3656 assets/js/mostrador.js:1052
+#: assets/js/caja.js:3656 assets/js/mostrador.js:1053
 msgid "Store credit saved"
 msgstr "Saldo a favor guardado"
 
@@ -4925,23 +4925,23 @@ msgstr "Saldo que venía de la planilla"
 msgid "Saved. The balance is now %s."
 msgstr "Guardado. El saldo ahora es %s."
 
-#: assets/js/mostrador.js:838
+#: assets/js/mostrador.js:839
 msgid "The store credit covers the whole sale: there is nothing else to charge."
 msgstr "El saldo a favor cubre toda la venta: no hay nada más que cobrar."
 
-#: assets/js/mostrador.js:838
+#: assets/js/mostrador.js:839
 msgid "Record the sale"
 msgstr "Registrar la venta"
 
-#: assets/js/mostrador.js:1027
+#: assets/js/mostrador.js:1028
 msgid "Stays as store credit"
 msgstr "Queda como saldo a favor"
 
-#: assets/js/mostrador.js:1050
+#: assets/js/mostrador.js:1051
 msgid "%1$s has %2$s in store credit now. The pieces are back in stock."
 msgstr "%1$s tiene ahora %2$s de saldo a favor. Las prendas ya volvieron al stock."
 
-#: assets/js/mostrador.js:1051
+#: assets/js/mostrador.js:1052
 msgid "%s went back to the store credit (the part paid with it)."
 msgstr "%s volvieron al saldo a favor (la parte que se pagó con él)."
 
@@ -7378,7 +7378,7 @@ msgstr "Este pedido ya devolvió %s al saldo a favor, así que no se puede anula
 msgid "This order was paid in %1$s and the till is in %2$s: refund by the original payment method or to store credit."
 msgstr "Este pedido se pagó en %1$s y la caja está en %2$s: devolvé por el mismo medio de pago o al saldo a favor."
 
-#: assets/js/caja.js:3672 assets/js/mostrador.js:1016
+#: assets/js/caja.js:3672 assets/js/mostrador.js:1017
 msgid "original method"
 msgstr "mismo medio"
 
@@ -7739,7 +7739,7 @@ msgstr "Período"
 msgid "A deposit on this layaway was paid in %1$s and the till is in %2$s: give it back by another payment method or leave it as store credit."
 msgstr "Un abono de este apartado se pagó en %1$s y la caja está en %2$s: devolvelo por otro medio de pago o dejalo como saldo a favor."
 
-#: assets/js/mostrador.js:857
+#: assets/js/mostrador.js:858
 msgid "Could not charge the card."
 msgstr "No se pudo cobrar con la tarjeta."
 
@@ -7753,7 +7753,7 @@ msgstr "Saldo a favor del apartado #%s devuelto en dinero"
 msgid "The order changed while calculating tax. Try again."
 msgstr "El pedido cambió mientras se calculaba el impuesto. Intentá de nuevo."
 
-#: assets/js/mostrador.js:798
+#: assets/js/mostrador.js:799
 msgid "The sale changed while calculating the total. Try charging again."
 msgstr "La venta cambió mientras se calculaba el total. Intentá cobrar de nuevo."
 
@@ -8304,6 +8304,10 @@ msgstr "No se pudo guardar. Intentalo de nuevo."
 #, php-format
 msgid "The return was saved, but the store credit was not. Add %1$s to %2$s by hand in Store credit."
 msgstr "La devolución se guardó, pero el saldo no. Cargale %1$s a %2$s a mano en Saldo a favor."
+
+#: includes/counter.php
+msgid "The cash in this till changed after you started counting. Count the drawer again to close it."
+msgstr "El efectivo de esta caja cambió después de que empezaste a contar. Contá el cajón otra vez para cerrarla."
 
 #: includes/counter.php
 msgid "That shift was already closed. The one open now is a different one, and it was not touched."

@@ -684,7 +684,7 @@
 		if (!(await permitido())) return;
 		await cargarTurno();
 		if (!m.shift) { toast(__("The till is not open.", "dox-pos")); return; }
-		const r = m.shift.summary || {};
+		const turno = m.shift, r = turno.summary || {}; // Lo que se está contando.
 		// A ciegas (quien no administra): solo cuenta, sin ver cuánto debería haber.
 		const ciego = !!r.blind;
 		const arriba = ciego ? '<p class="mp">' + esc(__("Count all the cash in the drawer, float included, and write the total. You will see whether it matches when you close.", "dox-pos")) + "</p>" : resumenHtml(r);
@@ -709,7 +709,7 @@
 			const okBtn = $("#mz-ok");
 			if (okBtn) okBtn.disabled = true;
 			try {
-				const d = await post("counter/shift/close", { counted: num($("#mz-c").value), note: $("#mz-n").value.trim() });
+				const d = await post("counter/shift/close", { counted: num($("#mz-c").value), note: $("#mz-n").value.trim(), shift: turno.id, mark: turno.mark || "" });
 				m.shift = null;
 				pintarTurno();
 				const z = d.shift, dif = z.difference || 0;
@@ -720,6 +720,7 @@
 				cerrando = false;
 				if ($("#mz-c") && $("#mz-ok")) repintar();
 				if (e.message !== "sesion") toast(e.message);
+				if (e.code === "dox_pos_turno_cambio" || e.code === "dox_pos_otro_turno") cerrarCaja(); // Se cuenta otra vez, con lo de ahora.
 			}
 		};
 	}
