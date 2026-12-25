@@ -230,7 +230,7 @@ function dox_pos_counter_only_allows( $request ) {
 		$ok = 'GET' === $method && '/ping' === $route;
 		return (bool) apply_filters( 'dox_pos_counter_only_allows', $ok, $route, $method, $request );
 	}
-	if ( preg_match( '#^/app/(info|claim|code|me|devices)(/|$)#', $route ) && dox_pos_app_enabled() ) {
+	if ( preg_match( '#^/app/(info|claim|code|me|devices|shared)(/|$)#', $route ) && dox_pos_app_enabled() ) {
 		$ok = true; // Conectar y desconectar su propio teléfono (includes/app.php ya limita de quién).
 	} elseif ( 'GET' === $method ) {
 		$ok = (bool) preg_match( '#^/(search|top|orders|credit|ping|counter/(scan|shift|order))$#', $route ); // credit: el saldo de la clienta, para cobrar con él.

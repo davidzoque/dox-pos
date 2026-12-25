@@ -330,7 +330,10 @@ function dox_pos_once( $what, $ref, $run ) {
 	if ( '' === $ref ) {
 		return $run();
 	}
-	$name = 'dox_pos_once_' . md5( $what . '|' . get_current_user_id() . '|' . $ref );
+	// En el teléfono la referencia es de su cuenta (en la caja web, la de la sesión): con otro cajero tampoco se repite.
+	$phone = $GLOBALS['dox_pos_app_phone'] ?? null;
+	$name  = 'dox_pos_once_' . md5( $what . '|' . ( $phone ? (int) $phone['user_id'] : get_current_user_id() ) . '|' . $ref );
+	$by    = $phone ? array( 'by' => get_current_user_id() ) : array(); // Quién lo mandó.
 	if ( ! (bool) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 15)', $name ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		return new WP_Error( 'dox_pos_en_curso', __( 'This is still being saved. Wait a moment and try again.', 'dox-pos' ), array( 'status' => 503 ) );
 	}
@@ -345,12 +348,16 @@ function dox_pos_once( $what, $ref, $run ) {
 		if ( null !== $prev ) {
 			$prev = json_decode( (string) $prev, true );
 			if ( is_array( $prev ) && array_key_exists( 'result', $prev ) ) {
+				// En una caja compartida, lo que guardó otra persona no se le enseña: su respuesta puede llevar más.
+				if ( $phone && ! empty( $phone['till'] ) && (int) ( $prev['by'] ?? 0 ) !== get_current_user_id() ) {
+					return new WP_Error( 'dox_pos_sin_confirmar', __( 'Someone else already saved this. Check the history before doing it again.', 'dox-pos' ), array( 'status' => 409 ) );
+				}
 				return $prev['result'];
 			}
 			return new WP_Error( 'dox_pos_sin_confirmar', __( 'The first attempt was cut off. Check whether it was saved before doing it again.', 'dox-pos' ), array( 'status' => 409 ) );
 		}
 		dox_pos_once_clean();
-		$marked = $wpdb->insert( $wpdb->options, array( 'option_name' => $name, 'option_value' => wp_json_encode( array( 'at' => time() ) ), 'autoload' => 'no' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$marked = $wpdb->insert( $wpdb->options, array( 'option_name' => $name, 'option_value' => wp_json_encode( array( 'at' => time() ) + $by ), 'autoload' => 'no' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		if ( ! $marked ) {
 			return $doubt;
 		}
@@ -359,7 +366,7 @@ function dox_pos_once( $what, $ref, $run ) {
 			$wpdb->delete( $wpdb->options, array( 'option_name' => $name ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 			return $result;
 		}
-		$wpdb->update( $wpdb->options, array( 'option_value' => wp_json_encode( array( 'at' => time(), 'result' => $result ) ) ), array( 'option_name' => $name ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		$wpdb->update( $wpdb->options, array( 'option_value' => wp_json_encode( array( 'at' => time(), 'result' => $result ) + $by ) ), array( 'option_name' => $name ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		return $result;
 	} finally {
 		$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $name ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery

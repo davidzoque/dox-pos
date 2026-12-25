@@ -172,7 +172,8 @@ function dox_pos_push_key_state( $uuid ) {
 	$ok = dox_pos_push_allowed( $user )
 		&& ( ! is_multisite() || is_user_member_of_blog( $user->ID ) )
 		&& dox_pos_app_maker_ok( $row, $user )
-		&& dox_pos_app_access( $user, $uuid );
+		&& dox_pos_app_access( $user, $uuid )
+		&& ! dox_pos_app_shared_on( $row ); // A una caja compartida no le llegan: enseñarían ventas a quien sea.
 	return $ok ? 'ok' : 'paused';
 }
 
@@ -960,6 +961,9 @@ function dox_pos_push_phone() {
 	if ( ! dox_pos_app_phone() ) {
 		return new WP_Error( 'dox_pos_push_phone', __( 'Sale alerts are turned on from the phone app.', 'dox-pos' ), array( 'status' => 403 ) );
 	}
+	if ( dox_pos_app_till() ) {
+		return new WP_Error( 'dox_pos_push_shared', __( 'A shared till phone does not get sale alerts.', 'dox-pos' ), array( 'status' => 403 ) );
+	}
 	if ( ! dox_pos_push_allowed( wp_get_current_user() ) ) {
 		return new WP_Error( 'dox_pos_sin_permiso', __( 'Your user cannot get sale alerts: it needs access to the orders.', 'dox-pos' ), array( 'status' => 403 ) );
 	}
@@ -972,7 +976,7 @@ function dox_pos_push_phone() {
  * @return array{available:bool,enabled:bool}
  */
 function dox_pos_push_me() {
-	$available = dox_pos_push_allowed( wp_get_current_user() );
+	$available = ! dox_pos_app_till() && dox_pos_push_allowed( wp_get_current_user() );
 	// Con el alta rota dice apagado: la app vuelve a registrarse y con eso se arregla.
 	return array(
 		'available' => $available,

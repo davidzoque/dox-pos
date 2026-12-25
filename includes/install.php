@@ -262,12 +262,14 @@ function dox_pos_install_app_table() {
 			created_at datetime NOT NULL,
 			last_used_at datetime DEFAULT NULL,
 			revoked_at datetime DEFAULT NULL,
+			shared varchar(32) NOT NULL DEFAULT '',
 			PRIMARY KEY  (id),
 			KEY user_id (user_id)
 		) {$charset};"
 	);
 	if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $phones ) ) ) === $phones // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		&& $wpdb->get_var( $wpdb->prepare( 'SHOW COLUMNS FROM %i LIKE %s', $phones, 'creator_mark' ) ) // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		&& $wpdb->get_var( $wpdb->prepare( 'SHOW COLUMNS FROM %i LIKE %s', $phones, 'shared' ) ) // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		&& $wpdb->get_var( $wpdb->prepare( 'SHOW COLUMNS FROM %i LIKE %s', $codes, 'request' ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		update_option( 'dox_pos_app_db', DOX_POS_APP_DB, true );
 	}

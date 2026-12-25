@@ -35,6 +35,10 @@
  * afecta la fila), y muere antes si se cierra la sesión que lo creó o cambia la contraseña de quien lo
  * creó o de a quien conecta.
  *
+ * Un teléfono puede marcarse como caja compartida (POST app/shared). Con la marca y el PIN del Pro pidiéndose, no
+ * actúa como su usuario: cada petición es del cajero que puso su PIN en él, y sin uno solo pasa lo de una caja
+ * bloqueada (dox_pos_app_till_enter). Un cajero que pueda más que el usuario del teléfono no entra.
+ *
  * La app la usa una persona por tienda, con un teléfono: el titular (dox_pos_app_holder). Lo elige un
  * administrador en la ventana del teléfono; sin elegir, es el administrador que lo conectó primero. Se
  * comprueba al dar el código, al canjearlo y en cada petición. Un añadido puede dejar entrar a más gente con
@@ -53,7 +57,7 @@ define( 'DOX_POS_APP_SCHEME', 'doxpos' );
 define( 'DOX_POS_APP_TTL', 10 * MINUTE_IN_SECONDS ); // El código que nace en la pantalla "Conectar este teléfono" (con PKCE).
 define( 'DOX_POS_APP_QR_TTL', 2 * MINUTE_IN_SECONDS ); // El del QR: se ve en una pantalla, dura poco.
 define( 'DOX_POS_APP_IDLE_DAYS', 90 ); // Un teléfono sin usar este tiempo se desconecta solo.
-define( 'DOX_POS_APP_DB', '5' ); // Versión de las tablas de la app (códigos y teléfonos).
+define( 'DOX_POS_APP_DB', '6' ); // Versión de las tablas de la app (códigos y teléfonos).
 define( 'DOX_POS_APP_NOTICE', 'dox_pos_app_notice' ); // La acción que manda el correo de un teléfono nuevo.
 
 /**
@@ -1035,6 +1039,17 @@ function dox_pos_app_routes() {
 		array(
 			'methods'             => WP_REST_Server::READABLE,
 			'callback'            => 'dox_pos_rest_app_me',
+			// También en una caja compartida bloqueada: la app tiene que saber que lo está.
+			'permission_callback' => fn( $request ) => dox_pos_app_till_locked() ? true : dox_pos_rest_permission( $request ),
+		)
+	);
+	// Marcar este teléfono como caja compartida, o quitar la marca.
+	register_rest_route(
+		$ns,
+		'/app/shared',
+		array(
+			'methods'             => WP_REST_Server::CREATABLE,
+			'callback'            => 'dox_pos_rest_app_shared',
 			'permission_callback' => 'dox_pos_rest_permission',
 		)
 	);
@@ -1170,7 +1185,8 @@ function dox_pos_app_authenticate( $result ) {
 		return $result; // Públicas: una llave vieja no puede impedir volver a conectarse.
 	}
 	// Con llave, la cookie no cuenta: ni para la sesión ni para el cajero del PIN. Una llave mala no cae a ella.
-	// Tampoco la ficha del PIN por cabecera: el teléfono actúa solo como su usuario.
+	// La ficha del PIN por cabecera solo vuelve si el teléfono es una caja compartida: si no, actúa como su usuario.
+	$cashier = $_SERVER['HTTP_X_DOX_CASHIER'] ?? null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput
 	$_COOKIE = array();
 	unset( $_SERVER['HTTP_X_DOX_CASHIER'] );
 	wp_set_current_user( 0 );
@@ -1186,7 +1202,101 @@ function dox_pos_app_authenticate( $result ) {
 	}
 	$GLOBALS['dox_pos_app_phone'] = $phone;
 	wp_set_current_user( (int) $phone['user_id'] );
+	dox_pos_app_till_enter( $route, $cashier );
 	return true;
+}
+
+/**
+ * ¿Tiene efecto la marca de caja compartida? Solo con un Pro que ata la ficha del PIN al teléfono y pidiéndolo.
+ *
+ * @param array $row La fila del teléfono.
+ * @return bool
+ */
+function dox_pos_app_shared_on( $row ) {
+	return '' !== (string) ( $row['shared'] ?? '' ) && dox_pos_app_can_share();
+}
+
+// ¿Puede haber hoy cajas compartidas? Con un Pro viejo, no: todo queda como un teléfono personal.
+function dox_pos_app_can_share() {
+	return function_exists( 'dox_pos_pro_pin_scope' ) && function_exists( 'dox_pos_pro_pin_required' ) && dox_pos_pro_pin_required();
+}
+
+/**
+ * En una caja compartida la petición pasa a ser del cajero de la ficha, no del usuario del teléfono: así ninguna
+ * ruta, permiso ni registro se queda con el del dueño. Como el cajero nunca puede más que él, los permisos no suman.
+ * Sin una ficha que valga, el teléfono queda bloqueado.
+ *
+ * @param string      $route   La ruta pedida.
+ * @param string|null $cashier La cabecera X-Dox-Cashier, como llegó.
+ */
+function dox_pos_app_till_enter( $route, $cashier ) {
+	$row = $GLOBALS['dox_pos_app_phone'];
+	if ( ! empty( $row['leaving'] ) || ! dox_pos_app_shared_on( $row ) ) {
+		return;
+	}
+	// Desconectarse a sí mismo se puede siempre, y solo eso: dox_pos_app_fence() no le deja otra cosa.
+	if ( strtolower( untrailingslashit( $route ) ) === dox_pos_app_own_route( $row ) ) {
+		$GLOBALS['dox_pos_app_phone']['leaving'] = true;
+		return;
+	}
+	$GLOBALS['dox_pos_app_phone']['till'] = true;
+	if ( null === $cashier ) {
+		return;
+	}
+	$_SERVER['HTTP_X_DOX_CASHIER'] = $cashier;
+	$who                           = dox_pos_pro_token_user();
+	if ( $who && dox_pos_app_cashier_fits( $who, wp_get_current_user() ) ) {
+		$GLOBALS['dox_pos_app_phone']['cashier'] = (int) $who->ID;
+		wp_set_current_user( $who->ID );
+	} else {
+		unset( $_SERVER['HTTP_X_DOX_CASHIER'] );
+	}
+}
+
+/**
+ * ¿Puede este cajero atender en el teléfono de $owner? Solo si no puede nada que $owner no pueda.
+ *
+ * @param WP_User $cashier El cajero.
+ * @param WP_User $owner   El usuario del teléfono.
+ * @return bool
+ */
+function dox_pos_app_cashier_fits( $cashier, $owner ) {
+	return user_can( $cashier, DOX_POS_CAP )
+		&& ( ! is_multisite() || is_user_member_of_blog( $cashier->ID ) )
+		&& dox_pos_app_covers( $owner, $cashier )
+		// Ser solo de mostrador va por rol, no por permisos.
+		&& ( ! dox_pos_is_counter_only( $owner ) || dox_pos_is_counter_only( $cashier ) );
+}
+
+// ¿La petición es de una caja compartida?
+function dox_pos_app_till() {
+	return ! empty( $GLOBALS['dox_pos_app_phone']['till'] );
+}
+
+// ¿Y sin cajero que valga?
+function dox_pos_app_till_locked() {
+	return dox_pos_app_till() && empty( $GLOBALS['dox_pos_app_phone']['cashier'] );
+}
+
+/**
+ * Lo único que pasa en una caja compartida bloqueada. Todo lo demás pide el PIN, también las rutas que se añadan.
+ *
+ * @param WP_REST_Request $request La petición.
+ * @return bool
+ */
+function dox_pos_app_locked_allows( $request ) {
+	$route  = strtolower( untrailingslashit( (string) $request->get_route() ) );
+	$method = $request->get_method();
+	if ( 'GET' === $method ) {
+		return (bool) preg_match( '#^/dox-pos/v1/(ping|counter/cashiers|app/me)$#D', $route );
+	}
+	if ( 'POST' !== $method ) {
+		return false;
+	}
+	if ( '/dox-pos/v1/app/push' === $route ) {
+		return false === ( ( (array) $request->get_json_params() )['enabled'] ?? null ); // Apagar sus avisos.
+	}
+	return (bool) preg_match( '#^/dox-pos/v1/counter/(unlock|lock)$#D', $route );
 }
 
 /**
@@ -1312,12 +1422,15 @@ function dox_pos_app_close( $response, $server, $request ) {
 // PIN (la ruta es del Pro): daría la ficha de otra persona, con más permisos que los del teléfono.
 function dox_pos_app_fence( $result, $unused, $request ) {
 	// Comparada como busca WordPress la ruta (sin distinguir mayúsculas, y su "$" admite un salto de línea final).
-	if ( isset( $GLOBALS['dox_pos_app_phone'] ) && preg_match( '#^/+dox-pos/v1/+counter/+unlock[\s/\\\\]*$#i', (string) $request->get_route() ) ) {
+	if ( isset( $GLOBALS['dox_pos_app_phone'] ) && ! dox_pos_app_till() && preg_match( '#^/+dox-pos/v1/+counter/+unlock[\s/\\\\]*$#i', (string) $request->get_route() ) ) {
 		return new WP_Error( 'dox_pos_app_pin', __( 'A connected phone already works as its own user: it does not use the PIN.', 'dox-pos' ), array( 'status' => 403 ) );
 	}
 	// Sin acceso a la app, el teléfono solo puede desconectarse a sí mismo.
 	if ( ! empty( $GLOBALS['dox_pos_app_phone']['leaving'] ) && ( 'DELETE' !== $request->get_method() || strtolower( untrailingslashit( (string) $request->get_route() ) ) !== dox_pos_app_own_route( $GLOBALS['dox_pos_app_phone'] ) ) ) {
 		return dox_pos_app_access_error();
+	}
+	if ( dox_pos_app_till_locked() && dox_pos_app_is_route( $request->get_route() ) && ! dox_pos_app_locked_allows( $request ) ) {
+		return new WP_Error( 'dox_pos_pin', __( 'Enter your PIN to carry on.', 'dox-pos' ), array( 'status' => 423 ) );
 	}
 	if ( ! isset( $GLOBALS['dox_pos_app_phone'] ) || dox_pos_app_is_route( $request->get_route() ) ) {
 		return $result;
@@ -1333,17 +1446,18 @@ function dox_pos_app_fence( $result, $unused, $request ) {
  * @return bool
  */
 function dox_pos_app_phone() {
-	return isset( $GLOBALS['dox_pos_app_phone'] ) && get_current_user_id() === (int) $GLOBALS['dox_pos_app_phone']['user_id'];
+	$phone = $GLOBALS['dox_pos_app_phone'] ?? null;
+	return $phone && get_current_user_id() === (int) ( $phone['cashier'] ?? $phone['user_id'] );
 }
 
 /**
  * El PIN es para un equipo compartido con la sesión abierta. El teléfono conectado es de una persona y
- * ya demostró quién es, así que actúa como su usuario sin pedirlo.
+ * ya demostró quién es, así que actúa como su usuario sin pedirlo, salvo que sea una caja compartida.
  *
  * @return bool
  */
 function dox_pos_app_skips_pin() {
-	return dox_pos_app_phone();
+	return dox_pos_app_phone() && ! dox_pos_app_till();
 }
 
 function dox_pos_app_pin_active( $active ) {
@@ -1359,6 +1473,9 @@ function dox_pos_app_lift_pin( $result, $server, $request ) {
 	$route = strtolower( untrailingslashit( (string) $request->get_route() ) );
 	if ( 0 !== strpos( $route, '/dox-pos/v1/' ) ) {
 		return $result;
+	}
+	if ( dox_pos_app_till_locked() && dox_pos_app_locked_allows( $request ) ) {
+		return null; // Lo propio de la app que la caja web no tiene: app/me y apagar los avisos.
 	}
 	return preg_match( '#^/dox-pos/v1/(app/(info|claim)|push/enroll)$#', $route ) || dox_pos_app_skips_pin() ? null : $result;
 }
@@ -1448,31 +1565,77 @@ function dox_pos_rest_app_claim( WP_REST_Request $request ) {
 }
 
 function dox_pos_rest_app_me() {
-	$user = wp_get_current_user();
-	// El Pro arma la pantalla "bloqueada" leyendo su ajuste del PIN, sin pasar por el filtro: al teléfono
-	// que no lo pide hay que darle la configuración de su usuario, no la de una caja sin desbloquear.
-	$no_pin = dox_pos_app_skips_pin();
-	if ( $no_pin ) {
-		add_filter( 'option_dox_pos_counter_pro', 'dox_pos_app_without_pin' );
+	$phone  = $GLOBALS['dox_pos_app_phone'] ?? null;
+	$till   = dox_pos_app_till();
+	$locked = dox_pos_app_till_locked();
+	$user   = $phone ? get_userdata( (int) $phone['user_id'] ) : wp_get_current_user();
+	$cfg    = new stdClass(); // Bloqueada no va ninguna configuración.
+	if ( ! $locked ) {
+		// El Pro arma la pantalla "bloqueada" leyendo su ajuste del PIN, sin pasar por el filtro: al teléfono
+		// que no lo pide hay que darle la configuración de su usuario, no la de una caja sin desbloquear.
+		$no_pin = dox_pos_app_skips_pin();
+		if ( $no_pin ) {
+			add_filter( 'option_dox_pos_counter_pro', 'dox_pos_app_without_pin' );
+		}
+		$cfg = dox_pos_js_config(); // La misma configuración que recibe la caja del navegador...
+		if ( $no_pin ) {
+			remove_filter( 'option_dox_pos_counter_pro', 'dox_pos_app_without_pin' );
+		}
+		// ...sin lo que solo sirve con la sesión del navegador ni lo de las cuentas y ajustes de quien administra.
+		unset( $cfg['nonce'], $cfg['logout'], $cfg['license_state'], $cfg['license_settings_url'], $cfg['account_url'], $cfg['ai_settings_url'] );
 	}
-	$cfg = dox_pos_js_config(); // La misma configuración que recibe la caja del navegador...
-	if ( $no_pin ) {
-		remove_filter( 'option_dox_pos_counter_pro', 'dox_pos_app_without_pin' );
-	}
-	// ...sin lo que solo sirve con la sesión del navegador ni lo de las cuentas y ajustes de quien administra.
-	unset( $cfg['nonce'], $cfg['logout'], $cfg['license_state'], $cfg['license_settings_url'], $cfg['account_url'], $cfg['ai_settings_url'] );
+	$who = $till && ! $locked ? wp_get_current_user() : null;
 	return rest_ensure_response(
 		array(
-			'user' => array(
+			// La cuenta del teléfono. En una caja compartida solo su id (con él se desconecta): quien atiende va en phone.
+			'user'  => array(
 				'id'    => $user->ID,
-				'login' => $user->user_login,
-				'name'  => $user->display_name,
+				'login' => $till ? '' : $user->user_login,
+				'name'  => $till ? '' : $user->display_name,
 			),
-			'site' => dox_pos_app_site_info(),
-			'cfg'  => $cfg,
-			'push' => dox_pos_push_me(), // Los avisos de venta de ESTE teléfono (includes/push.php).
+			'site'  => dox_pos_app_site_info(),
+			'cfg'   => $cfg,
+			'push'  => $locked ? array( 'available' => false, 'enabled' => false ) : dox_pos_push_me(), // Los avisos de venta de ESTE teléfono (includes/push.php).
+			'phone' => array(
+				'shared'  => $phone && '' !== (string) ( $phone['shared'] ?? '' ), // La marca, tenga efecto o no.
+				'pin'     => $till,                                               // ¿Pide el PIN ahora?
+				'cashier' => $who ? array( 'id' => $who->ID, 'name' => $who->display_name ) : null,
+			),
 		)
 	);
+}
+
+/**
+ * Marca este teléfono como caja compartida o le quita la marca. Ponerla, solo su usuario. Quitarla en una caja que
+ * ya pide PIN, solo con el PIN de quien podría conectarle el teléfono a ese usuario: él mismo, o quien gestiona la
+ * tienda y lo cubre. Cada cambio deja sin valor las fichas anteriores.
+ */
+function dox_pos_rest_app_shared( WP_REST_Request $request ) {
+	global $wpdb;
+	if ( ! dox_pos_app_phone() ) {
+		return new WP_Error( 'dox_pos_app_shared', __( 'This is changed from the phone itself.', 'dox-pos' ), array( 'status' => 403 ) );
+	}
+	$on = ( (array) $request->get_json_params() )['on'] ?? null;
+	if ( ! is_bool( $on ) ) {
+		return new WP_Error( 'dox_pos_app_shared', __( 'Say whether the phone is a shared till or not.', 'dox-pos' ), array( 'status' => 400 ) );
+	}
+	$row   = $GLOBALS['dox_pos_app_phone'];
+	$owner = get_userdata( (int) $row['user_id'] );
+	if ( $on ) {
+		if ( ! dox_pos_app_can_share() ) {
+			return new WP_Error( 'dox_pos_app_shared', __( 'To share this phone, first turn on the cashier PIN in the register (Dox POS Pro).', 'dox-pos' ), array( 'status' => 409 ) );
+		}
+		if ( get_current_user_id() !== $owner->ID ) {
+			return new WP_Error( 'dox_pos_sin_permiso', __( 'Only the person this phone belongs to can share it.', 'dox-pos' ), array( 'status' => 403 ) );
+		}
+	} elseif ( dox_pos_app_till() && ! dox_pos_app_can_connect( wp_get_current_user(), $owner ) ) {
+		return new WP_Error( 'dox_pos_sin_permiso', __( 'Only the PIN of this phone\'s user, or of a manager who can do everything they can, stops sharing it. You can also disconnect the phone and connect it again.', 'dox-pos' ), array( 'status' => 403 ) );
+	}
+	$mark = $on ? wp_generate_password( 20, false ) : '';
+	if ( false === $wpdb->update( dox_pos_app_phones_table(), array( 'shared' => $mark ), array( 'id' => $row['id'] ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return dox_pos_app_db_error();
+	}
+	return rest_ensure_response( array( 'shared' => $on ) );
 }
 
 /**
