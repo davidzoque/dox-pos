@@ -1548,6 +1548,7 @@ return array(
 		'That return did not go to store credit.' => 'Esa devolución no fue a saldo a favor.',
 		'That return does not belong to this order.' => 'Esa devolución no pertenece a este pedido.',
 		'That return does not exist.' => 'Esa devolución no existe.',
+		'That shift was already closed. The one open now is a different one, and it was not touched.' => 'Ese turno ya se cerró. El que está abierto ahora es otro y no se tocó.',
 		'That shipping cost no longer exists.' => 'Ese costo de envío ya no existe.',
 		'That shipping zone no longer exists.' => 'Esa zona de envío ya no existe.',
 		'That size has no variations to change.' => 'Esa talla no tiene variaciones que cambiar.',

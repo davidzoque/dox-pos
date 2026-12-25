@@ -662,7 +662,7 @@ function dox_pos_counter_summary( $shift ) {
  * @param string $note    Una nota (por qué falta o sobra).
  * @return array|WP_Error El turno cerrado con su resumen.
  */
-function dox_pos_counter_close( $counted, $note = '' ) {
+function dox_pos_counter_close( $counted, $note = '', $shift_id = 0 ) {
 	global $wpdb;
 	$lock = 'dox_pos_shift_' . dox_pos_counter_register();
 	if ( ! $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $lock ) ) ) {
@@ -672,6 +672,10 @@ function dox_pos_counter_close( $counted, $note = '' ) {
 		$shift = dox_pos_counter_open_shift();
 		if ( ! $shift ) {
 			return new WP_Error( 'dox_pos_caja_cerrada', __( 'The till is not open.', 'dox-pos' ) );
+		}
+		// Un cierre que llega tarde (se cortó la conexión) no puede cerrar el turno que se abrió después.
+		if ( $shift_id && (int) $shift->id !== (int) $shift_id ) {
+			return new WP_Error( 'dox_pos_otro_turno', __( 'That shift was already closed. The one open now is a different one, and it was not touched.', 'dox-pos' ), array( 'status' => 409 ) );
 		}
 		$user = dox_pos_counter_actor();
 		if ( ! $user instanceof WP_User || ! $user->exists() ) {
@@ -1410,7 +1414,7 @@ function dox_pos_rest_counter_shift_open( WP_REST_Request $request ) {
 
 function dox_pos_rest_counter_shift_close( WP_REST_Request $request ) {
 	$b = (array) $request->get_json_params();
-	$r = dox_pos_once( 'shift_close', $b['ref'] ?? '', fn() => dox_pos_counter_close( (float) wc_format_decimal( $b['counted'] ?? 0 ), (string) ( $b['note'] ?? '' ) ) );
+	$r = dox_pos_once( 'shift_close', $b['ref'] ?? '', fn() => dox_pos_counter_close( (float) wc_format_decimal( $b['counted'] ?? 0 ), (string) ( $b['note'] ?? '' ), (int) ( $b['shift'] ?? 0 ) ) );
 	return dox_pos_rest_out( is_wp_error( $r ) ? $r : array( 'shift' => $r, 'store' => dox_pos_counter_receipt_settings() ) );
 }
 

@@ -8294,3 +8294,7 @@ msgstr "No se ha podido guardar. Inténtalo de nuevo."
 #, php-format
 msgid "The return was saved, but the store credit was not. Add %1$s to %2$s by hand in Store credit."
 msgstr "La devolución se ha guardado, pero el saldo no. Cárgale %1$s a %2$s a mano en Saldo a favor."
+
+#: includes/counter.php
+msgid "That shift was already closed. The one open now is a different one, and it was not touched."
+msgstr "Ese turno ya se ha cerrado. El que está abierto ahora es otro y no se ha tocado."
