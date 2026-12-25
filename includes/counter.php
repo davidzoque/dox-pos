@@ -1410,7 +1410,7 @@ function dox_pos_rest_counter_shift_open( WP_REST_Request $request ) {
 
 function dox_pos_rest_counter_shift_close( WP_REST_Request $request ) {
 	$b = (array) $request->get_json_params();
-	$r = dox_pos_counter_close( (float) wc_format_decimal( $b['counted'] ?? 0 ), (string) ( $b['note'] ?? '' ) );
+	$r = dox_pos_once( 'shift_close', $b['ref'] ?? '', fn() => dox_pos_counter_close( (float) wc_format_decimal( $b['counted'] ?? 0 ), (string) ( $b['note'] ?? '' ) ) );
 	return dox_pos_rest_out( is_wp_error( $r ) ? $r : array( 'shift' => $r, 'store' => dox_pos_counter_receipt_settings() ) );
 }
 
@@ -1421,7 +1421,7 @@ function dox_pos_rest_counter_order( WP_REST_Request $request ) {
 
 function dox_pos_rest_counter_refund( WP_REST_Request $request ) {
 	$b = (array) $request->get_json_params();
-	return dox_pos_rest_out( dox_pos_counter_refund( (int) ( $b['order'] ?? 0 ), (array) ( $b['lines'] ?? array() ), sanitize_key( $b['method'] ?? 'efectivo' ), (string) ( $b['reason'] ?? '' ), array( 'fee' => $b['fee'] ?? '', 'phone' => (string) ( $b['phone'] ?? '' ), 'name' => (string) ( $b['name'] ?? '' ) ) ) );
+	return dox_pos_rest_out( dox_pos_once( 'refund', $b['ref'] ?? '', fn() => dox_pos_counter_refund( (int) ( $b['order'] ?? 0 ), (array) ( $b['lines'] ?? array() ), sanitize_key( $b['method'] ?? 'efectivo' ), (string) ( $b['reason'] ?? '' ), array( 'fee' => $b['fee'] ?? '', 'phone' => (string) ( $b['phone'] ?? '' ), 'name' => (string) ( $b['name'] ?? '' ) ) ) ) );
 }
 
 /**

@@ -314,6 +314,71 @@ function dox_pos_rest_out( $result ) {
 	return rest_ensure_response( $result );
 }
 
+/**
+ * Hace algo una sola vez por referencia: un envío repetido (se cortó la conexión y el teléfono insiste con lo
+ * mismo) recibe la misma respuesta y no lo repite. La marca queda puesta antes de empezar: si el proceso murió a
+ * la mitad, el reintento no vuelve a hacerlo y avisa de que hay que revisar. Sin referencia, se hace sin más.
+ *
+ * @param string   $what Qué es (para que dos cosas distintas no compartan referencia).
+ * @param mixed    $ref  La referencia que manda la caja.
+ * @param callable $run  Lo que se hace. Devuelve una lista o WP_Error (con error no hizo nada, y se puede reintentar).
+ * @return array|WP_Error
+ */
+function dox_pos_once( $what, $ref, $run ) {
+	global $wpdb;
+	$ref = is_scalar( $ref ) ? sanitize_text_field( (string) $ref ) : '';
+	if ( '' === $ref ) {
+		return $run();
+	}
+	$name = 'dox_pos_once_' . md5( $what . '|' . get_current_user_id() . '|' . $ref );
+	if ( ! (bool) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 15)', $name ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return new WP_Error( 'dox_pos_en_curso', __( 'This is still being saved. Wait a moment and try again.', 'dox-pos' ), array( 'status' => 503 ) );
+	}
+	try {
+		// Directo de la tabla: la copia en memoria de esta petición puede ser de antes de esperar el candado.
+		$prev = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		if ( null !== $prev ) {
+			$prev = json_decode( (string) $prev, true );
+			if ( is_array( $prev ) && isset( $prev['result'] ) ) {
+				return $prev['result'];
+			}
+			return new WP_Error( 'dox_pos_sin_confirmar', __( 'The first attempt was cut off. Check whether it was saved before doing it again.', 'dox-pos' ), array( 'status' => 409 ) );
+		}
+		dox_pos_once_clean();
+		$marked = $wpdb->insert( $wpdb->options, array( 'option_name' => $name, 'option_value' => wp_json_encode( array( 'at' => time() ) ), 'autoload' => 'no' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		if ( ! $marked ) {
+			return new WP_Error( 'dox_pos_no_guardado', __( 'It could not be saved. Try again.', 'dox-pos' ) );
+		}
+		$result = $run();
+		if ( is_wp_error( $result ) ) {
+			$wpdb->delete( $wpdb->options, array( 'option_name' => $name ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			return $result;
+		}
+		$wpdb->update( $wpdb->options, array( 'option_value' => wp_json_encode( array( 'at' => time(), 'result' => $result ) ) ), array( 'option_name' => $name ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return $result;
+	} finally {
+		$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $name ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	}
+}
+
+/**
+ * Las referencias de hace más de un mes se borran, una vez al día.
+ */
+function dox_pos_once_clean() {
+	global $wpdb;
+	if ( get_transient( 'dox_pos_once_clean' ) ) {
+		return;
+	}
+	set_transient( 'dox_pos_once_clean', 1, DAY_IN_SECONDS );
+	$rows = $wpdb->get_results( $wpdb->prepare( "SELECT option_name, option_value FROM {$wpdb->options} WHERE option_name LIKE %s ORDER BY option_id LIMIT 500", $wpdb->esc_like( 'dox_pos_once_' ) . '%' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	foreach ( (array) $rows as $row ) {
+		$v = json_decode( (string) $row->option_value, true );
+		if ( (int) ( $v['at'] ?? 0 ) < time() - 30 * DAY_IN_SECONDS ) {
+			$wpdb->delete( $wpdb->options, array( 'option_name' => $row->option_name ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		}
+	}
+}
+
 function dox_pos_rest_search( WP_REST_Request $request ) {
 	return rest_ensure_response( array( 'items' => dox_pos_search( $request->get_param( 'q' ), 20 ) ) );
 }

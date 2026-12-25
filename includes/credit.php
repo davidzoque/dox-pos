@@ -647,7 +647,9 @@ function dox_pos_credit_adjust( $phone, $name, $amount, $note ) {
 			/* translators: %s: balance */
 			return new WP_Error( 'dox_pos_saldo', sprintf( __( 'The balance is %s: it cannot go below zero.', 'dox-pos' ), dox_pos_money( $balance ) ) );
 		}
-		dox_pos_credit_insert( $key, '' !== trim( (string) $name ) ? $name : dox_pos_credit_name( $key ), $amount, 'adjust', 0, $note );
+		if ( ! dox_pos_credit_insert( $key, '' !== trim( (string) $name ) ? $name : dox_pos_credit_name( $key ), $amount, 'adjust', 0, $note ) ) {
+			return new WP_Error( 'dox_pos_no_guardado', __( 'It could not be saved. Try again.', 'dox-pos' ) );
+		}
 	} finally {
 		dox_pos_credit_unlock( $key );
 	}
@@ -1842,7 +1844,13 @@ function dox_pos_rest_credit_customer( WP_REST_Request $request ) {
 
 function dox_pos_rest_credit_adjust( WP_REST_Request $request ) {
 	$b = (array) $request->get_json_params();
-	return dox_pos_rest_out( dox_pos_credit_adjust( (string) ( $b['phone'] ?? '' ), (string) ( $b['name'] ?? '' ), $b['amount'] ?? '', (string) ( $b['note'] ?? '' ) ) );
+	return dox_pos_rest_out(
+		dox_pos_once(
+			'credit_adjust',
+			$b['ref'] ?? '',
+			fn() => dox_pos_credit_adjust( (string) ( $b['phone'] ?? '' ), (string) ( $b['name'] ?? '' ), $b['amount'] ?? '', (string) ( $b['note'] ?? '' ) )
+		)
+	);
 }
 
 /**
@@ -1858,7 +1866,7 @@ function dox_pos_rest_credit_return( WP_REST_Request $request ) {
 		return dox_pos_rest_out( $order );
 	}
 	$b = (array) $request->get_json_params();
-	$r = dox_pos_credit_return( $order->get_id(), (array) ( $b['lines'] ?? array() ), $b );
+	$r = dox_pos_once( 'credit_return_' . $order->get_id(), $b['ref'] ?? '', fn() => dox_pos_credit_return( $order->get_id(), (array) ( $b['lines'] ?? array() ), $b ) );
 	if ( is_wp_error( $r ) ) {
 		return dox_pos_rest_out( $r );
 	}
@@ -1878,7 +1886,7 @@ function dox_pos_rest_credit_to_money( WP_REST_Request $request ) {
 		return dox_pos_rest_out( $order );
 	}
 	$b = (array) $request->get_json_params();
-	$r = dox_pos_credit_to_money( $order->get_id(), (int) ( $b['refund'] ?? 0 ), sanitize_key( (string) ( $b['method'] ?? '' ) ) );
+	$r = dox_pos_once( 'credit_to_money_' . $order->get_id(), $b['ref'] ?? '', fn() => dox_pos_credit_to_money( $order->get_id(), (int) ( $b['refund'] ?? 0 ), sanitize_key( (string) ( $b['method'] ?? '' ) ) ) );
 	if ( is_wp_error( $r ) ) {
 		return dox_pos_rest_out( $r );
 	}
