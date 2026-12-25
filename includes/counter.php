@@ -557,6 +557,30 @@ function dox_pos_counter_open( $float ) {
 	}
 }
 
+/**
+ * Hace algo que cuenta en el turno abierto (una venta, una devolución, una salida de efectivo) sin que otro equipo
+ * cierre la caja a la mitad: quedaría en un turno ya contado y no saldría en ningún cierre. Va siempre por fuera de
+ * los candados del pedido y del saldo. Sin turno abierto no hay nada que cuidar.
+ *
+ * @param callable $run Lo que se hace.
+ * @return mixed|WP_Error
+ */
+function dox_pos_counter_in_shift( $run ) {
+	global $wpdb;
+	if ( ! dox_pos_counter_on() || ! dox_pos_counter_open_shift() ) {
+		return $run();
+	}
+	$lock = 'dox_pos_shift_' . dox_pos_counter_register();
+	if ( ! $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 15)', $lock ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return new WP_Error( 'dox_pos_ocupado', __( 'The till is being updated on another device. Try again in a moment.', 'dox-pos' ) );
+	}
+	try {
+		return $run();
+	} finally {
+		$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	}
+}
+
 function dox_pos_counter_open_locked( $float ) {
 	global $wpdb;
 	$open = dox_pos_counter_open_shift();
@@ -690,7 +714,7 @@ function dox_pos_counter_close( $counted, $note = '', $shift_id = 0 ) {
 				'closed_by'   => $user->ID,
 				'closed_name' => $user->display_name,
 				'expected'    => $sum['expected'],
-				'counted'     => max( 0, (float) $counted ),
+				'counted'     => min( DOX_POS_MAX_AMOUNT, max( 0, (float) $counted ) ),
 				'summary'     => wp_json_encode( $sum ),
 				'note'        => sanitize_textarea_field( $note ),
 			),
@@ -1018,6 +1042,10 @@ function dox_pos_counter_find_order( $q ) {
  * @return array|WP_Error
  */
 function dox_pos_counter_refund( $order_id, $lines, $method, $reason = '', $extra = array() ) {
+	return dox_pos_counter_in_shift( fn() => dox_pos_counter_refund_now( $order_id, $lines, $method, $reason, $extra ) );
+}
+
+function dox_pos_counter_refund_now( $order_id, $lines, $method, $reason, $extra ) {
 	global $wpdb;
 	// Al saldo a favor: no sale dinero del cajón ni de la tarjeta (credit.php, con su propio candado).
 	if ( 'saldo' === $method ) {

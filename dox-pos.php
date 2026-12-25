@@ -26,6 +26,7 @@ define( 'DOX_POS_PATH', plugin_dir_path( __FILE__ ) );
 define( 'DOX_POS_URL', plugin_dir_url( __FILE__ ) );
 define( 'DOX_POS_SLUG', 'pos' );         // La ruta de fábrica en inglés; la de cada idioma la da dox_pos_default_slug() y se guarda al instalar (dox_pos_freeze_slug).
 define( 'DOX_POS_CAP', 'dox_pos_use' ); // El permiso que abre la puerta.
+define( 'DOX_POS_MAX_AMOUNT', 1e12 );    // Ningún importe de una venta pasa de aquí, en ninguna moneda: es un error al escribirlo.
 define( 'DOX_POS_DEMO_REF', 'dox-demo-' ); // Marca las filas de demostración que no son pedidos (los crea el Pro; el guardián de aquí las protege).
 if ( ! defined( 'DOX_POS_SOLD' ) ) {
 	define( 'DOX_POS_SOLD', array( 'processing', 'enviado', 'completed' ) ); // Vendido: pagado, o contraentrega en camino.

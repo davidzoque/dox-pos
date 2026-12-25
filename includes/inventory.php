@@ -70,6 +70,8 @@ function dox_pos_inventory_data() {
 	$color_tax = dox_pos_color_attribute();
 	$taxes     = dox_pos_attribute_taxonomies();
 
+	// Lo que no está publicado (un lanzamiento en borrador) solo sale en el Excel de quien edita productos.
+	$statuses = dox_pos_actor_can( dox_pos_products_cap() ) ? "'publish', 'private', 'draft', 'pending'" : "'publish'";
 	// En una tienda en varios idiomas, solo las fichas del idioma principal (includes/multilingual.php).
 	// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- Sin datos de fuera; el idioma lo arma dox_pos_lang_where().
 	$posts = $wpdb->get_results(
@@ -84,7 +86,7 @@ function dox_pos_inventory_data() {
 			MAX( CASE WHEN m.meta_key = '_dox_pos_hidden' THEN m.meta_value END ) AS hidden
 		FROM {$wpdb->posts} p
 		LEFT JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key IN ( '_sku', '_stock', '_manage_stock', '_stock_status', '_price', '_cogs_total_value', '_dox_pos_pool', '_dox_pos_hidden' )
-		WHERE p.post_type IN ( 'product', 'product_variation' ) AND p.post_status IN ( 'publish', 'private', 'draft', 'pending' )" . dox_pos_lang_where( 'p' ) . '
+		WHERE p.post_type IN ( 'product', 'product_variation' ) AND p.post_status IN ( {$statuses} )" . dox_pos_lang_where( 'p' ) . '
 		GROUP BY p.ID',
 		ARRAY_A
 	);

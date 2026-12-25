@@ -652,6 +652,11 @@ function dox_pos_xlsx_read( $path, $max = 20000 ) {
  * separadores de la tienda. Null si no es un número.
  */
 function dox_pos_parse_money( $v ) {
+	$n = dox_pos_parse_number( $v );
+	return null !== $n && is_finite( $n ) ? $n : null;
+}
+
+function dox_pos_parse_number( $v ) {
 	if ( is_int( $v ) || is_float( $v ) ) {
 		return (float) $v;
 	}

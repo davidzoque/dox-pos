@@ -1895,7 +1895,7 @@ function dox_pos_rest_credit_to_money( WP_REST_Request $request ) {
 		return dox_pos_rest_out( $order );
 	}
 	$b = (array) $request->get_json_params();
-	$r = dox_pos_once( 'credit_to_money_' . $order->get_id(), $b['ref'] ?? '', fn() => dox_pos_credit_to_money( $order->get_id(), (int) ( $b['refund'] ?? 0 ), sanitize_key( (string) ( $b['method'] ?? '' ) ) ) );
+	$r = dox_pos_once( 'credit_to_money_' . $order->get_id(), $b['ref'] ?? '', fn() => dox_pos_counter_in_shift( fn() => dox_pos_credit_to_money( $order->get_id(), (int) ( $b['refund'] ?? 0 ), sanitize_key( (string) ( $b['method'] ?? '' ) ) ) ) );
 	if ( is_wp_error( $r ) ) {
 		return dox_pos_rest_out( $r );
 	}

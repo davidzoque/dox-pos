@@ -1080,6 +1080,7 @@
 	const hayVenta = () => !!(st.lineas.length || st.libres.length || st.abono);
 	// escribiendo: el importe del saldo se está escribiendo, y su campo no se vuelve a pintar (se perdería el cursor).
 	function pintarSum(escribiendo) {
+		if (!st.entrada.length) st.refBaja = null; // Lista vacía: lo próximo que se dé de baja es otra cosa, aunque sea igual.
 		if (cfg.tax_extra && !escribiendo) programarImpuesto();
 		const t = totales();
 		$("#sum").innerHTML =
@@ -2691,8 +2692,9 @@
 			};
 			// Reintentar la misma baja tras un corte manda la misma referencia para nunca descontar dos veces.
 			const huellaBaja = JSON.stringify(Object.assign({}, payload, { ref: "" }));
-			if (st.refBaja && st.refBaja[0] === huellaBaja) payload.ref = st.refBaja[1];
-			else st.refBaja = [huellaBaja, payload.ref];
+			// Pasado un rato ya no es un reintento, es otra baja igual: la tienda contestaría la de antes sin descontar.
+			if (st.refBaja && st.refBaja[0] === huellaBaja && Date.now() - st.refBaja[2] < 36e5) payload.ref = st.refBaja[1];
+			else st.refBaja = [huellaBaja, payload.ref, Date.now()];
 			cerrarModal();
 			st.ocupado = true;
 			pintarSum();
@@ -2708,6 +2710,7 @@
 				await refrescarStock();
 				toast(sprintf(_n("%d unit written off.", "%d units written off.", r.units, "dox-pos"), r.units) + (r.value ? " " + sprintf(__("Loss: %s", "dox-pos"), dineroB(r.value)) + "." : ""));
 			} catch (e) {
+				if (e.code === "dox_pos_sin_confirmar") st.refBaja = null; // Ya se le dijo que revise: si la repite, es otra.
 				if (e.message !== "sesion") toast(e.message);
 			}
 			st.ocupado = false;

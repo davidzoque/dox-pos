@@ -310,6 +310,14 @@ function dox_pos_dash_ver_on_refund( $order_id ) {
  * @return array|WP_Error El pedido formateado, con el mensaje de WhatsApp.
  */
 function dox_pos_create_order( $data, $hold ) {
+	// Una venta del Mostrador entra entera en el turno abierto: mientras se crea, la caja no se cierra.
+	if ( is_array( $data ) && dox_pos_sale_is_counter( $data ) ) {
+		return dox_pos_counter_in_shift( fn() => dox_pos_create_order_now( $data, $hold ) );
+	}
+	return dox_pos_create_order_now( $data, $hold );
+}
+
+function dox_pos_create_order_now( $data, $hold ) {
 	// La moneda del pedido no la elige la caja: es la de su zona. Solo la pone el abono a un apartado (layaways.php),
 	// que no pasa por aquí. Así un cliente de la API no puede registrar una venta en otra moneda que sus precios.
 	unset( $data['currency'], $data['credit_key'] );
@@ -541,6 +549,10 @@ function dox_pos_create_order_locked( $data, $hold ) {
 			// El nombre de un producto oculto solo se le dice a quien puede verlo.
 			return new WP_Error( 'dox_pos_no_disponible', dox_pos_actor_can( dox_pos_products_cap() ) ? sprintf( /* translators: %s: product */ __( '%s is no longer for sale.', 'dox-pos' ), dox_pos_item_name( $p ) ) : __( 'This product is no longer for sale.', 'dox-pos' ) );
 		}
+		// El producto que tiene tallas o colores no se vende entero: se cobraría sin descontar ninguna.
+		if ( $p->is_type( array( 'variable', 'variable-subscription', 'grouped' ) ) ) {
+			return new WP_Error( 'dox_pos_sin_talla', sprintf( /* translators: %s: product */ __( 'Choose the option of %s that is being sold.', 'dox-pos' ), dox_pos_item_name( $p ) ) );
+		}
 		$falta = dox_pos_stock_problem( $p, $qty );
 		if ( $falta ) {
 			return $falta;
@@ -559,6 +571,9 @@ function dox_pos_create_order_locked( $data, $hold ) {
 		if ( '' === $fname || null === $fprice || $fprice <= 0 ) {
 			continue;
 		}
+		if ( $fprice > DOX_POS_MAX_AMOUNT ) {
+			return new WP_Error( 'dox_pos_importe', __( 'That amount is too high.', 'dox-pos' ) );
+		}
 		$fimg   = (int) ( $f['image'] ?? 0 );
 		$free[] = array(
 			'name'  => $fname,
@@ -571,6 +586,9 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	$deposit = null;
 	if ( is_array( $data['deposit'] ?? null ) ) {
 		$damt = dox_pos_parse_money( $data['deposit']['amount'] ?? '' );
+		if ( null !== $damt && $damt > DOX_POS_MAX_AMOUNT ) {
+			return new WP_Error( 'dox_pos_importe', __( 'That amount is too high.', 'dox-pos' ) );
+		}
 		if ( null !== $damt && $damt > 0 ) {
 			$deposit = array( 'name' => sanitize_text_field( (string) ( $data['deposit']['name'] ?? '' ) ), 'amount' => round( $damt, $dec ) );
 		}
@@ -595,6 +613,9 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	foreach ( $free as $f ) {
 		$subtotal += $f['price'] * $f['qty'];
 	}
+	if ( $subtotal > DOX_POS_MAX_AMOUNT ) { // Un cero de más pegado por error dejaría los informes sin sentido.
+		return new WP_Error( 'dox_pos_importe', __( 'That amount is too high.', 'dox-pos' ) );
+	}
 	$problem = dox_pos_discount_problem( $discount, $subtotal );
 	if ( $problem ) {
 		return $problem;
@@ -604,6 +625,10 @@ function dox_pos_create_order_locked( $data, $hold ) {
 	$counter = dox_pos_sale_is_counter( $data );
 	if ( ! $counter && dox_pos_is_counter_only() ) {
 		return new WP_Error( 'dox_pos_solo_mostrador', __( 'Your user only has access to the Counter.', 'dox-pos' ) );
+	}
+	// Abonar al saldo es de la caja completa: la pantalla del Mostrador no lo tiene, y a mano sería darse saldo.
+	if ( $deposit && dox_pos_is_counter_only() ) {
+		return new WP_Error( 'dox_pos_solo_mostrador', __( 'Your user only has access to the Counter.', 'dox-pos' ), array( 'status' => 403 ) );
 	}
 	$shift   = $counter ? dox_pos_counter_open_shift() : null;
 	if ( $counter && ! $shift ) {

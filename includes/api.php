@@ -500,7 +500,8 @@ function dox_pos_rest_create_order( WP_REST_Request $request ) {
 
 function dox_pos_rest_order_action( WP_REST_Request $request ) {
 	$b = (array) $request->get_json_params();
-	$r = dox_pos_order_action( (int) $request['id'], $request['action'], $b );
+	$run = fn() => dox_pos_order_action( (int) $request['id'], $request['action'], $b );
+	$r   = in_array( $request['action'], array( 'release', 'cancel' ), true ) ? dox_pos_counter_in_shift( $run ) : $run(); // Puede devolver dinero del cajón.
 	return dox_pos_rest_out( is_wp_error( $r ) ? $r : array( 'order' => $r ) );
 }
 

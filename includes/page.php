@@ -650,10 +650,12 @@ function dox_pos_handle_login() {
 	$auth = wp_authenticate( $log, $pwd );
 	if ( is_wp_error( $auth ) ) {
 		set_transient( $rl_key, $attempts + 1, 15 * MINUTE_IN_SECONDS );
-		return __( 'Wrong username or password.', 'dox-pos' );
+		return __( 'Wrong username or password, or your user does not have access to the register.', 'dox-pos' );
 	}
+	// La misma respuesta que con la clave mal, y cuenta como intento: si no, aquí se probarían las claves de los clientes de la tienda.
 	if ( ! user_can( $auth, DOX_POS_CAP ) ) {
-		return __( 'Your user does not have access to the register.', 'dox-pos' );
+		set_transient( $rl_key, $attempts + 1, 15 * MINUTE_IN_SECONDS );
+		return __( 'Wrong username or password, or your user does not have access to the register.', 'dox-pos' );
 	}
 	$user = wp_signon(
 		array(
@@ -665,7 +667,7 @@ function dox_pos_handle_login() {
 	);
 	if ( is_wp_error( $user ) ) {
 		set_transient( $rl_key, $attempts + 1, 15 * MINUTE_IN_SECONDS );
-		return __( 'Wrong username or password.', 'dox-pos' );
+		return __( 'Wrong username or password, or your user does not have access to the register.', 'dox-pos' );
 	}
 	delete_transient( $rl_key );
 	wp_safe_redirect( dox_pos_url() );
