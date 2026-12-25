@@ -136,6 +136,9 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 = 0.77.0 =
 * New: sale alerts for the Dox POS phone app. When an order comes in, the phone gets a notification with the order total, never with customer details. Off until each person turns them on in the app, and only while the app connection is on.
 * Fix: if the connection drops while a store credit adjustment, a return or a cash count is being saved from the phone app, trying again no longer records it twice.
+* Fixed: saving a product without touching its units no longer turns on stock at 0 for sizes that did not track it, nor gives each color the whole shared total.
+* Fixed: saving a product keeps the main photo, the photos two colors share and the HTML of a description that ended in a blank line.
+* Fixed: the same new product sent twice at the same moment is created only once.
 
 = 0.76.1 =
 * New: if your store has two or more languages in Polylang, Sell asks which language to write to the customer in. The emails sent from the register, the shipping notice and the WhatsApp message for that order go out in it.

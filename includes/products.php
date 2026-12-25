@@ -2359,6 +2359,30 @@ function dox_pos_clean_pending_images() {
  * @return array|WP_Error
  */
 function dox_pos_create_product( $data ) {
+	global $wpdb;
+	$ref = sanitize_text_field( (string) ( $data['ref'] ?? '' ) );
+	if ( '' === $ref ) {
+		return dox_pos_create_product_now( $data );
+	}
+	// El reenvío de un corte puede llegar mientras el primero todavía guarda: espera y encuentra el producto hecho.
+	$lock = 'dox_pos_new_' . md5( $ref );
+	if ( ! $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 20)', $lock ) ) ) { // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		return new WP_Error( 'dox_pos_en_curso', __( 'This is still being saved. Wait a moment and try again.', 'dox-pos' ), array( 'status' => 503 ) );
+	}
+	try {
+		return dox_pos_create_product_now( $data );
+	} finally {
+		$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	}
+}
+
+/**
+ * Crea el producto; dox_pos_create_product() ya evitó que el mismo envío entre dos veces a la vez.
+ *
+ * @param array $data Lo mismo.
+ * @return array|WP_Error
+ */
+function dox_pos_create_product_now( $data ) {
 	$s   = dox_pos_products_settings();
 	$ref = sanitize_text_field( (string) ( $data['ref'] ?? '' ) );
 	if ( $ref ) {
@@ -3159,6 +3183,23 @@ function dox_pos_product_response( $p, $units = null, $nvars = null ) {
 }
 
 /**
+ * Si dos textos dicen lo mismo aunque cambien los saltos de línea o los espacios de los extremos. Una descripción que
+ * acaba en &nbsp; (el editor clásico lo pone solo) vuelve sin él: el recorte del teléfono y del navegador lo quita.
+ *
+ * @param string $a Uno.
+ * @param string $b El otro.
+ * @return bool
+ */
+function dox_pos_same_text( $a, $b ) {
+	$clean = function ( $t ) {
+		$t = str_replace( array( "\r\n", "\r" ), "\n", (string) $t );
+		$u = preg_replace( '/^[\s\p{Z}\x{200B}\x{FEFF}]+|[\s\p{Z}\x{200B}\x{FEFF}]+$/u', '', $t );
+		return trim( null === $u ? $t : $u ); // Null: no es UTF-8 válido.
+	};
+	return $clean( $a ) === $clean( $b );
+}
+
+/**
  * Pone la descripción (o la corta) solo si cambió, comparada sin HTML: así no se pierde el HTML hecho en WooCommerce.
  *
  * @param WC_Product $p     Producto.
@@ -3167,7 +3208,7 @@ function dox_pos_product_response( $p, $units = null, $nvars = null ) {
  */
 function dox_pos_set_text_if_changed( $p, $field, $text ) {
 	$now = 'short' === $field ? $p->get_short_description( 'edit' ) : $p->get_description( 'edit' );
-	if ( trim( (string) $text ) === dox_pos_plain_text( $now ) ) {
+	if ( dox_pos_same_text( $text, dox_pos_plain_text( $now ) ) ) {
 		return;
 	}
 	if ( 'short' === $field ) {
@@ -3423,19 +3464,11 @@ function dox_pos_product_edit_data( $id ) {
 		}
 		$images[] = array( 'id' => $iid, 'url' => wp_get_attachment_image_url( $iid, 'woocommerce_thumbnail' ), 'color' => '' );
 	}
-	// Qué foto va con cada color: la que tienen sus variaciones.
-	foreach ( $model['variations'] as $v ) {
-		if ( '' === $v['color'] || ! $v['image'] ) {
-			continue;
-		}
-		foreach ( $images as &$im ) {
-			if ( $im['id'] === $v['image'] && '' === $im['color'] ) {
-				$im['color'] = $v['color'];
-				break;
-			}
-		}
-		unset( $im );
+	$photo_color = dox_pos_photo_colors( array_column( $images, 'id' ), $model );
+	foreach ( $images as &$im ) {
+		$im['color'] = $photo_color[ $im['id'] ] ?? '';
 	}
+	unset( $im );
 	$prices         = array();
 	$sale_vals      = array();
 	$sale_empty     = false;
@@ -3655,6 +3688,24 @@ function dox_pos_common_price( $variations ) {
 }
 
 /**
+ * Con qué color se enseña cada foto de un producto: el primero cuyas variaciones la llevan. La caja solo sabe poner
+ * un color por foto, así que si dos la comparten, el segundo no se ve.
+ *
+ * @param int[] $ids   Las fotos del producto.
+ * @param array $model dox_pos_product_model().
+ * @return array Foto => clave del color.
+ */
+function dox_pos_photo_colors( $ids, $model ) {
+	$out = array();
+	foreach ( $model['variations'] as $v ) {
+		if ( '' !== $v['color'] && $v['image'] && in_array( $v['image'], $ids, true ) && ! isset( $out[ $v['image'] ] ) ) {
+			$out[ $v['image'] ] = (string) $v['color'];
+		}
+	}
+	return $out;
+}
+
+/**
  * Guarda los cambios de un producto: nombre, categorías, precio, descripción, publicado u
  * oculto, fotos (y cuál va con cada color), unidades, y tallas o colores nuevos. Las tallas que ya
  * tenía se cambian o se quitan aparte (dox_pos_size_edit y dox_pos_color_edit).
@@ -3734,6 +3785,15 @@ function dox_pos_update_product( $id, $data ) {
 	$converted  = null;
 	$prev_price = '';
 	if ( $p->is_type( 'simple' ) && ! empty( $data['convert_to_variable'] ) ) {
+		// qty_base aquí es un número: las unidades que tenía el producto cuando se abrió para repartirlas.
+		if ( isset( $data['qty_base'] ) && is_numeric( $data['qty_base'] ) && $p->managing_stock() ) {
+			clean_post_cache( $p->get_id() );
+			$cur_s = (int) wc_get_product( $p->get_id() )->get_stock_quantity();
+			if ( $cur_s !== (int) $data['qty_base'] ) {
+				/* translators: 1: current stock in store, 2: stock when the form was opened */
+				return new WP_Error( 'dox_pos_stock_cambio', sprintf( __( 'Stock changed while you were editing (now %1$d, was %2$d). Reload the product and try again.', 'dox-pos' ), $cur_s, (int) $data['qty_base'] ) );
+			}
+		}
 		$converted = dox_pos_convert_simple_to_variable( $p, $data );
 		if ( is_wp_error( $converted ) ) {
 			return $converted;
@@ -3839,31 +3899,24 @@ function dox_pos_update_product( $id, $data ) {
 	} elseif ( 'publish' === $p->get_status( 'edit' ) ) {
 		dox_pos_set_hidden( $p );
 	}
-	$desc = (string) ( $data['description'] ?? '' );
-	if ( trim( $desc ) !== dox_pos_plain_text( $p->get_description( 'edit' ) ) ) {
-		$p->set_description( wp_kses_post( $desc ) ); // Solo si se tocó: así no se pierde el HTML de una descripción hecha en WooCommerce.
-	}
+	dox_pos_set_text_if_changed( $p, 'description', (string) ( $data['description'] ?? '' ) ); // Solo si se tocó.
 	if ( array_key_exists( 'short', $data ) ) { // Una caja anterior a la 0.59 no la manda: no se toca.
 		dox_pos_set_text_if_changed( $p, 'short', trim( (string) $data['short'] ) );
 	}
-	// Fotos: la principal es la primera "para todas"; el resto va a la galería; las que se quitaron
-	// se sueltan del producto (el archivo sigue en la biblioteca de medios).
-	$main     = 0;
-	$gallery  = array();
+	// Fotos: la principal es la primera, como la señala la pantalla, aunque también sea la de un color; el resto va a la
+	// galería; las que se quitaron se sueltan del producto (el archivo sigue en la biblioteca de medios).
+	$main     = $images ? $images[0]['id'] : 0;
+	$gallery  = array_values( array_diff( array_column( $images, 'id' ), array( $main ) ) );
 	$by_color = array();
 	foreach ( $images as $im ) {
-		if ( ! $main && '' === $im['color'] ) {
-			$main = $im['id'];
-			continue;
-		}
 		if ( '' !== $im['color'] && ! isset( $by_color[ $im['color'] ] ) ) {
 			$by_color[ $im['color'] ] = $im['id'];
 		}
-		$gallery[] = $im['id'];
 	}
-	if ( ! $main && $images ) {
-		$main    = $images[0]['id'];
-		$gallery = array_values( array_diff( $gallery, array( $main ) ) );
+	// Las que la pantalla enseñó con cada color al abrir: el color cuya foto no se cambió conserva la de cada talla.
+	$shown = array();
+	foreach ( dox_pos_photo_colors( $before, $model ) as $iid => $ckey ) {
+		$shown[ $ckey ][] = $iid;
 	}
 	$p->set_image_id( $main );
 	$p->set_gallery_image_ids( $gallery );
@@ -3874,6 +3927,39 @@ function dox_pos_update_product( $id, $data ) {
 	$pool_stock_base = is_array( $data['pool_stock_base'] ?? null ) ? $data['pool_stock_base'] : array();
 	$groups          = dox_pos_pool_groups_from( $data, $cells ); // El grupo de cada celda que comparte (1, 2...); vacío si el formulario no lo manda.
 	$sync            = null !== $cells && $variable && ( count( $colors ) > 1 || ( $groups && max( $groups ) > 1 ) ); // Bolsas propias: varios colores, o más de un grupo.
+	// Varios colores con un solo total: guardar otra cosa (el nombre) no puede darle ese total a cada color. Solo se
+	// reparte cuando alguien escribe las unidades de alguno, o cambia qué comparten.
+	if ( $sync && ! empty( $model['legacy_pool'] ) && ! $converted && ! $adopt ) {
+		$today = array();
+		foreach ( $model['variations'] as $vr ) {
+			$today[ $vr['color'] . '|' . $vr['size'] ] = null === $vr['stock'] && '' === $vr['pool'] ? 1 : 0;
+		}
+		$as_is = ! array_diff_assoc( array_filter( $today ), $groups ) && ! array_diff_key( $groups, array_filter( $today ) );
+		foreach ( $pool_stock as $pk => $n ) {
+			$as_is = $as_is && $n === (int) ( $pool_stock_base[ $pk ] ?? ( $model['shared'] ?? 0 ) );
+		}
+		if ( $as_is ) {
+			$cells      = null;
+			$groups     = array();
+			$pool_stock = array();
+			$sync       = false;
+		}
+	}
+	// Las tallas que no llevan inventario (así nacen en WooCommerce) llegan como compartidas y en 0. Si nadie escribió
+	// unidades siguen sin llevarlo: encenderlo en 0 las dejaría agotadas. Va por bolsa ('' es el total del producto).
+	$loose = array();
+	if ( null !== $cells ) {
+		foreach ( $model['variations'] as $vr ) {
+			$g = (int) ( $groups[ $vr['color'] . '|' . $vr['size'] ] ?? 0 );
+			if ( $g > 0 ) {
+				$pk           = $sync ? $vr['color'] . ( $g > 1 ? '#' . $g : '' ) : '';
+				$loose[ $pk ] = ( $loose[ $pk ] ?? true ) && null === $vr['stock'] && '' === $vr['pool'] && null === $model['shared'];
+			}
+		}
+		foreach ( array_keys( $loose ) as $pk ) {
+			$loose[ $pk ] = $loose[ $pk ] && ! ( $sync ? ( $pool_stock[ (string) $pk ] ?? 0 ) : ( $pool_stock ? reset( $pool_stock ) : 0 ) );
+		}
+	}
 	$pool            = null !== $cells && $cells && ! $sync ? max( 0, (int) ( $pool_stock ? reset( $pool_stock ) : ( $model['shared'] ?? 0 ) ) ) : null;
 	$pools_logged    = array(); // Las bolsas que el kardex ya apuntó en este guardado (una talla por bolsa).
 	$reals           = $variable ? dox_pos_real_cells_from( $data ) : null; // La talla real de cada grupo; null: no se toca (el chat del Pro no la manda).
@@ -4075,7 +4161,7 @@ function dox_pos_update_product( $id, $data ) {
 			}
 		} else {
 			if ( null !== $cells ) {
-				if ( $cells && ! $sync ) { // Alguna talla sale del total: lo lleva el producto.
+				if ( $cells && ! $sync && empty( $loose[''] ) ) { // Alguna talla sale del total: lo lleva el producto.
 					$already_parent = $p->managing_stock();
 					$p->set_manage_stock( true );
 					// Si el producto ya llevaba el total compartido y el formulario no editó pool_stock, no pisamos ventas hechas mientras tanto.
@@ -4194,7 +4280,9 @@ function dox_pos_update_product( $id, $data ) {
 					$g       = null !== $cells ? (int) ( $groups[ $cell ] ?? 0 ) : ( $was_pool ? (int) $vr['group'] : ( null === $vr['stock'] ? 1 : 0 ) );
 					$inherit = $g > 0;
 					$quiet   = false; // Cambiar de sitio no es un movimiento: el kardex no lo apunta.
-					if ( $inherit && $sync ) { // Una bolsa propia: la de su color y grupo.
+					if ( $inherit && $sync && ! empty( $loose[ $vr['color'] . ( $g > 1 ? '#' . $g : '' ) ] ) ) {
+						$quiet = false; // No lleva inventario y sigue sin llevarlo.
+					} elseif ( $inherit && $sync ) { // Una bolsa propia: la de su color y grupo.
 						$pk        = $vr['color'] . ( $g > 1 ? '#' . $g : '' );
 						$want      = dox_pos_pool_key_for( $slug_of( $vr['color'] ), $g );
 						$same_pool = $vr['pool'] === $want;
@@ -4272,11 +4360,13 @@ function dox_pos_update_product( $id, $data ) {
 				}
 			}
 			if ( '' !== $vr['color'] ) {
-				$want = $by_color[ $vr['color'] ] ?? 0;
-				if ( $want && $want !== $vr['image'] ) {
+				$want  = $by_color[ $vr['color'] ] ?? 0;
+				$seen  = $shown[ $vr['color'] ] ?? array();
+				$gone  = $vr['image'] && in_array( $vr['image'], $known, true ) && ! in_array( $vr['image'], array_column( $images, 'id' ), true );
+				if ( $want && $want !== $vr['image'] && ( $gone || ! in_array( $want, $seen, true ) ) ) {
 					$v->set_image_id( $want );
 					$changed = true;
-				} elseif ( ! $want && $vr['image'] && in_array( $vr['image'], $known, true ) ) {
+				} elseif ( ! $want && $vr['image'] && ( $gone || in_array( $vr['image'], $seen, true ) ) ) {
 					$v->set_image_id( 0 ); // Se le quitó la foto a ese color: vuelve a la principal.
 					$changed = true;
 				}
@@ -4404,7 +4494,9 @@ function dox_pos_update_product( $id, $data ) {
 				$g       = null !== $cells ? (int) ( $groups[ $ckey . '|' . $sid ] ?? 0 ) : ( null !== $model['shared'] ? 1 : 0 );
 				$inherit = $g > 0;
 				$quiet   = false;
-				if ( $inherit && $sync ) { // Entra en una bolsa propia: la de su color y grupo.
+				if ( $inherit && $sync && ! empty( $loose[ (string) $ckey . ( $g > 1 ? '#' . $g : '' ) ] ) ) {
+					$v->set_manage_stock( false ); // Sus hermanas no llevan inventario: ella tampoco.
+				} elseif ( $inherit && $sync ) { // Entra en una bolsa propia: la de su color y grupo.
 					$pk   = (string) $ckey . ( $g > 1 ? '#' . $g : '' );
 					$want = dox_pos_pool_key_for( $cterm ? $cterm->slug : '', $g );
 					// Si la bolsa ya tiene miembros vivos y no se editó pool_stock, leemos el stock fresco de BD; si aún no tiene miembros, usamos el fallback (no 0).
@@ -4440,6 +4532,13 @@ function dox_pos_update_product( $id, $data ) {
 				}
 				if ( $cterm && isset( $by_color[ $ckey ] ) ) {
 					$v->set_image_id( $by_color[ $ckey ] );
+				} elseif ( $cterm ) { // La foto de ese color también es de otro: la talla nueva lleva la de sus hermanas.
+					foreach ( $model['variations'] as $vr ) {
+						if ( (string) $vr['color'] === (string) $ckey && in_array( $vr['image'], array_column( $images, 'id' ), true ) && ! in_array( $vr['image'], $shown[ $ckey ] ?? array(), true ) ) {
+							$v->set_image_id( $vr['image'] );
+							break;
+						}
+					}
 				}
 				if ( $quiet ) {
 					dox_pos_stock_quiet( true );
