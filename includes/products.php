@@ -3914,7 +3914,8 @@ function dox_pos_update_product( $id, $data ) {
 		}
 	}
 	// Las que la pantalla enseñó con cada color al abrir: el color cuya foto no se cambió conserva la de cada talla.
-	$shown = array();
+	$form_color = array_column( $images, 'color', 'id' );
+	$shown      = array();
 	foreach ( dox_pos_photo_colors( $before, $model ) as $iid => $ckey ) {
 		$shown[ $ckey ][] = $iid;
 	}
@@ -3929,6 +3930,7 @@ function dox_pos_update_product( $id, $data ) {
 	$sync            = null !== $cells && $variable && ( count( $colors ) > 1 || ( $groups && max( $groups ) > 1 ) ); // Bolsas propias: varios colores, o más de un grupo.
 	// Varios colores con un solo total: guardar otra cosa (el nombre) no puede darle ese total a cada color. Solo se
 	// reparte cuando alguien escribe las unidades de alguno, o cambia qué comparten.
+	$kept_total = false;
 	if ( $sync && ! empty( $model['legacy_pool'] ) && ! $converted && ! $adopt ) {
 		$today = array();
 		foreach ( $model['variations'] as $vr ) {
@@ -3939,6 +3941,7 @@ function dox_pos_update_product( $id, $data ) {
 			$as_is = $as_is && $n === (int) ( $pool_stock_base[ $pk ] ?? ( $model['shared'] ?? 0 ) );
 		}
 		if ( $as_is ) {
+			$kept_total = true; // Las tallas o colores nuevos que vengan llevan las suyas: compartir una nueva ya no es dejarlo como estaba.
 			$cells      = null;
 			$groups     = array();
 			$pool_stock = array();
@@ -3948,12 +3951,17 @@ function dox_pos_update_product( $id, $data ) {
 	// Las tallas que no llevan inventario (así nacen en WooCommerce) llegan como compartidas y en 0. Si nadie escribió
 	// unidades siguen sin llevarlo: encenderlo en 0 las dejaría agotadas. Va por bolsa ('' es el total del producto).
 	$loose = array();
+	$still = array(); // Y la talla suelta sin inventario dentro de una bolsa que sí lo lleva y que nadie cambió.
 	if ( null !== $cells ) {
 		foreach ( $model['variations'] as $vr ) {
 			$g = (int) ( $groups[ $vr['color'] . '|' . $vr['size'] ] ?? 0 );
 			if ( $g > 0 ) {
 				$pk           = $sync ? $vr['color'] . ( $g > 1 ? '#' . $g : '' ) : '';
-				$loose[ $pk ] = ( $loose[ $pk ] ?? true ) && null === $vr['stock'] && '' === $vr['pool'] && null === $model['shared'];
+				$none         = null === $vr['stock'] && '' === $vr['pool'] && null === $model['shared'];
+				$loose[ $pk ] = ( $loose[ $pk ] ?? true ) && $none;
+				if ( $none && $sync && 1 === $g && isset( $model['pools'][ $pk ] ) && (int) ( $pool_stock[ $pk ] ?? $model['pools'][ $pk ] ) === (int) ( $pool_stock_base[ $pk ] ?? $model['pools'][ $pk ] ) ) {
+					$still[ $vr['color'] . '|' . $vr['size'] ] = true;
+				}
 			}
 		}
 		foreach ( array_keys( $loose ) as $pk ) {
@@ -4280,7 +4288,7 @@ function dox_pos_update_product( $id, $data ) {
 					$g       = null !== $cells ? (int) ( $groups[ $cell ] ?? 0 ) : ( $was_pool ? (int) $vr['group'] : ( null === $vr['stock'] ? 1 : 0 ) );
 					$inherit = $g > 0;
 					$quiet   = false; // Cambiar de sitio no es un movimiento: el kardex no lo apunta.
-					if ( $inherit && $sync && ! empty( $loose[ $vr['color'] . ( $g > 1 ? '#' . $g : '' ) ] ) ) {
+					if ( $inherit && $sync && ( ! empty( $loose[ $vr['color'] . ( $g > 1 ? '#' . $g : '' ) ] ) || isset( $still[ $cell ] ) ) ) {
 						$quiet = false; // No lleva inventario y sigue sin llevarlo.
 					} elseif ( $inherit && $sync ) { // Una bolsa propia: la de su color y grupo.
 						$pk        = $vr['color'] . ( $g > 1 ? '#' . $g : '' );
@@ -4363,7 +4371,8 @@ function dox_pos_update_product( $id, $data ) {
 				$want  = $by_color[ $vr['color'] ] ?? 0;
 				$seen  = $shown[ $vr['color'] ] ?? array();
 				$gone  = $vr['image'] && in_array( $vr['image'], $known, true ) && ! in_array( $vr['image'], array_column( $images, 'id' ), true );
-				if ( $want && $want !== $vr['image'] && ( $gone || ! in_array( $want, $seen, true ) ) ) {
+				$moved = in_array( $vr['image'], $seen, true ) && ( $form_color[ $vr['image'] ] ?? '' ) !== (string) $vr['color']; // La suya ya no es de este color.
+				if ( $want && $want !== $vr['image'] && ( $gone || $moved || ! in_array( $want, $seen, true ) ) ) {
 					$v->set_image_id( $want );
 					$changed = true;
 				} elseif ( ! $want && $vr['image'] && ( $gone || in_array( $vr['image'], $seen, true ) ) ) {
@@ -4491,7 +4500,7 @@ function dox_pos_update_product( $id, $data ) {
 						$v->set_date_on_sale_to( $common_sale_to );
 					}
 				}
-				$g       = null !== $cells ? (int) ( $groups[ $ckey . '|' . $sid ] ?? 0 ) : ( null !== $model['shared'] ? 1 : 0 );
+				$g       = null !== $cells ? (int) ( $groups[ $ckey . '|' . $sid ] ?? 0 ) : ( null !== $model['shared'] && ! $kept_total ? 1 : 0 );
 				$inherit = $g > 0;
 				$quiet   = false;
 				if ( $inherit && $sync && ! empty( $loose[ (string) $ckey . ( $g > 1 ? '#' . $g : '' ) ] ) ) {

@@ -6101,6 +6101,8 @@
 			const v = Math.max(0, v0);
 			if (!esEdicion || pr.legacy) {
 				poolStock[pk] = v;
+				// Un solo total para todos los colores: con lo que se vio al abrir, la tienda sabe si alguien lo cambió.
+				if (esEdicion && pr.totales0 && Object.prototype.hasOwnProperty.call(pr.totales0, pk)) poolStockBase[pk] = uds0(pr.totales0[pk]);
 				return;
 			}
 			const existia = pr.totales0 && Object.prototype.hasOwnProperty.call(pr.totales0, pk);
@@ -6138,7 +6140,8 @@
 			adopt_color: pr.edit && pr.adopt.color ? pr.adopt.color : undefined, // toman sus variaciones de hoy.
 			convert_to_variable: convirtiendo() && (pr.tallas.length > 0 || pr.colores.length > 0) ? true : undefined,
 			qty: qty,
-			qty_base: Object.keys(qtyBase).length ? qtyBase : undefined,
+			// Al convertir uno simple, el número que tenía: si se vendió mientras se repartía, la tienda avisa.
+			qty_base: convirtiendo() && pr.edit.qty && pr.edit.qty[""] && pr.edit.qty[""][0] !== undefined ? uds0(pr.edit.qty[""][0]) : Object.keys(qtyBase).length ? qtyBase : undefined,
 			shared_cells: compartidasVivas(), // Las tallas que comparten unidades (clave color|talla)...
 			shared_groups: gVivos,            // ...en qué grupo está cada una (1, 2...)...
 			pool_stock: poolStock,            // ...y las unidades de cada bolsa editada o nueva...
