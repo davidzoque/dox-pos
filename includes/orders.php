@@ -1636,7 +1636,18 @@ function dox_pos_cancel_problem( $order ) {
  * @return array|WP_Error
  */
 function dox_pos_order_action( $id, $action, $extra = array() ) {
-	static $locked = false;
+	static $locked   = false;
+	static $in_shift = false;
+	// Pueden sacar dinero del cajón o devolver la venta a su turno: que no se cierre la caja a la mitad. Por fuera de los
+	// demás candados, venga de la caja, de la app o del asistente del Pro.
+	if ( ! $locked && ! $in_shift && in_array( $action, array( 'release', 'cancel', 'restore' ), true ) ) {
+		$in_shift = true;
+		try {
+			return dox_pos_counter_in_shift( fn() => dox_pos_order_action( $id, $action, $extra ) );
+		} finally {
+			$in_shift = false;
+		}
+	}
 	// Candado por pedido para evitar doble clic o carrera contra el cron de vencimiento (incluso en pedidos sin saldo o al abonar).
 	if ( ! $locked && in_array( $action, array( 'paid', 'release', 'cancel', 'restore', 'deposit' ), true ) ) {
 		if ( ! dox_pos_order_lock( $id ) ) {

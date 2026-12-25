@@ -966,6 +966,11 @@ function dox_pos_app_quote( $data, $q ) {
 			$fail( 'dox_pos_no_disponible', sprintf( __( '%s is no longer for sale.', 'dox-pos' ), dox_pos_item_name( $p ) ), $i );
 			continue;
 		}
+		if ( $p->is_type( array( 'variable', 'variable-subscription', 'grouped' ) ) ) {
+			/* translators: %s: product */
+			$fail( 'dox_pos_sin_talla', sprintf( __( 'Choose the option of %s that is being sold.', 'dox-pos' ), dox_pos_item_name( $p ) ), $i );
+			continue;
+		}
 		if ( empty( $seen[ $id ] ) ) {
 			$report( dox_pos_stock_problem( $p, $total[ $id ] ), $i );
 			$seen[ $id ] = true;
@@ -997,6 +1002,9 @@ function dox_pos_app_quote( $data, $q ) {
 
 	$discount = max( 0, (float) ( $data['discount'] ?? 0 ) );
 	$subtotal = array_sum( array_column( $lines, 'total' ) ) + array_sum( array_column( $free, 'total' ) );
+	if ( max( $subtotal, $topup ) > DOX_POS_MAX_AMOUNT ) {
+		$fail( 'dox_pos_importe', __( 'That amount is too high.', 'dox-pos' ) );
+	}
 	$report( dox_pos_discount_problem( $discount, $subtotal ) );
 	if ( ! $counter && dox_pos_is_counter_only() ) {
 		$fail( 'dox_pos_solo_mostrador', __( 'Your user only has access to the Counter.', 'dox-pos' ) );
