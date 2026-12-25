@@ -1358,7 +1358,7 @@ function dox_pos_credit_return_locked( $order_id, $lines, $args ) {
 		dox_pos_credit_unlock( $key );
 	}
 	/* translators: 1: amount, 2: user, 3: detail */
-	$order->add_order_note( sprintf( __( 'Returned to store credit: %1$s by %2$s. %3$s', 'dox-pos' ), dox_pos_money( $credit, $order->get_currency() ), $user->display_name, $detail ) );
+	$order->add_order_note( sprintf( __( 'Returned to store credit: %1$s by %2$s. %3$s', 'dox-pos' ), dox_pos_money( $credit, $order->get_currency() ), $user->display_name, $detail . ' · ' . dox_pos_credit_phone_label( $key ) ) ); // A qué número fue: en una venta sin cliente lo escribe quien atiende.
 	if ( function_exists( 'dox_pos_bump_dash_ver' ) ) {
 		dox_pos_bump_dash_ver();
 	}
