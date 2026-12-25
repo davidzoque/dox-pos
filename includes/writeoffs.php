@@ -553,7 +553,9 @@ function dox_pos_writeoff_update( $id, $data ) {
 }
 
 function dox_pos_rest_write_off( WP_REST_Request $request ) {
-	return dox_pos_rest_out( dox_pos_write_off( (array) $request->get_json_params() ) );
+	$b = (array) $request->get_json_params();
+	// Con referencia, una sola vez: si se cortó con parte descontada, el reintento avisa en vez de descontar otra vez.
+	return dox_pos_rest_out( dox_pos_once( 'writeoff', $b['ref'] ?? '', fn() => dox_pos_write_off( $b ) ) );
 }
 
 function dox_pos_rest_write_off_update( WP_REST_Request $request ) {
