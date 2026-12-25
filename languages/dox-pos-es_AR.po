@@ -8326,8 +8326,8 @@ msgid "Say whether the phone is a shared till or not."
 msgstr "Indicá si el teléfono es una caja compartida o no."
 
 #: includes/app.php
-msgid "To share this phone, first turn on the cashier PIN in the register (Dox POS Pro)."
-msgstr "Para compartir este teléfono, primero activá el PIN de cajeros en la caja (Dox POS Pro)."
+msgid "To share this phone, first turn on the cashier PIN in the register."
+msgstr "Para compartir este teléfono, primero activá el PIN de cajeros en la caja."
 
 #: includes/app.php
 msgid "Only the person this phone belongs to can share it."
@@ -8340,3 +8340,7 @@ msgstr "Solo deja de compartirse con el PIN de quien es el teléfono, o de un ge
 #: includes/push.php
 msgid "A shared till phone does not get sale alerts."
 msgstr "A un teléfono compartido como caja no le llegan avisos de venta."
+
+#: includes/app.php
+msgid "This phone is a shared till and the PIN is off. Turn it on again in the store settings, or disconnect the phone and connect it again."
+msgstr "Este teléfono es una caja compartida y el PIN está apagado. Encendelo otra vez en los ajustes de la tienda, o desconectá el teléfono y volvé a conectarlo."

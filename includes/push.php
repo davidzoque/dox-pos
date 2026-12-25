@@ -173,7 +173,7 @@ function dox_pos_push_key_state( $uuid ) {
 		&& ( ! is_multisite() || is_user_member_of_blog( $user->ID ) )
 		&& dox_pos_app_maker_ok( $row, $user )
 		&& dox_pos_app_access( $user, $uuid )
-		&& ! dox_pos_app_shared_on( $row ); // A una caja compartida no le llegan: enseñarían ventas a quien sea.
+		&& '' === (string) ( $row['shared'] ?? '' ); // A una caja compartida no le llegan nunca: enseñarían ventas a quien sea.
 	return $ok ? 'ok' : 'paused';
 }
 
