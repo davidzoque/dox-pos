@@ -8277,3 +8277,15 @@ msgstr "Una de las fotos ya no existe. Vuelve a cargar el producto e inténtalo 
 #: includes/app-api.php
 msgid "The photos of this product changed while you were editing. Reload the product and try again."
 msgstr "Las fotos de este producto han cambiado mientras editabas. Vuelve a abrir el producto e inténtalo de nuevo."
+
+#: includes/api.php
+msgid "This is still being saved. Wait a moment and try again."
+msgstr "Todavía se está guardando. Espera un momento e inténtalo de nuevo."
+
+#: includes/api.php
+msgid "The first attempt was cut off. Check whether it was saved before doing it again."
+msgstr "El primer intento se cortó. Mira si se ha guardado antes de hacerlo otra vez."
+
+#: includes/api.php
+msgid "It could not be saved. Try again."
+msgstr "No se ha podido guardar. Inténtalo de nuevo."
