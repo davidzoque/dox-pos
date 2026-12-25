@@ -8289,3 +8289,8 @@ msgstr "El primer intento se cortó. Fijate si quedó guardado antes de hacerlo 
 #: includes/api.php
 msgid "It could not be saved. Try again."
 msgstr "No se pudo guardar. Intentalo de nuevo."
+
+#: includes/credit.php
+#, php-format
+msgid "The return was saved, but the store credit was not. Add %1$s to %2$s by hand in Store credit."
+msgstr "La devolución se guardó, pero el saldo no. Cargale %1$s a %2$s a mano en Saldo a favor."

@@ -1156,6 +1156,12 @@ function dox_pos_app_report_dates( $period, $from = '', $to = '', $today = null 
  * @return array{sold:float,orders:int}
  */
 function dox_pos_app_sold_until( $from, $to, $clock = '' ) {
+	// Días enteros ya pasados casi no cambian, y releer un año de pedidos cada vez que se abre la pantalla pesa.
+	$key = 'dox_pos_sold_' . md5( implode( '|', array( $from, $to, dox_pos_report_currency() ?: dox_pos_currency(), dox_pos_show_web_orders() ? 1 : 0, (int) get_option( 'dox_pos_dash_ver', 0 ) ) ) );
+	$was = '' === $clock ? get_transient( $key ) : false;
+	if ( is_array( $was ) ) {
+		return $was;
+	}
 	$sum = array(
 		'sold'   => 0.0,
 		'orders' => 0,
@@ -1171,6 +1177,9 @@ function dox_pos_app_sold_until( $from, $to, $clock = '' ) {
 		}
 	);
 	$sum['sold'] = round( $sum['sold'], 2 );
+	if ( '' === $clock ) {
+		set_transient( $key, $sum, 10 * MINUTE_IN_SECONDS );
+	}
 	return $sum;
 }
 

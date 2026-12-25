@@ -1309,7 +1309,16 @@ function dox_pos_credit_return_locked( $order_id, $lines, $args ) {
 		}
 		/* translators: 1: order number, 2: detail */
 		$movement = sprintf( __( 'Order #%1$s: %2$s', 'dox-pos' ), $order->get_order_number(), $detail ) . ( '' !== $note ? '. ' . $note : '' );
-		dox_pos_credit_insert( $key, $name, $credit, 'return', $order->get_id(), $movement );
+		$saved    = $credit <= 0 || dox_pos_credit_insert( $key, $name, $credit, 'return', $order->get_id(), $movement ) || dox_pos_credit_insert( $key, $name, $credit, 'return', $order->get_id(), $movement );
+		if ( ! $saved ) {
+			// Las unidades ya volvieron: no se deshace, pero el saldo no se puede dar por cargado.
+			$refund->update_meta_data( '_dox_pos_credit', '0' );
+			$refund->save_meta_data();
+			/* translators: 1: amount, 2: phone */
+			$lost = sprintf( __( 'The return was saved, but the store credit was not. Add %1$s to %2$s by hand in Store credit.', 'dox-pos' ), dox_pos_money( $credit, $order->get_currency() ), dox_pos_credit_phone_label( $key ) );
+			$order->add_order_note( $lost );
+			return new WP_Error( 'dox_pos_saldo_sin_cargar', $lost );
+		}
 		// Si el pedido se había pagado parcialmente o por completo con saldo, marcamos su parte proporcional para evitar doble abono sin perjudicar devoluciones posteriores.
 		$fresh_o     = wc_get_order( $order->get_id() );
 		$order       = $fresh_o instanceof WC_Order ? $fresh_o : $order;

@@ -1693,6 +1693,7 @@ return array(
 		'The register suggests the next free SKU for the prefix the category uses (if the last dress is VE82, it suggests VE83) and builds each variation\'s SKU like this:' => 'La caja propone el siguiente código libre del prefijo que usa la categoría (si el último vestido es VE82, propone VE83) y arma el de cada variación así:',
 		'The register suggests the next free SKU for the prefix the category uses (if the last product is PR82, it suggests PR83) and builds each variation\'s SKU like this:' => 'La caja sugiere el siguiente código libre con el prefijo que usa la categoría (si el último producto es PR82, sugiere PR83) y arma el código de cada variación así:',
 		'The rest' => 'El resto',
+		'The return was saved, but the store credit was not. Add %1$s to %2$s by hand in Store credit.' => 'La devolución se guardó, pero el saldo no. Cárgale %1$s a %2$s a mano en Saldo a favor.',
 		'The sale changed while calculating the total. Try charging again.' => 'La venta cambió mientras se calculaba el total. Intenta cobrar de nuevo.',
 		'The sale price must be lower than the regular price.' => 'El precio de oferta debe ser menor al precio normal.',
 		'The same for every order.' => 'El mismo para todos los pedidos.',

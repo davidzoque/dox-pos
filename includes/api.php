@@ -337,9 +337,14 @@ function dox_pos_once( $what, $ref, $run ) {
 	try {
 		// Directo de la tabla: la copia en memoria de esta petición puede ser de antes de esperar el candado.
 		$prev = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		// Una lectura fallida no es "no está": decir que no se guardó haría que lo mandaran otra vez como nuevo.
+		$doubt = new WP_Error( 'dox_pos_en_curso', __( 'This is still being saved. Wait a moment and try again.', 'dox-pos' ), array( 'status' => 503 ) );
+		if ( null === $prev && '' !== (string) $wpdb->last_error ) {
+			return $doubt;
+		}
 		if ( null !== $prev ) {
 			$prev = json_decode( (string) $prev, true );
-			if ( is_array( $prev ) && isset( $prev['result'] ) ) {
+			if ( is_array( $prev ) && array_key_exists( 'result', $prev ) ) {
 				return $prev['result'];
 			}
 			return new WP_Error( 'dox_pos_sin_confirmar', __( 'The first attempt was cut off. Check whether it was saved before doing it again.', 'dox-pos' ), array( 'status' => 409 ) );
@@ -347,7 +352,7 @@ function dox_pos_once( $what, $ref, $run ) {
 		dox_pos_once_clean();
 		$marked = $wpdb->insert( $wpdb->options, array( 'option_name' => $name, 'option_value' => wp_json_encode( array( 'at' => time() ) ), 'autoload' => 'no' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		if ( ! $marked ) {
-			return new WP_Error( 'dox_pos_no_guardado', __( 'It could not be saved. Try again.', 'dox-pos' ) );
+			return $doubt;
 		}
 		$result = $run();
 		if ( is_wp_error( $result ) ) {
