@@ -139,6 +139,12 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 * Fixed: saving a product without touching its units no longer turns on stock at 0 for sizes that did not track it, nor gives each color the whole shared total.
 * Fixed: saving a product keeps the main photo, the photos two colors share and the HTML of a description that ended in a blank line.
 * Fixed: the same new product sent twice at the same moment is created only once.
+* Security: someone with the Counter-only role can no longer record deposits, and someone who can only record sales no longer gets drafts in the inventory Excel.
+* Security: signing in to the register answers the same way for a wrong password and for an account without access to it.
+* Fixed: a sale that comes in while the till is being closed is always counted, either in that shift or in the next one.
+* Fixed: a sale without choosing the size of a product that has sizes, or with an impossible amount, is rejected with a clear message.
+* Fixed: a unit written off on the web register is not taken out twice if the connection drops and you try again.
+* Fixed: the note of a return to store credit shows the phone number the credit went to.
 
 = 0.76.1 =
 * New: if your store has two or more languages in Polylang, Sell asks which language to write to the customer in. The emails sent from the register, the shipping notice and the WhatsApp message for that order go out in it.
