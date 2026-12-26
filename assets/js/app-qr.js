@@ -157,7 +157,7 @@
 			r = await api("app/devices");
 		} catch (e) {
 			box.innerHTML = "";
-			if ($("#aq-sel .aq-espera")) $("#aq-sel").innerHTML = "";
+			if ($("#aq-sel .aq-espera, #aq-titular[data-viejo]")) $("#aq-sel").innerHTML = "";
 			if (primera) pintarQR(); // Si la caja pide PIN, el servidor dirá que no.
 			return;
 		}
@@ -168,7 +168,7 @@
 		}
 		const mas = D.appWindow || {};
 		const ctx = { r, sel: $("#aq-sel"), fila, desconectar, pintarQR: (fn) => pintarQR(false, fn), repintar: () => pintarTelefonos() };
-		if ($("#aq-sel .aq-espera")) $("#aq-sel").innerHTML = ""; // el hueco cumplió: aquí va lo de verdad, o nada
+		if ($("#aq-sel .aq-espera, #aq-titular[data-viejo]")) $("#aq-sel").innerHTML = ""; // el hueco cumplió: aquí va lo de verdad, o nada
 		if (mas.before) mas.before(box, ctx);
 		pintarTitular(r);
 		const filas = [];
@@ -202,7 +202,7 @@
 	// "Quién usa la app": sin nadie elegido, el código es el de quien administra.
 	function pintarTitular(r) {
 		const gente = r.choices || [];
-		if (!gente.length || $("#aq-titular:not([data-viejo])")) return;
+		if (!gente.length || $("#aq-titular")) return;
 		const actual = (r.holder && r.holder.id) || 0;
 		const opts = gente.map((p) => '<option value="' + p.id + '"' + (p.id === actual ? " selected" : "") + ">" + esc(p.name) + "</option>").join("");
 		$("#aq-sel").innerHTML = campoTitular(actual, opts, r.team);
