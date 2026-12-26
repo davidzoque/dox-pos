@@ -3049,9 +3049,19 @@ function dox_pos_settings_page() {
 				<!-- ===================== Pro ===================== -->
 				<section class="dp-panel" id="dp-panel-pro" data-panel="pro" role="tabpanel" aria-labelledby="dp-tab-pro" hidden>
 					<div class="dp-card">
-						<div class="dp-card-head">
-							<h2><?php esc_html_e( 'Dox POS Pro', 'dox-pos' ); ?></h2>
-							<p><?php esc_html_e( 'Dox POS Pro is an optional add-on that extends the register with four modules: an AI business assistant, advanced Counter tools for physical stores, multilingual and multicurrency support, and checkout recovery.', 'dox-pos' ); ?></p>
+						<div class="dp-pro-hero">
+							<div class="dp-pro-hero-text">
+								<h2 class="dp-pro-logo"><?php echo wp_kses( dox_pos_wordmark_svg(), dox_pos_svg_tags() ); ?> <span class="dp-pro-tag">PRO</span></h2>
+								<p class="dp-pro-lead"><?php esc_html_e( 'Add AI, your team and more sales to your register', 'dox-pos' ); ?></p>
+								<p class="dp-pro-sub"><?php esc_html_e( 'An optional add-on with four modules that work inside the register you already use.', 'dox-pos' ); ?></p>
+								<a class="dp-btn dp-btn-primary dp-pro-cta" href="<?php echo esc_url( dox_pos_site_url() ); ?>" target="_blank" rel="noopener"><?php esc_html_e( 'Learn more about Dox POS Pro', 'dox-pos' ); ?><?php echo wp_kses( dox_pos_icon( 'external' ), dox_pos_svg_tags() ); ?></a>
+							</div>
+							<?php // Ejemplos con datos inventados de lo que hace el Pro: son decoración, no los lee el lector de pantalla. ?>
+							<div class="dp-pro-scene" aria-hidden="true">
+								<div class="dp-pro-chip"><span class="dp-pro-ico"><?php echo wp_kses( dox_pos_icon( 'sparkle' ), dox_pos_svg_tags() ); ?></span><span><small><?php esc_html_e( 'Running out soon', 'dox-pos' ); ?></small><b><?php esc_html_e( 'Linen blouse, 3 left', 'dox-pos' ); ?></b></span></div>
+								<div class="dp-pro-chip"><span class="dp-pro-ico is-ok"><?php echo wp_kses( dox_pos_icon( 'check' ), dox_pos_svg_tags() ); ?></span><span><small><?php esc_html_e( 'Cart recovered', 'dox-pos' ); ?></small><b>$48.00</b></span></div>
+								<div class="dp-pro-chip"><span class="dp-pro-ico"><?php echo wp_kses( dox_pos_icon( 'users' ), dox_pos_svg_tags() ); ?></span><span><small><?php esc_html_e( 'Till 2, shift open', 'dox-pos' ); ?></small><b>Laura</b></span></div>
+							</div>
 						</div>
 						<div class="dp-pro-grid">
 							<div class="dp-pro-pillar">
@@ -3106,7 +3116,6 @@ function dox_pos_settings_page() {
 								</ul>
 							</div>
 						</div>
-						<a class="dp-btn dp-btn-primary dp-pro-cta" href="<?php echo esc_url( dox_pos_site_url() ); ?>" target="_blank" rel="noopener"><?php esc_html_e( 'Learn more about Dox POS Pro', 'dox-pos' ); ?><?php echo wp_kses( dox_pos_icon( 'external' ), dox_pos_svg_tags() ); ?></a>
 					</div>
 
 					<div class="dp-card">

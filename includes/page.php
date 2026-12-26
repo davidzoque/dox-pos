@@ -886,6 +886,7 @@ function dox_pos_enqueue_caja( $cfg = null ) {
 	}
 	wp_enqueue_script( 'dox-pos-qrcode', DOX_POS_URL . 'assets/vendor/qrcode-generator/qrcode.js', array(), '1.4.4', true );
 	wp_enqueue_script( 'dox-pos-app-qr', DOX_POS_URL . 'assets/js/app-qr.js', array( 'dox-pos-caja', 'dox-pos-qrcode', 'wp-i18n' ), $ver . (int) filemtime( DOX_POS_PATH . 'assets/js/app-qr.js' ), true );
+	wp_add_inline_script( 'dox-pos-app-qr', 'window.DOX_POS_QR = ' . wp_json_encode( dox_pos_app_window_hints() ) . ';', 'before' );
 	wp_set_script_translations( 'dox-pos-app-qr', 'dox-pos', is_dir( DOX_POS_PATH . 'languages' ) ? DOX_POS_PATH . 'languages' : '' );
 }
 

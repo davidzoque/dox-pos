@@ -1726,6 +1726,31 @@ function dox_pos_rest_app_holder( WP_REST_Request $request ) {
 	);
 }
 
+/**
+ * Lo que la ventana del QR necesita saber al abrirse para guardar su sitio a cada cosa y no crecer cuando
+ * llega la respuesta. Solo decide huecos: lo que se enseña y lo que se puede lo dice app/devices.
+ *
+ * @return array{choose:bool,holder:string,pin:bool,name:string,phones:int}
+ */
+function dox_pos_app_window_hints() {
+	$me     = get_userdata( dox_pos_actor_id() );
+	$pin    = (bool) dox_pos_app_shared_till();
+	$choose = $me && dox_pos_app_can_choose() && ! dox_pos_app_granted( $me ) && dox_pos_app_can_manage();
+	$saved  = $choose ? dox_pos_app_holder() : array( 'user' => 0 );
+	$holder = $saved['user'] ? get_userdata( $saved['user'] ) : null;
+	$phones = 0;
+	foreach ( array_unique( array_filter( array( $me ? $me->ID : 0, $holder ? $holder->ID : 0 ) ) ) as $id ) {
+		$phones += count( dox_pos_app_devices( $id ) );
+	}
+	return array(
+		'choose' => $choose,
+		'holder' => $holder ? $holder->display_name : '',
+		'pin'    => $pin,
+		'name'   => $me ? $me->display_name : '',
+		'phones' => $phones,
+	);
+}
+
 function dox_pos_rest_app_devices() {
 	$me     = dox_pos_actor_id();
 	$self   = $me ? get_userdata( $me ) : null;

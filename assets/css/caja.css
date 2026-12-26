@@ -1705,10 +1705,31 @@ textarea.corta{min-height:44px} /* La descripción corta: una línea bajo el pre
 
 /* "Úsala en tu teléfono" (assets/js/app-qr.js): el botón de la cabecera (junto al engranaje, con su mismo estilo) y la ventana con el QR. */
 .aq-pasos{margin:0 0 12px;padding-left:20px;font-size:14px;line-height:1.5}
-.aq-code{display:grid;place-items:center;min-height:220px;margin:4px 0 12px;background:#fff;border-radius:12px;border:1px solid var(--line)}
+.aq-code{display:grid;place-items:center;height:222px;margin:4px 0 12px;background:#fff;border-radius:12px;border:1px solid var(--line)}
 .aq-code p{margin:0;padding:16px;text-align:center;text-wrap:balance}
 .aq-qr{width:220px;max-width:100%;line-height:0}
-.aq-qr svg{width:100%;height:auto}
+.aq-qr svg{width:100%;height:auto;animation:aq-llega .4s var(--curve)}
+@keyframes aq-llega{from{opacity:0}}
+.aq-code .go{width:auto;padding:12px 20px}
+.aq-hueco{visibility:hidden}
+/* Lo que espera respuesta: el campo apagado y, en la lista, barras grises del tamaño del texto. */
+#aq-sel .aq-espera select{opacity:.6}
+.aq-tels .aq-espera{pointer-events:none}
+.aq-tels .aq-espera :is(li b,li small){width:max-content;max-width:100%;border-radius:6px;background:var(--sunk);color:transparent}
+.aq-tels .aq-espera .mini{visibility:hidden}
+/* La silueta mientras se crea el código: las celdas se encienden en diagonal. */
+.aq-carga svg{animation:none;fill:color-mix(in srgb,var(--ink) 16%,#fff)}
+.aq-carga .aq-esq{fill:color-mix(in srgb,var(--ink) 34%,#fff)}
+.aq-carga path[style]{fill:var(--primary);opacity:.16;animation:aq-onda 1.5s ease-in-out calc(var(--i)*70ms) infinite}
+@keyframes aq-onda{0%,60%,100%{opacity:.16}25%{opacity:.9}}
+/* Los botones de las dos tiendas, dentro del primer paso. */
+.aq-tiendas{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 10px}
+.aq-tiendas a{display:inline-flex;align-items:center;gap:9px;min-height:44px;padding:8px 16px 8px 13px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--ink);font-weight:600;font-size:14px;line-height:1.2;text-decoration:none;transition:var(--press)}
+.aq-tiendas a:active{transform:scale(.98)}
+.aq-tiendas a:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.aq-tiendas svg{width:20px;height:20px;flex:none}
+@media (hover:hover){.aq-tiendas a:hover{border-color:var(--faint);background:var(--sunk)}}
+@media (prefers-reduced-motion:reduce){.aq-qr svg,.aq-carga path[style]{animation:none}}
 .aq-tels h4{font-size:13px;margin:16px 0 6px;color:var(--muted);font-weight:600}
 .aq-lista{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
 .aq-lista li{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}

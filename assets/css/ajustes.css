@@ -44,6 +44,28 @@ body[class*="_page_dox-pos"] #wpbody-content{padding-bottom:0}
 .dp-app a.dp-help:hover,.dp-app a.dp-help:focus-visible{color:var(--dp-ink);background:var(--dp-sunk);text-decoration:none}
 .dp-help .dp-i{width:14px;height:14px}
 /* La pestaña Pro: los cuatro pilares reales del añadido de pago en rejilla 2x2 y su botón. */
+/* La cabecera: el logotipo con PRO sobre el degradado de la marca y tres ejemplos. Va a sangre dentro de la tarjeta. */
+.dp-pro-hero{position:relative;overflow:hidden;display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:20px;align-items:center;margin:-22px -24px 24px;padding:36px 28px 36px 32px;border-radius:13px 13px 0 0;
+  background:radial-gradient(60% 95% at 100% 100%,#FF8D27 0%,rgba(255,141,39,.72) 34%,rgba(255,141,39,0) 100%),radial-gradient(48% 80% at 82% 0%,#FFC68F 0%,rgba(255,198,143,0) 100%),#FFF8F1}
+.dp-pro-logo{display:flex;align-items:center;gap:10px}
+.dp-pro-logo .dp-wordmark{height:42px}
+.dp-pro-tag{background:#141313;color:#fff;font-size:13px;font-weight:700;letter-spacing:.06em;line-height:1;padding:7px 10px;border-radius:8px}
+.dp-app .dp-pro-lead{margin-top:22px;font-size:25px;font-weight:600;letter-spacing:-.025em;line-height:1.2;color:var(--dp-ink);text-wrap:balance;max-width:17em}
+.dp-app .dp-pro-sub{margin-top:10px;font-size:14px;line-height:1.55;color:#4A4F59;max-width:40ch;text-wrap:pretty}
+.dp-pro-scene{display:grid;gap:12px}
+.dp-pro-chip{display:flex;align-items:center;gap:11px;width:max-content;max-width:100%;padding:11px 16px 11px 11px;background:#fff;border-radius:13px;box-shadow:0 2px 4px rgba(120,60,10,.06),0 14px 28px -10px rgba(120,60,10,.3)}
+.dp-pro-chip small{display:block;font-size:11.5px;color:var(--dp-muted);line-height:1.4}
+.dp-pro-chip b{display:block;font-size:13.5px;font-weight:600;color:var(--dp-ink);line-height:1.35}
+.dp-pro-chip:nth-child(2){justify-self:end}.dp-pro-chip:nth-child(3){margin-left:18px}
+.dp-pro-ico.is-ok{background:var(--dp-ok-soft);color:var(--dp-ok)}
+/* Se apila por el ancho de la tarjeta, no de la ventana: el menú de wp-admin y la vista previa le quitan sitio. */
+#dp-panel-pro{container-type:inline-size}
+@container (max-width:580px){.dp-pro-hero{grid-template-columns:minmax(0,1fr);gap:26px;padding:26px 20px}
+  .dp-pro-logo .dp-wordmark{height:36px}.dp-app .dp-pro-lead{font-size:22px}}
+@media (max-width:640px){.dp-pro-hero{margin:-16px -16px 18px}}
+.dp-pro-pillar>p,.dp-pro-bullets span{text-wrap:pretty}
+/* En una sola columna la vista previa va antes que el formulario; aquí no hay nada que previsualizar, así que baja. */
+@media screen and (max-width:1240px){.dp-body:has(#dp-panel-pro:not([hidden])) .dp-side{order:1}}
 .dp-pro-list{margin:0;padding:0;list-style:none;display:grid;gap:14px}
 .dp-pro-list li{display:flex;gap:10px;align-items:flex-start}
 .dp-pro-list .dp-i{color:var(--dp-accent-ink);flex:none;margin-top:1px}
