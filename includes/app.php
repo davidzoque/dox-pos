@@ -1527,6 +1527,25 @@ function dox_pos_rest_app_code( WP_REST_Request $request ) {
 }
 
 /**
+ * ¿La sesión abierta en este equipo es la de una caja, sin quien administra delante? La marca el Pro al poner un
+ * PIN y sigue aunque la tienda se quede sin nadie con PIN: la cuenta abierta ahí no es la de quien está delante.
+ *
+ * @return bool
+ */
+function dox_pos_app_till_session() {
+	return function_exists( 'dox_pos_pro_till_only_session' ) && dox_pos_pro_till_only_session();
+}
+
+/**
+ * ¿Es un equipo compartido, del que no puede salir la llave de un teléfono?
+ *
+ * @return bool
+ */
+function dox_pos_app_shared_till() {
+	return apply_filters( 'dox_pos_counter_pin_active', false ) || dox_pos_app_till_session();
+}
+
+/**
  * Hace en la caja el código del teléfono de una persona, con todas las comprobaciones: quién lo pide, para
  * quién y desde dónde.
  *
@@ -1540,7 +1559,7 @@ function dox_pos_app_make_code( $user ) {
 	}
 	// Con PIN la caja es compartida: un PIN visto por encima del hombro no puede volverse una llave que sirve
 	// desde cualquier parte. Nadie crea códigos aquí; cada quien entra con su cuenta en su teléfono.
-	if ( apply_filters( 'dox_pos_counter_pin_active', false ) ) {
+	if ( dox_pos_app_shared_till() ) {
 		return new WP_Error( 'dox_pos_app_pin', __( 'This register asks for a PIN, so it does not make codes. Sign in with your own account on your phone.', 'dox-pos' ), array( 'status' => 403 ) );
 	}
 	if ( '' === wp_get_session_token() ) {
@@ -1685,7 +1704,7 @@ function dox_pos_app_without_pin( $settings ) {
  * @return bool
  */
 function dox_pos_app_can_choose() {
-	return ! isset( $GLOBALS['dox_pos_app_phone'] ) && current_user_can( 'manage_options' ) && dox_pos_actor_can( 'manage_options' );
+	return ! isset( $GLOBALS['dox_pos_app_phone'] ) && ! dox_pos_app_till_session() && current_user_can( 'manage_options' ) && dox_pos_actor_can( 'manage_options' );
 }
 
 function dox_pos_rest_app_holder( WP_REST_Request $request ) {
@@ -1710,7 +1729,7 @@ function dox_pos_rest_app_holder( WP_REST_Request $request ) {
 function dox_pos_rest_app_devices() {
 	$me     = dox_pos_actor_id();
 	$self   = $me ? get_userdata( $me ) : null;
-	$pin    = (bool) apply_filters( 'dox_pos_counter_pin_active', false );
+	$pin    = (bool) dox_pos_app_shared_till();
 	$ids    = array( $me );
 	$holder = null;
 	$people = array();
@@ -1970,7 +1989,7 @@ function dox_pos_app_connect_screen( $pending ) {
 	// Con el PIN del Pro, la sesión abierta puede ser la del equipo compartido y no la de quien está
 	// delante: solo se conecta con una sesión abierta después de que la app lo pidiera (usuario y clave,
 	// o código por correo).
-	if ( $status['ok'] && apply_filters( 'dox_pos_counter_pin_active', false ) ) {
+	if ( $status['ok'] && dox_pos_app_shared_till() ) {
 		$session = WP_Session_Tokens::get_instance( $user->ID )->get( wp_get_session_token() );
 		if ( (int) ( $session['login'] ?? 0 ) < $pending['since'] || ( $session['dox_pos_app'] ?? '' ) !== dox_pos_app_request_id( $pending ) ) {
 			$error        = __( 'This register asks for a PIN, so sign in again to connect this phone. Tap "Use another account" and sign in with your own.', 'dox-pos' );
