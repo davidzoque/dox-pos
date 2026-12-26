@@ -60,7 +60,7 @@ If you turn on the "Load the fonts from Google Fonts" switch in WooCommerce > Do
 Google terms: https://policies.google.com/terms
 Google privacy: https://policies.google.com/privacy
 
-**Sale alerts on connected phones** (only with the phone app connection, which is off by default) use a relay run by Dox Studio at **api.doxstudio.com**, which hands the alert to Apple's push notification service (iPhone) or to Google's Firebase Cloud Messaging (Android). Nothing is sent until someone turns sale alerts on in the app on their phone.
+**Sale alerts on connected phones** (only for people who connect the Dox POS phone app) use a relay run by Dox Studio at **api.doxstudio.com**, which hands the alert to Apple's push notification service (iPhone) or to Google's Firebase Cloud Messaging (Android). Nothing is sent until someone turns sale alerts on in the app on their phone.
 
 * When someone turns them on: the store sends its address to api.doxstudio.com, which calls back to the store to hand it a key. The phone sends api.doxstudio.com its push token, its language and a random id of the phone's connection.
 * When an order is paid, when a cash on delivery order comes in, when a website order is waiting for payment, and when you ask for a test alert: the store sends the store name, the order number, the amount, the currency (or how many sales, when several are paid at once), the type of alert and the random ids of the phones to notify. No customer name, phone, address or products are sent.
@@ -137,8 +137,9 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 == Changelog ==
 
 = 0.77.0 =
+* New: the register can connect to the Dox POS app for iPhone and Android. Open the register, tap the phone icon and scan the code, or type your store's address in the app. Each phone gets its own key, works with the permissions of its user and can be disconnected at any time. The app is for one person per store. To turn the connection off, add define( 'DOX_POS_APP_ENABLED', false ); to wp-config.php.
 * New: a phone connected with the app can work as a shared till: each cashier enters their own PIN, and what they do goes under their name. If the PIN is turned off, the phone stays locked.
-* New: sale alerts for the Dox POS phone app. When an order comes in, the phone gets a notification with the order total, never with customer details. Off until each person turns them on in the app, and only while the app connection is on.
+* New: sale alerts for the Dox POS phone app. When an order comes in, the phone gets a notification with the order total, never with customer details. Off until each person turns them on in the app.
 * Fix: if the connection drops while a store credit adjustment, a return or a cash count is being saved from the phone app, trying again no longer records it twice.
 * Fixed: saving a product without touching its units no longer turns on stock at 0 for sizes that did not track it, nor gives each color the whole shared total.
 * Fixed: saving a product keeps the main photo, the photos two colors share and the HTML of a description that ended in a blank line.

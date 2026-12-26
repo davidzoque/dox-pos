@@ -52,7 +52,7 @@ dox_pos_enqueue_caja( $cfg );
 			?>
 		</nav>
 		<span class="user"><span class="u-name"><?php echo esc_html( $cfg['user'] ); ?></span><span class="u-sep" aria-hidden="true">·</span><a href="<?php echo esc_url( $cfg['logout'] ); ?>"><?php esc_html_e( 'Sign out', 'dox-pos' ); ?></a></span>
-<?php if ( dox_pos_app_enabled() ) : // La conexión de teléfonos, apagada de fábrica. Sin sangría: apagada no deja ni un espacio. ?>
+<?php if ( dox_pos_app_enabled() ) : // La conexión de teléfonos. Sin sangría: apagada no deja ni un espacio. ?>
 		<button type="button" class="gear phone" id="app-qr" aria-label="<?php esc_attr_e( 'Use it on your phone', 'dox-pos' ); ?>" title="<?php esc_attr_e( 'Use it on your phone', 'dox-pos' ); ?>"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/></svg></button>
 <?php endif; ?>
 		<?php if ( $cfg['shipping_setup'] ) : // Lo que se ajusta sin salir de la caja (quien administra). ?>

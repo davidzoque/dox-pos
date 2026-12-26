@@ -45,7 +45,7 @@
  * comprueba al dar el código, al canjearlo y en cada petición. Un añadido puede dejar entrar a más gente con
  * el filtro dox_pos_app_access; cuando deja de hacerlo, vuelve a decidir el titular.
  *
- * De fábrica está APAGADO (la app todavía no existe): ver dox_pos_app_enabled().
+ * De fábrica está encendido desde la 0.77.0: ver dox_pos_app_enabled().
  *
  * @package DoxPos
  */
@@ -62,14 +62,14 @@ define( 'DOX_POS_APP_DB', '6' ); // Versión de las tablas de la app (códigos y
 define( 'DOX_POS_APP_NOTICE', 'dox_pos_app_notice' ); // La acción que manda el correo de un teléfono nuevo.
 
 /**
- * El interruptor de la conexión de teléfonos. Apagado de fábrica y sin ajuste a la vista: se enciende con
- * define( 'DOX_POS_APP_ENABLED', true ) en wp-config.php o con el filtro dox_pos_app_enabled (antes de init).
+ * El interruptor de la conexión de teléfonos. Encendido de fábrica desde la 0.77.0 y sin ajuste a la vista: se
+ * apaga con define( 'DOX_POS_APP_ENABLED', false ) en wp-config.php o con el filtro dox_pos_app_enabled (antes de init).
  * Apagado no hay botón, rutas, pantalla, cabecera, tablas ni correos; las llaves guardadas no abren nada.
  *
  * @return bool
  */
 function dox_pos_app_enabled() {
-	return (bool) apply_filters( 'dox_pos_app_enabled', defined( 'DOX_POS_APP_ENABLED' ) && DOX_POS_APP_ENABLED );
+	return (bool) apply_filters( 'dox_pos_app_enabled', ! defined( 'DOX_POS_APP_ENABLED' ) || DOX_POS_APP_ENABLED );
 }
 
 // Todo lo que la conexión engancha, solo si está encendida. Lo de cortar teléfonos (contraseña, rol) no
