@@ -1765,7 +1765,7 @@ function dox_pos_rest_app_devices() {
 			'users'   => $out,
 			'holder'  => $holder, // null: no le toca verlo.
 			'choices' => $people, // A quién se puede elegir; vacío si no puede.
-			'team'    => $people && ! dox_pos_pro_active(), // El aviso de que el equipo va con el Pro.
+			'team'    => false, // El aviso de que el equipo va con el Pro: se enciende cuando salga el Pro que lo trae.
 			'pin'     => $pin, // La caja pide PIN: no se crean códigos y el QR lleva solo la dirección.
 			'address' => dox_pos_app_qr_text(),
 		)

@@ -378,7 +378,7 @@ tr.off,li.off{opacity:.5}
 .modal.out{opacity:0;transition-duration:140ms;pointer-events:none} /* lo que se cierra ya no recibe un segundo toque */
 .modal.out .card{transform:scale(.97);opacity:0;transition-duration:140ms}
 .modal h3{font-family:var(--serif);font-weight:600;font-size:21px;letter-spacing:-.02em;margin:0 0 8px}
-.modal .mp{color:var(--muted);font-size:13px;margin:0 0 14px}
+.modal .mp{color:var(--muted);font-size:13px;margin:0 0 14px;text-wrap:pretty}
 .burb{background:var(--primary-tint);border-radius:14px 14px 14px 4px;padding:12px 14px;font-size:13.5px;
   white-space:pre-wrap;line-height:1.45;color:var(--primary-strong);word-break:break-word}
 .mbtn{display:flex;gap:8px;margin-top:16px}
@@ -1179,6 +1179,7 @@ table.ped .lnk.items{white-space:normal}
   .brand-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
   .brand .logo{min-width:0;max-width:100%;object-fit:contain;object-position:left center}
   .user{flex:0 1 auto;min-width:0;max-width:52%}
+  .user:has(~ .phone) .u-name,.user:has(~ .phone) .u-sep{display:none} /* Con el botón del teléfono el nombre no cabe: queda "a…". */
   .cajita,.gear{flex:none}
 }
 .gearmenu [role="menuitem"]{display:flex;align-items:center;gap:10px;width:100%;appearance:none;border:0;background:none;color:var(--ink);
