@@ -2,6 +2,12 @@
 
 Every version, newest first. The readme on WordPress.org shows only the recent ones.
 
+= 0.77.1 =
+* New: the window that connects the phone app has the App Store and Google Play badges.
+* Improved: while the code is being made, that window shows a light animation instead of a line of text, and it keeps its size from the moment it opens. On a phone it opens at the first step.
+* Improved: the Pro tab in the settings opens with the Dox POS Pro logo and a few examples of what it adds.
+* Fixed: if the connection drops while changing who uses the app, the field no longer stays disabled.
+
 = 0.77.0 =
 * New: the register can connect to the Dox POS app for iPhone and Android. Open the register, tap the phone icon and scan the code, or type your store's address in the app. Each phone gets its own key, works with the permissions of its user and can be disconnected at any time. The app is for one person per store. To turn the connection off, add define( 'DOX_POS_APP_ENABLED', false ); to wp-config.php.
 * New: a phone connected with the app can work as a shared till: each cashier enters their own PIN, and what they do goes under their name. If the PIN is turned off, the phone stays locked.

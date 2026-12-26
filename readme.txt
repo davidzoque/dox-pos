@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 0.77.0
+Stable tag: 0.77.1
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -138,6 +138,12 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 == Changelog ==
 
+= 0.77.1 =
+* New: the window that connects the phone app has the App Store and Google Play badges.
+* Improved: while the code is being made, that window shows a light animation instead of a line of text, and it keeps its size from the moment it opens. On a phone it opens at the first step.
+* Improved: the Pro tab in the settings opens with the Dox POS Pro logo and a few examples of what it adds.
+* Fixed: if the connection drops while changing who uses the app, the field no longer stays disabled.
+
 = 0.77.0 =
 * New: the register can connect to the Dox POS app for iPhone and Android. Open the register, tap the phone icon and scan the code, or type your store's address in the app. Each phone gets its own key, works with the permissions of its user and can be disconnected at any time. The app is for one person per store. To turn the connection off, add define( 'DOX_POS_APP_ENABLED', false ); to wp-config.php.
 * New: a phone connected with the app can work as a shared till: each cashier enters their own PIN, and what they do goes under their name. If the PIN is turned off, the phone stays locked.
@@ -196,9 +202,5 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 * New: "See more" in the trash. It loads 50 products at a time, so older ones can be reached and restored.
 * Improved: restoring from the trash keeps your place in the list, and the keyboard and screen readers follow it better.
 * Fix: names with "&" (such as "Dolce & Gabbana") are now found when searching in the trash and in Products, even if WordPress saved the title with "&amp;".
-
-= 0.73.0 =
-* Changed: the Plugins screen now lists the plugin as "Dox POS for WooCommerce", the same name it has on WordPress.org.
-* Under the hood: groundwork for connecting phones to the register. It is switched off by default and nothing changes in the register.
 
 Full changelog: https://help.doxstudio.com/dox-pos-changelog/
