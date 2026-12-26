@@ -139,8 +139,7 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 == Changelog ==
 
 = 0.77.1 =
-* New: the window that connects the phone app has the App Store and Google Play badges.
-* Improved: while the code is being made, that window shows a light animation instead of a line of text, and it keeps its size from the moment it opens. On a phone it opens at the first step.
+* Improved: while the code to connect the phone app is being made, the window shows a light animation instead of a line of text, and the window keeps its size from the moment it opens. On a phone it opens at the first step.
 * Improved: the Pro tab in the settings opens with the Dox POS Pro logo and a few examples of what it adds.
 * Fixed: if the connection drops while changing who uses the app, the field no longer stays disabled.
 

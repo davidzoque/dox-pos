@@ -27,6 +27,7 @@
 	const AVISO = window.DOX_POS_QR || {}; // lo que se sabe antes de preguntar: qué huecos guardar
 	// Las fichas de la app en las tiendas (los mismos identificadores de App Store Connect y Play Console).
 	// Las insignias oficiales, tal cual las dan Apple y Google (no se recolorean ni se redibujan); la de Google trae su aire dentro.
+	const EN_TIENDAS = false; // true cuando Apple y Google aprueben la app: antes, los enlaces dan página no encontrada
 	const TIENDAS = [
 		["App Store", "https://apps.apple.com/app/id6851744344", "app-store", "svg", 120, 40],
 		["Google Play", "https://play.google.com/store/apps/details?id=com.doxstudio.doxpos", "google-play", "png", 646, 250],
@@ -251,7 +252,7 @@
 			"<h3>" + esc(__("Use it on your phone", "dox-pos")) + "</h3>" +
 			'<ol class="aq-pasos">' +
 			"<li>" + esc(__("Install the Dox POS app from the App Store or Google Play.", "dox-pos")) +
-			'<span class="aq-tiendas">' + TIENDAS.map((t) => '<a href="' + t[1] + '" target="_blank" rel="noopener"><img class="' + t[2] + "-" + AVISO.lang + '" src="' + esc(AVISO.badges + t[2] + "-" + AVISO.lang + "." + t[3]) + '" width="' + t[4] + '" height="' + t[5] + '" alt="' + t[0] + '"></a>').join("") + "</span></li>" +
+			(EN_TIENDAS ? '<span class="aq-tiendas">' + TIENDAS.map((t) => '<a href="' + t[1] + '" target="_blank" rel="noopener"><img class="' + t[2] + "-" + AVISO.lang + '" src="' + esc(AVISO.badges + t[2] + "-" + AVISO.lang + "." + t[3]) + '" width="' + t[4] + '" height="' + t[5] + '" alt="' + t[0] + '"></a>').join("") + "</span>" : "") + "</li>" +
 			"<li>" + esc(__("Open it and tap Scan the code.", "dox-pos")) + "</li>" +
 			"<li>" + esc(__("Point the camera at this code.", "dox-pos")) + "</li>" +
 			"</ol>" +
