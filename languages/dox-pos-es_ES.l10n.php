@@ -413,6 +413,7 @@ return array(
 		'Connected by: %s' => 'Lo conectó: %s',
 		'Connected phones' => 'Teléfonos conectados',
 		'Connecting another phone disconnects the previous one.' => 'Conectar otro teléfono desconecta el anterior.',
+		'Continue only if you opened this page from the Dox POS app, on this phone.' => 'Sigue solo si abriste esta página desde la app de Dox POS, en este teléfono.',
 		'Convert and open' => 'Convertir y abrir',
 		'Converting…' => 'Convirtiendo…',
 		'Correction' => 'Corrección',

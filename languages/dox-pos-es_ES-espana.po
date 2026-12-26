@@ -7842,6 +7842,10 @@ msgstr "La app de Dox POS usará la caja como %1$s, en %2$s. Puedes desconectar 
 msgid "Connect"
 msgstr "Conectar"
 
+#: templates/app-connect.php:58
+msgid "Continue only if you opened this page from the Dox POS app, on this phone."
+msgstr "Sigue solo si has abierto esta página desde la app de Dox POS, en este teléfono."
+
 msgid "Keep using the register"
 msgstr "Seguir en la caja"
 

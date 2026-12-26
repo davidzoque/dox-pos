@@ -56,6 +56,7 @@ dox_pos_enqueue_caja();
 						echo esc_html( sprintf( __( 'The Dox POS app will use the register as %1$s, at %2$s. You can disconnect this phone at any time from the phone button at the top of the register.', 'dox-pos' ), $user->display_name, $brand ) );
 						?>
 					</p>
+					<p class="lg-sub"><?php esc_html_e( 'Continue only if you opened this page from the Dox POS app, on this phone.', 'dox-pos' ); ?></p>
 				<?php endif; ?>
 				<?php wp_nonce_field( 'dox_pos_app_connect' ); ?>
 				<input type="hidden" name="app_request" value="<?php echo esc_attr( dox_pos_app_request_id( $pending ) ); ?>">
