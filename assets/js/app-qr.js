@@ -26,9 +26,10 @@
 	const RENOVACIONES = 2;
 	const AVISO = window.DOX_POS_QR || {}; // lo que se sabe antes de preguntar: qué huecos guardar
 	// Las fichas de la app en las tiendas (los mismos identificadores de App Store Connect y Play Console).
+	// Las insignias oficiales, tal cual las dan Apple y Google (no se recolorean ni se redibujan); la de Google trae su aire dentro.
 	const TIENDAS = [
-		["App Store", "https://apps.apple.com/app/id6851744344", '<path fill="currentColor" d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/>', "0 0 24 24"],
-		["Google Play", "https://play.google.com/store/apps/details?id=com.doxstudio.doxpos", '<path fill="#EA4335" d="M325.3 234.3 104.6 13l280.8 161.2z"/><path fill="#4285F4" d="M47 0C34 6.8 25.3 19.2 25.3 35.3v441.3c0 16.1 8.7 28.5 21.7 35.3l256.6-256z"/><path fill="#FBBC04" d="m472.2 225.6-58.9-34.1-65.7 64.5 65.7 64.5 60.1-34.1c18-14.3 18-46.5-1.2-60.8z"/><path fill="#34A853" d="m104.6 499 280.8-161.2-60.1-60.1z"/>', "0 0 512 512"],
+		["App Store", "https://apps.apple.com/app/id6851744344", "app-store", "svg", 120, 40],
+		["Google Play", "https://play.google.com/store/apps/details?id=com.doxstudio.doxpos", "google-play", "png", 646, 250],
 	];
 	let timer = 0;
 	const pedirSuyo = () => post("app/code", {});
@@ -250,7 +251,7 @@
 			"<h3>" + esc(__("Use it on your phone", "dox-pos")) + "</h3>" +
 			'<ol class="aq-pasos">' +
 			"<li>" + esc(__("Install the Dox POS app from the App Store or Google Play.", "dox-pos")) +
-			'<span class="aq-tiendas">' + TIENDAS.map((t) => '<a href="' + t[1] + '" target="_blank" rel="noopener"><svg viewBox="' + t[3] + '" aria-hidden="true">' + t[2] + "</svg>" + t[0] + "</a>").join("") + "</span></li>" +
+			'<span class="aq-tiendas">' + TIENDAS.map((t) => '<a href="' + t[1] + '" target="_blank" rel="noopener"><img class="' + t[2] + "-" + AVISO.lang + '" src="' + esc(AVISO.badges + t[2] + "-" + AVISO.lang + "." + t[3]) + '" width="' + t[4] + '" height="' + t[5] + '" alt="' + t[0] + '"></a>').join("") + "</span></li>" +
 			"<li>" + esc(__("Open it and tap Scan the code.", "dox-pos")) + "</li>" +
 			"<li>" + esc(__("Point the camera at this code.", "dox-pos")) + "</li>" +
 			"</ol>" +

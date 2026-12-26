@@ -51,6 +51,8 @@ The Counter's camera scanner uses **ZXing** (zxing-js/library 0.21.3, Apache Lic
 
 The plugin also bundles [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) 1.4.4 by Kazuhiko Arase (MIT license), which draws QR codes in the browser. It makes no outside requests, and it is not loaded by default.
 
+The App Store badge is a trademark of Apple Inc. and the Google Play badge is a trademark of Google LLC. Both are the official badges, unmodified, in `assets/badges`, and only link to the Dox POS app.
+
 = External services =
 
 The register can load its two fonts from **Google Fonts** (fonts.googleapis.com and fonts.gstatic.com). This is off by default: a fresh install uses the fonts of the phone or the computer and the plugin does not connect to any outside service.
