@@ -1730,7 +1730,7 @@ function dox_pos_rest_app_holder( WP_REST_Request $request ) {
  * Lo que la ventana del QR necesita saber al abrirse para guardar su sitio a cada cosa y no crecer cuando
  * llega la respuesta. Solo decide huecos: lo que se enseña y lo que se puede lo dice app/devices.
  *
- * @return array{choose:bool,holder:string,pin:bool,name:string,phones:int,badges:string,lang:string}
+ * @return array{choose:bool,holder:string,pin:bool,name:string,phones:int,pro:string,badges:string,lang:string}
  */
 function dox_pos_app_window_hints() {
 	$me     = get_userdata( dox_pos_actor_id() );
@@ -1743,14 +1743,17 @@ function dox_pos_app_window_hints() {
 	foreach ( array_unique( array_filter( array( $me ? $me->ID : 0, $holder ? $holder->ID : 0 ) ) ) as $id ) {
 		$phones += count( dox_pos_app_devices( $id ) );
 	}
+	$es    = 0 === strpos( determine_locale(), 'es' );
+	$plans = $es ? 'https://doxstudio.com/es/caja-dox-pos/#pricing' : dox_pos_site_url( 'pricing' );
 	return array(
 		'choose' => $choose,
 		'holder' => $choose && $holder ? $holder->display_name : '',
 		'pin'    => $pin,
 		'name'   => $choose && $holder ? $holder->display_name : ( $me ? $me->display_name : '' ), // De quién es el código.
 		'phones' => $phones,
+		'pro'    => $choose && ! dox_pos_pro_active() ? $plans : '', // A dónde lleva "Ver Dox POS Pro": solo a quien puede elegir y no lo tiene.
 		'badges' => DOX_POS_URL . 'assets/badges/',
-		'lang'   => 0 === strpos( determine_locale(), 'es' ) ? 'es' : 'en', // Las insignias de las tiendas traen el texto dibujado.
+		'lang'   => $es ? 'es' : 'en', // Las insignias de las tiendas traen el texto dibujado.
 	);
 }
 

@@ -197,7 +197,8 @@
 		return '<div class="field' + (espera ? " aq-espera" : "") + '"><label for="aq-titular">' + esc(__("Who uses the app", "dox-pos")) + "</label><select" + (espera ? " disabled" : ' id="aq-titular"') + ">" +
 			(actual ? "" : '<option value="" selected disabled>' + esc(__("Choose a person", "dox-pos")) + "</option>") + opts + "</select>" +
 			'<p class="mp">' + esc(actual ? __("If you change the person, the previous one's phone is disconnected.", "dox-pos") : "") + " " + esc(__("Connecting another phone disconnects the previous one.", "dox-pos")) + "</p>" +
-			(equipo ? '<p class="mp">' + esc(__("One person uses the app here. With Dox POS Pro the whole team can, each with their own user.", "dox-pos")) + "</p>" : "") +
+			(equipo ? '<p class="mp">' + esc(__("One person uses the app here. With Dox POS Pro the whole team can, each with their own user.", "dox-pos")) + "</p>" +
+				(AVISO.pro ? '<a class="mini aq-pro" href="' + esc(AVISO.pro) + '" target="_blank" rel="noopener">' + esc(__("See Dox POS Pro", "dox-pos")) + "</a>" : "") : "") +
 			"</div>";
 	}
 
@@ -257,7 +258,7 @@
 			"<li>" + esc(__("Open it and tap Scan the code.", "dox-pos")) + "</li>" +
 			"<li>" + esc(__("Point the camera at this code.", "dox-pos")) + "</li>" +
 			"</ol>" +
-			'<div id="aq-sel">' + (AVISO.choose ? campoTitular(AVISO.holder, AVISO.holder ? "<option>" + esc(AVISO.holder) + "</option>" : "", false, true) : "") + "</div>" +
+			'<div id="aq-sel">' + (AVISO.choose ? campoTitular(AVISO.holder, AVISO.holder ? "<option>" + esc(AVISO.holder) + "</option>" : "", !!AVISO.pro, true) : "") + "</div>" +
 			'<div id="aq-code" class="aq-code">' + silueta() + "</div>" +
 			'<p class="mp" id="aq-quien">' + esc(AVISO.pin ? frasePIN() : fraseQR(AVISO.name || "")) + "</p>" +
 			'<p class="mp">' + esc(sprintf(__("Already on the phone? Open the app and type the address of your shop: %s", "dox-pos"), location.host)) + "</p>" +

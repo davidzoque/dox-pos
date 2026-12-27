@@ -1704,6 +1704,7 @@ textarea.corta{min-height:44px} /* La descripción corta: una línea bajo el pre
 #p-buscar #p-trash-search{padding-top:10px}
 
 /* "Úsala en tu teléfono" (assets/js/app-qr.js): el botón de la cabecera (junto al engranaje, con su mismo estilo) y la ventana con el QR. */
+.mini.aq-pro{justify-self:start;display:inline-flex;align-items:center;min-height:44px;padding:6px 16px;margin:-6px 0 14px;text-decoration:none}
 .aq-pasos{margin:0 0 12px;padding-left:20px;font-size:14px;line-height:1.5}
 .aq-code{display:grid;place-items:center;height:222px;margin:4px 0 12px;background:#fff;border-radius:12px;border:1px solid var(--line)}
 .aq-code p{margin:0;padding:16px;text-align:center;text-wrap:balance}
