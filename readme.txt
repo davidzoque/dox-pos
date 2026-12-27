@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 0.77.2
+Stable tag: 0.77.3
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -138,6 +138,10 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 == Changelog ==
 
+= 0.77.3 =
+* Improved: the "Use it on your phone" window has a new design. The code is on one side, and who uses the app and the connected phones on the other, so it fits without scrolling. On a small screen they become two tabs.
+* New: on stores without Dox POS Pro, that window shows the administrator what the whole team gets with it, with a button to see the plans.
+
 = 0.77.2 =
 * New: the "Use it on your phone" window now links straight to the Dox POS app on the App Store.
 * Improved: on stores without Dox POS Pro, the same window explains that the phone app is for one person on the free plugin and for the whole team with Dox POS Pro.
@@ -166,16 +170,5 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 = 0.76.1 =
 * New: if your store has two or more languages in Polylang, Sell asks which language to write to the customer in. The emails sent from the register, the shipping notice and the WhatsApp message for that order go out in it.
 * Fix: the shipping notice and the WhatsApp message now use the language of the order when the store keeps it.
-
-= 0.76.0 =
-* New: split the payment in Sell. A paid sale can come in through two or more payment methods, for example part by bank transfer and part by card. With two methods, you write one amount and the other fills in on its own. If the amounts do not add up to the total, the register says so and does not record the sale. It is for paid sales, not for layaways.
-* New: the order, "Collected today" and the reports show how much came in through each payment method. Sales split at the Counter also show separated by method in the sales report now.
-* New: a split sale from Sell that is refunded in full takes its part out of each payment method. A partial refund keeps the name of all of them.
-* Fix: when several sales of the same product come in at the same moment, from the register or from the website, one that still had units available is no longer rejected, and with WooCommerce older than 11.3.1 the register no longer oversells the last ones.
-* Improved: a sale no longer waits for a slow plugin that is working on another sale.
-* Fix: the email the customer gets for a sale made in the register goes out in the main language of the store when it uses Polylang, instead of in English when the WordPress language was never set.
-* Fix: a product that is not published, or a size that is turned off, no longer shows its details in the register to someone who cannot edit products.
-* Fix: the names of the address fields (State, Postcode...) show in the language of the register even if the store does not have WooCommerce's translation installed.
-* Under the hood: more groundwork for connecting phones to the register. It is still switched off by default.
 
 Full changelog: https://help.doxstudio.com/dox-pos-changelog/

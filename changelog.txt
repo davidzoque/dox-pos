@@ -2,6 +2,10 @@
 
 Every version, newest first. The readme on WordPress.org shows only the recent ones.
 
+= 0.77.3 =
+* Improved: the "Use it on your phone" window has a new design. The code is on one side, and who uses the app and the connected phones on the other, so it fits without scrolling. On a small screen they become two tabs.
+* New: on stores without Dox POS Pro, that window shows the administrator what the whole team gets with it, with a button to see the plans.
+
 = 0.77.2 =
 * New: the "Use it on your phone" window now links straight to the Dox POS app on the App Store.
 * Improved: on stores without Dox POS Pro, the same window explains that the phone app is for one person on the free plugin and for the whole team with Dox POS Pro.

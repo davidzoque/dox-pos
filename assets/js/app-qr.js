@@ -182,6 +182,8 @@
 		AVISO.phones = filas.length; // la próxima vez que se abra
 		// El sitio del selector del añadido, guardado desde que se abre, se suelta si al final no puso nada.
 		if (mas.after) await mas.after(box, ctx);
+		// Con los teléfonos del equipo ya puestos por el añadido, sobra el "todavía no hay teléfonos".
+		if (!filas.length && box.querySelector(".aq-equipo li")) box.querySelectorAll(":scope > h4, :scope > .mp").forEach((e) => e.remove());
 		if (ctx.sel.isConnected && !ctx.sel.innerHTML) ctx.sel.className = "";
 	}
 
@@ -290,7 +292,7 @@
 			};
 		});
 		$("#m-no").onclick = () => cerrarModal();
-		$("#modal-card").scrollTop = 0; // el foco va a "Cerrar", que está abajo: en el celular dejaba fuera el primer paso
+		$("#modal-card").scrollTop = 0; // siempre se abre desde arriba
 		if (vigia) vigia.disconnect();
 		vigia = new MutationObserver(cerrada);
 		vigia.observe($("#modal"), { attributes: true, attributeFilter: ["class", "hidden"] });
