@@ -32,6 +32,7 @@
 		["App Store", "https://apps.apple.com/app/id6851744344", "app-store", "svg", 120, 40, true],
 		["Google Play", "https://play.google.com/store/apps/details?id=com.doxstudio.doxpos", "google-play", "png", 646, 250, false],
 	];
+	const TELEFONO = '<svg class="aq-tel" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>';
 	let timer = 0;
 	const pedirSuyo = () => post("app/code", {});
 	let pedir = pedirSuyo; // de dónde sale el código; un añadido puede pedirlo a otra ruta
@@ -159,6 +160,7 @@
 			r = await api("app/devices");
 		} catch (e) {
 			box.innerHTML = "";
+			$("#aq-sel").className = "";
 			if ($("#aq-sel .aq-espera, #aq-titular[data-viejo]")) $("#aq-sel").innerHTML = "";
 			if (primera) pintarQR(); // Si la caja pide PIN, el servidor dirá que no.
 			return;
@@ -177,29 +179,41 @@
 		(r.users || []).forEach((u) => u.devices.forEach((d) => filas.push(fila(u, d, r.me))));
 		box.innerHTML = lista(filas);
 		desconectar(box, "app/devices/");
-		if (mas.after) mas.after(box, ctx);
 		AVISO.phones = filas.length; // la próxima vez que se abra
+		// El sitio del selector del añadido, guardado desde que se abre, se suelta si al final no puso nada.
+		if (mas.after) await mas.after(box, ctx);
+		if (ctx.sel.isConnected && !ctx.sel.innerHTML) ctx.sel.className = "";
 	}
 
 	function lista(filas) {
-		return filas.length ? "<h4>" + esc(__("Connected phones", "dox-pos")) + '</h4><ul class="aq-lista">' + filas.join("") + '</ul><p class="mp">' + esc(__("Signing out of sessions does not disconnect phones: use Disconnect.", "dox-pos")) + "</p>" : "";
+		return "<h4>" + esc(__("Connected phones", "dox-pos")) + "</h4>" + (filas.length
+			? '<ul class="aq-lista">' + filas.join("") + '</ul><p class="mp">' + esc(__("Signing out of sessions does not disconnect phones: use Disconnect.", "dox-pos")) + "</p>"
+			: '<p class="mp">' + esc(__("No phones connected yet.", "dox-pos")) + "</p>");
 	}
 
 	// El hueco de la lista: tantas filas como teléfonos había, con un texto de largo parecido que se ve como barras grises.
 	function huecoTelefonos() {
 		const ahora = Date.now() / 1000;
 		const f = fila({ user: 0, name: "" }, { uuid: "", name: "iPhone", created: ahora, last_used: ahora }, 0);
-		return AVISO.phones ? '<div class="aq-espera" aria-hidden="true">' + lista(Array(AVISO.phones).fill(f)) + "</div>" : "";
+		return '<div class="aq-espera" aria-hidden="true">' + lista(Array(AVISO.phones || 0).fill(f)) + "</div>";
 	}
 
 	// El campo de "Quién usa la app". En espera (al abrir, sin respuesta todavía) va apagado y con el nombre que ya se sabe.
-	function campoTitular(actual, opts, equipo, espera) {
+	function campoTitular(actual, opts, espera) {
 		return '<div class="field' + (espera ? " aq-espera" : "") + '"><label for="aq-titular">' + esc(__("Who uses the app", "dox-pos")) + "</label><select" + (espera ? " disabled" : ' id="aq-titular"') + ">" +
 			(actual ? "" : '<option value="" selected disabled>' + esc(__("Choose a person", "dox-pos")) + "</option>") + opts + "</select>" +
-			'<p class="mp">' + esc(actual ? __("If you change the person, the previous one's phone is disconnected.", "dox-pos") : "") + " " + esc(__("Connecting another phone disconnects the previous one.", "dox-pos")) + "</p>" +
-			(equipo ? '<p class="mp">' + esc(__("One person uses the app here. With Dox POS Pro the whole team can, each with their own user.", "dox-pos")) + "</p>" +
-				(AVISO.pro ? '<a class="mini aq-pro" href="' + esc(AVISO.pro) + '" target="_blank" rel="noopener">' + esc(__("See Dox POS Pro", "dox-pos")) + "</a>" : "") : "") +
-			"</div>";
+			'<p class="mp">' + esc(__("One phone at a time: connecting another one disconnects the previous one.", "dox-pos")) + "</p></div>";
+	}
+
+	// La tarjeta del Pro, con las iniciales de la gente de la tienda. Solo para quien administra y no lo tiene (AVISO.pro).
+	function tarjetaPro(nombres) {
+		if (!AVISO.pro) return "";
+		const cara = (n) => "<i>" + esc((Array.from(n.trim())[0] || "").toUpperCase()) + "</i>";
+		return '<section class="aq-pro"><div class="aq-caras" aria-hidden="true">' + nombres.filter((n) => n && n.trim()).slice(0, 4).map(cara).join("") + '<i class="mas">+</i></div>' +
+			"<h4>" + esc(__("Bring your whole team", "dox-pos")) + "</h4>" +
+			"<p>" + esc(__("With Dox POS Pro, everyone sells from their own phone, with their own user.", "dox-pos")) + "</p>" +
+			'<a class="go" href="' + esc(AVISO.pro) + '" target="_blank" rel="noopener">' + esc(__("See Dox POS Pro", "dox-pos")) +
+			'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a></section>';
 	}
 
 	// "Quién usa la app": sin nadie elegido, el código es el de quien administra.
@@ -208,7 +222,8 @@
 		if (!gente.length || $("#aq-titular")) return;
 		const actual = (r.holder && r.holder.id) || 0;
 		const opts = gente.map((p) => '<option value="' + p.id + '"' + (p.id === actual ? " selected" : "") + ">" + esc(p.name) + "</option>").join("");
-		$("#aq-sel").innerHTML = campoTitular(actual, opts, r.team);
+		$("#aq-sel").innerHTML = campoTitular(actual, opts);
+		if (r.team) $("#aq-plan").innerHTML = tarjetaPro([(r.holder && r.holder.name) || ""].concat(gente.filter((p) => p.id !== actual).map((p) => p.name)));
 		$("#aq-titular").onchange = async (ev) => {
 			const sel = ev.target;
 			sel.disabled = true;
@@ -227,7 +242,7 @@
 	function fila(u, d, yo) {
 		const quien = (u.user === yo ? "" : esc(u.name) + " · ") + (d.by ? esc(sprintf(__("connected by %s", "dox-pos"), d.by)) + " · " : "");
 		const usado = d.last_used ? sprintf(__("used %s", "dox-pos"), fecha(d.last_used)) : __("not used yet", "dox-pos");
-		return '<li><span><b>' + esc(d.name) + "</b><small>" + quien + esc(sprintf(__("connected %s", "dox-pos"), fecha(d.created))) + " · " + esc(usado) + "</small>" + (d.paused ? "<small>" + esc(__("Paused: it will work again if the missing permission is given back.", "dox-pos")) + "</small>" : "") + '</span><button type="button" class="mini" data-u="' + u.user + '" data-id="' + esc(d.uuid) + '">' + esc(__("Disconnect", "dox-pos")) + "</button></li>";
+		return '<li>' + TELEFONO + '<span><b>' + esc(d.name) + "</b><small>" + quien + esc(sprintf(__("connected %s", "dox-pos"), fecha(d.created))) + "&nbsp;· " + esc(usado) + "</small>" + (d.paused ? "<small>" + esc(__("Paused: it will work again if the missing permission is given back.", "dox-pos")) + "</small>" : "") + '</span><button type="button" class="mini" data-u="' + u.user + '" data-id="' + esc(d.uuid) + '">' + esc(__("Disconnect", "dox-pos")) + "</button></li>";
 	}
 
 	// Los botones de una lista de fila(). ruta: a dónde se pide.
@@ -250,22 +265,30 @@
 	function abrir() {
 		pedir = pedirSuyo;
 		const activas = TIENDAS.filter((t) => t[6]);
+		// Dos zonas: el código a un lado y la gente al otro. En pantallas angostas la segunda pasa a otra pestaña.
 		modal(
-			"<h3>" + esc(__("Use it on your phone", "dox-pos")) + "</h3>" +
-			'<ol class="aq-pasos">' +
-			"<li>" + esc(__("Install the Dox POS app from the App Store or Google Play.", "dox-pos")) +
-			(activas.length ? '<span class="aq-tiendas">' + activas.map((t) => '<a href="' + t[1] + '" target="_blank" rel="noopener"><img class="' + t[2] + "-" + AVISO.lang + '" src="' + esc(AVISO.badges + t[2] + "-" + AVISO.lang + "." + t[3]) + '" width="' + t[4] + '" height="' + t[5] + '" alt="' + t[0] + '"></a>').join("") + "</span>" : "") + "</li>" +
-			"<li>" + esc(__("Open it and tap Scan the code.", "dox-pos")) + "</li>" +
-			"<li>" + esc(__("Point the camera at this code.", "dox-pos")) + "</li>" +
-			"</ol>" +
-			'<div id="aq-sel">' + (AVISO.choose ? campoTitular(AVISO.holder, AVISO.holder ? "<option>" + esc(AVISO.holder) + "</option>" : "", !!AVISO.pro, true) : "") + "</div>" +
+			'<div class="aq-top"><h3>' + esc(__("Use it on your phone", "dox-pos")) + '</h3><button type="button" class="aq-x" id="m-no" aria-label="' + esc(__("Close", "dox-pos")) + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>' +
+			'<div class="seg aq-seg"><button type="button" data-aq="code" aria-pressed="true">' + esc(__("Connect", "dox-pos")) + '</button><button type="button" data-aq="team" aria-pressed="false">' + esc(AVISO.pro ? __("Team", "dox-pos") : __("Phones", "dox-pos")) + "</button></div>" +
+			'<div class="aq-lado">' +
+			'<p class="aq-guia">' + esc(__("Install the app, open it and tap Scan the code.", "dox-pos")) + "</p>" +
 			'<div id="aq-code" class="aq-code">' + silueta() + "</div>" +
-			'<p class="mp" id="aq-quien">' + esc(AVISO.pin ? frasePIN() : fraseQR(AVISO.name || "")) + "</p>" +
-			'<p class="mp">' + esc(sprintf(__("Already on the phone? Open the app and type the address of your shop: %s", "dox-pos"), location.host)) + "</p>" +
+			'<p class="aq-nota" id="aq-quien">' + esc(AVISO.pin ? frasePIN() : fraseQR(AVISO.name || "")) + "</p>" +
+			(activas.length ? '<div class="aq-tiendas">' + activas.map((t) => '<a href="' + t[1] + '" target="_blank" rel="noopener"><img class="' + t[2] + "-" + AVISO.lang + '" src="' + esc(AVISO.badges + t[2] + "-" + AVISO.lang + "." + t[3]) + '" width="' + t[4] + '" height="' + t[5] + '" alt="' + t[0] + '"></a>').join("") + "</div>" : "") +
+			"</div>" +
+			'<div id="aq-sel"' + (!AVISO.choose && !AVISO.pin && (D.appWindow || {}).after ? ' class="aq-reserva"' : "") + ">" + (AVISO.choose ? campoTitular(AVISO.holder, AVISO.holder ? "<option>" + esc(AVISO.holder) + "</option>" : "", true) : "") + "</div>" +
+			'<div class="aq-gente"><div id="aq-plan">' + tarjetaPro([AVISO.holder || ""]) + "</div>" +
 			'<div id="aq-tels" class="aq-tels">' + huecoTelefonos() + "</div>" +
-			'<div class="mbtn"><button type="button" class="go alt" id="m-no">' + esc(__("Close", "dox-pos")) + "</button></div>",
+			'<p class="mp aq-dir">' + esc(sprintf(__("Already on the phone? Open the app and type the address of your shop: %s", "dox-pos"), location.host)) + "</p></div>",
 			"aq"
 		);
+		const card = $("#modal-card");
+		card.dataset.aq = "code";
+		card.querySelectorAll(".aq-seg button").forEach((b) => {
+			b.onclick = () => {
+				card.dataset.aq = b.dataset.aq;
+				card.querySelectorAll(".aq-seg button").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
+			};
+		});
 		$("#m-no").onclick = () => cerrarModal();
 		$("#modal-card").scrollTop = 0; // el foco va a "Cerrar", que está abajo: en el celular dejaba fuera el primer paso
 		if (vigia) vigia.disconnect();

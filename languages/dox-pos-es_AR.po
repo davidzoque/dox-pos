@@ -711,7 +711,7 @@ msgstr "Guardando…"
 msgid "There are unsaved changes."
 msgstr "Hay cambios sin guardar."
 
-#: assets/js/caja.js:2193 assets/js/mostrador.js:563 assets/js/app-qr.js:266
+#: assets/js/caja.js:2193 assets/js/mostrador.js:563 assets/js/app-qr.js:270
 msgid "Close"
 msgstr "Cerrar"
 
@@ -3907,7 +3907,7 @@ msgstr "Vista previa del ticket"
 msgid "Want more? Dox POS Pro adds a QR code for reviews or Instagram, a coupon for the next purchase printed on the receipt, and your own receipt templates."
 msgstr "¿Querés más? Dox POS Pro agrega un código QR para reseñas o Instagram, un cupón para la próxima compra impreso en el ticket y tus propias plantillas de ticket."
 
-#: assets/js/app-qr.js:201
+#: assets/js/app-qr.js:215
 msgid "See Dox POS Pro"
 msgstr "Ver Dox POS Pro"
 
@@ -7836,6 +7836,7 @@ msgstr "Conectar este teléfono"
 msgid "The Dox POS app will use the register as %1$s, at %2$s. You can disconnect this phone at any time from the phone button at the top of the register."
 msgstr "La app de Dox POS va a usar la caja como %1$s, en %2$s. Podés desconectar este teléfono cuando quieras con el botón del teléfono, en la parte de arriba de la caja."
 
+#: assets/js/app-qr.js:271
 msgid "Connect"
 msgstr "Conectar"
 
@@ -7849,75 +7850,63 @@ msgstr "Seguir en la caja"
 msgid "Use another account"
 msgstr "Usar otra cuenta"
 
-#: assets/js/app-qr.js:254
+#: assets/js/app-qr.js:270
 msgid "Use it on your phone"
 msgstr "Usala en tu teléfono"
 
-#: assets/js/app-qr.js:47
+#: assets/js/app-qr.js:48
 msgid "QR code to connect the app"
 msgstr "Código QR para conectar la app"
 
-#: assets/js/app-qr.js:66
+#: assets/js/app-qr.js:67
 msgid "Making the code…"
 msgstr "Creando el código…"
 
-#: assets/js/app-qr.js:75
+#: assets/js/app-qr.js:76
 #, php-format
 msgid "The code connects the phone as %s, works once and lasts 2 minutes."
 msgstr "El código conecta el teléfono como %s, sirve una sola vez y dura 2 minutos."
 
-#: assets/js/app-qr.js:140
+#: assets/js/app-qr.js:141
 msgid "Show a new code"
 msgstr "Mostrar un código nuevo"
 
-#: assets/js/app-qr.js:76
+#: assets/js/app-qr.js:77
 msgid "This register asks for a PIN, so this code only carries the address of your shop. Sign in with your own account on your phone."
 msgstr "Esta caja pide PIN, así que este código solo lleva la dirección de tu tienda. Entrá con tu propia cuenta en tu teléfono."
 
-#: assets/js/app-qr.js:228
+#: assets/js/app-qr.js:243
 #, php-format
 msgid "connected by %s"
 msgstr "lo conectó %s"
 
-#: assets/js/app-qr.js:229
+#: assets/js/app-qr.js:244
 #, php-format
 msgid "used %s"
 msgstr "usado el %s"
 
-#: assets/js/app-qr.js:229
+#: assets/js/app-qr.js:244
 msgid "not used yet"
 msgstr "sin usar todavía"
 
-#: assets/js/app-qr.js:230
+#: assets/js/app-qr.js:245
 #, php-format
 msgid "connected %s"
 msgstr "conectado el %s"
 
-#: assets/js/app-qr.js:230
+#: assets/js/app-qr.js:245
 msgid "Disconnect"
 msgstr "Desconectar"
 
-#: assets/js/app-qr.js:185
+#: assets/js/app-qr.js:189
 msgid "Connected phones"
 msgstr "Teléfonos conectados"
 
-#: assets/js/app-qr.js:240
+#: assets/js/app-qr.js:255
 msgid "The phone was disconnected."
 msgstr "Se desconectó el teléfono."
 
-#: assets/js/app-qr.js:256
-msgid "Install the Dox POS app from the App Store or Google Play."
-msgstr "Instalá la app de Dox POS desde App Store o Google Play."
-
-#: assets/js/app-qr.js:258
-msgid "Open it and tap Scan the code."
-msgstr "Abrila y tocá Escanear el código."
-
-#: assets/js/app-qr.js:259
-msgid "Point the camera at this code."
-msgstr "Apuntá la cámara a este código."
-
-#: assets/js/app-qr.js:264
+#: assets/js/app-qr.js:281
 #, php-format
 msgid "Already on the phone? Open the app and type the address of your shop: %s"
 msgstr "¿Ya estás en el teléfono? Abrí la app y escribí la dirección de tu tienda: %s"
@@ -7962,7 +7951,7 @@ msgstr "un usuario borrado"
 msgid "A connected phone already works as its own user: it does not use the PIN."
 msgstr "Un teléfono conectado ya actúa como su propio usuario: no usa el PIN."
 
-#: assets/js/app-qr.js:185
+#: assets/js/app-qr.js:190
 msgid "Signing out of sessions does not disconnect phones: use Disconnect."
 msgstr "Cerrar las sesiones no desconecta los teléfonos: usá Desconectar."
 
@@ -8029,7 +8018,7 @@ msgstr "Código postal"
 msgid "ZIP Code"
 msgstr "Código postal"
 
-#: assets/js/app-qr.js:230
+#: assets/js/app-qr.js:245
 msgid "Paused: it will work again if the missing permission is given back."
 msgstr "En pausa: volverá a funcionar si se devuelve el permiso que falta."
 
@@ -8041,30 +8030,18 @@ msgstr "Esta tienda no tiene activado tu acceso a la app. Hablá con quien la ad
 msgid "That person does not have access to the register."
 msgstr "Esa persona no tiene acceso a la caja."
 
-#: assets/js/app-qr.js:197
+#: assets/js/app-qr.js:203
 msgid "Who uses the app"
 msgstr "Quién usa la app"
 
-#: assets/js/app-qr.js:198
+#: assets/js/app-qr.js:204
 msgid "Choose a person"
 msgstr "Elegí a una persona"
 
-#: assets/js/app-qr.js:199
-msgid "If you change the person, the previous one's phone is disconnected."
-msgstr "Si cambiás de persona, el teléfono de la anterior se desconecta."
-
-#: assets/js/app-qr.js:199
-msgid "Connecting another phone disconnects the previous one."
-msgstr "Conectar otro teléfono desconecta el anterior."
-
-#: assets/js/app-qr.js:217
+#: assets/js/app-qr.js:232
 #, php-format
 msgid "Done. %s now uses the app."
 msgstr "Listo. Ahora la app la usa %s."
-
-#: assets/js/app-qr.js:200
-msgid "One person uses the app here. With Dox POS Pro the whole team can, each with their own user."
-msgstr "Acá usa la app una persona. Con Dox POS Pro la usa todo el equipo, cada quien con su usuario."
 
 #. translators: %s: product
 #: includes/restore.php:374
@@ -8369,3 +8346,31 @@ msgstr "Carrito recuperado"
 #: includes/settings.php
 msgid "Till 2, shift open"
 msgstr "Caja 2, turno abierto"
+
+#: assets/js/app-qr.js:273
+msgid "Install the app, open it and tap Scan the code."
+msgstr "Instalá la app, abrila y tocá Escanear el código."
+
+#: assets/js/app-qr.js:205
+msgid "One phone at a time: connecting another one disconnects the previous one."
+msgstr "Un teléfono a la vez: al conectar otro, el anterior se desconecta."
+
+#: assets/js/app-qr.js:213
+msgid "Bring your whole team"
+msgstr "Sumá a todo tu equipo"
+
+#: assets/js/app-qr.js:214
+msgid "With Dox POS Pro, everyone sells from their own phone, with their own user."
+msgstr "Con Dox POS Pro, cada persona vende desde su teléfono, con su propio usuario."
+
+#: assets/js/app-qr.js:191
+msgid "No phones connected yet."
+msgstr "Todavía no hay teléfonos conectados."
+
+#: assets/js/app-qr.js:271
+msgid "Team"
+msgstr "Equipo"
+
+#: assets/js/app-qr.js:271
+msgid "Phones"
+msgstr "Teléfonos"
