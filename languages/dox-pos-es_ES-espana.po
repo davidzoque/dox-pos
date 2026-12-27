@@ -711,7 +711,7 @@ msgstr "Guardando…"
 msgid "There are unsaved changes."
 msgstr "Hay cambios sin guardar."
 
-#: assets/js/caja.js:2193 assets/js/mostrador.js:563 assets/js/app-qr.js:264
+#: assets/js/caja.js:2193 assets/js/mostrador.js:563 assets/js/app-qr.js:265
 msgid "Close"
 msgstr "Cerrar"
 
@@ -7848,7 +7848,7 @@ msgstr "Seguir en la caja"
 msgid "Use another account"
 msgstr "Usar otra cuenta"
 
-#: assets/js/app-qr.js:252
+#: assets/js/app-qr.js:253
 msgid "Use it on your phone"
 msgstr "Úsala en tu móvil"
 
@@ -7904,19 +7904,19 @@ msgstr "Móviles conectados"
 msgid "The phone was disconnected."
 msgstr "Se ha desconectado el móvil."
 
-#: assets/js/app-qr.js:254
+#: assets/js/app-qr.js:255
 msgid "Install the Dox POS app from the App Store or Google Play."
 msgstr "Instala la app de Dox POS desde App Store o Google Play."
 
-#: assets/js/app-qr.js:256
+#: assets/js/app-qr.js:257
 msgid "Open it and tap Scan the code."
 msgstr "Ábrela y toca Escanear el código."
 
-#: assets/js/app-qr.js:257
+#: assets/js/app-qr.js:258
 msgid "Point the camera at this code."
 msgstr "Apunta la cámara a este código."
 
-#: assets/js/app-qr.js:262
+#: assets/js/app-qr.js:263
 #, php-format
 msgid "Already on the phone? Open the app and type the address of your shop: %s"
 msgstr "¿Ya estás en el móvil? Abre la app y escribe la dirección de tu tienda: %s"

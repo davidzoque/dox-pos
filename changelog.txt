@@ -2,6 +2,10 @@
 
 Every version, newest first. The readme on WordPress.org shows only the recent ones.
 
+= 0.77.2 =
+* New: the "Use it on your phone" window now links straight to the Dox POS app on the App Store.
+* Improved: on stores without Dox POS Pro, the same window explains that the phone app is for one person on the free plugin and for the whole team with Dox POS Pro.
+
 = 0.77.1 =
 * Improved: while the code to connect the phone app is being made, the window shows a light animation instead of a line of text, and the window keeps its size from the moment it opens. On a phone it opens at the first step.
 * Improved: the Pro tab in the settings opens with the Dox POS Pro logo and a few examples of what it adds.
