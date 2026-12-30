@@ -55,6 +55,8 @@
 	let hasta = 0; // cuándo caduca el que se ve; 0 si no hay ninguno
 	let falta = false; // caducó fuera de la vista: al volver se hace otro
 	let pidio = false; // esta ventana pidió algún código: hay que anularlo
+	let cambio = Promise.resolve(); // el cambio de titular que se está guardando: nadie pregunta por los teléfonos hasta que acabe
+	let consulta = 0; // la última pregunta por los teléfonos: las respuestas anteriores se descartan
 	let tienda = ""; // la del paso 1
 	let cola = Promise.resolve(); // de una en una: un código nuevo anula el anterior, el orden importa
 	let vigia = null; // avisa de que la ventana se cerró
@@ -140,7 +142,10 @@
 	// Al volver a la vista: si el código caducó mientras tanto (o el equipo durmió), otro.
 	function repasar() {
 		if (!aLaVista()) return;
-		if (falta) pintarCodigo();
+		if (falta && sabe) {
+			renovadas++; // cuenta como una renovación
+			pintarQR(true);
+		}
 		else if (hasta && Date.now() >= hasta) vencido();
 	}
 
@@ -167,16 +172,24 @@
 
 	async function pedirQR(n) {
 		if (n !== pedido || !abierta()) return;
+		if (!aLaVista()) { // se escondió mientras esperaba su turno
+			falta = true;
+			return;
+		}
 		const desde = Date.now(); // la vida del código se cuenta desde que se pide, no desde que llega
 		pidio = true;
 		try {
 			const r = await pedir();
 			if (n !== pedido || !abierta()) return;
-			$("#aq-code").innerHTML = '<div class="aq-qr">' + svg(r.qr) + "</div>";
-			quien(fraseQR(r.user));
 			// Se renueva un poco antes de caducar, para que nunca se escanee uno vencido.
 			hasta = desde + (r.expires_in - 10) * 1000;
-			timer = setTimeout(vencido, Math.max(0, hasta - Date.now()));
+			if (Date.now() >= hasta) { // tardó tanto que llegó vencido
+				vencido();
+				return;
+			}
+			$("#aq-code").innerHTML = '<div class="aq-qr">' + svg(r.qr) + "</div>";
+			quien(fraseQR(r.user));
+			timer = setTimeout(vencido, hasta - Date.now());
 		} catch (e) {
 			if (n !== pedido || !abierta()) return;
 			fallo(e.message);
@@ -188,6 +201,7 @@
 		if (AVISO.pin || direccion || !abierta()) return;
 		if (ESTE && !otro) verOtro(true);
 		if (paso === 2) {
+			soltar(); // el de la persona anterior
 			pintarQR(false, fn);
 			return;
 		}
@@ -221,7 +235,7 @@
 
 	// El botón que se tocó puede haberse escondido: el foco se queda en el paso que se ve.
 	function enfocarPaso() {
-		const b = $("#modal-card").querySelector(".aq-pasos [aria-current]");
+		const b = $(".aq-pasos [aria-current]") || $("#m-no");
 		if (b) b.focus();
 	}
 
@@ -230,12 +244,12 @@
 		if (!conCodigo()) return;
 		clearTimeout(timer);
 		hasta = 0;
-		if (!aLaVista()) {
-			falta = true;
-			$("#aq-code").innerHTML = silueta();
-			return;
-		}
 		if (renovadas < RENOVACIONES) {
+			if (!aLaVista()) {
+				falta = true;
+				$("#aq-code").innerHTML = silueta();
+				return;
+			}
 			renovadas++;
 			pintarQR(true);
 			return;
@@ -261,11 +275,16 @@
 	async function pintarTelefonos(primera) {
 		const box = $("#aq-tels");
 		if (!box) return;
+		const n = ++consulta;
+		const vieja = () => n !== consulta || box !== $("#aq-tels") || !abierta();
+		primera = primera || !sabe; // si deja atrás a la que abría la ventana, hace su trabajo
+		await cambio;
+		if (vieja()) return;
 		let r;
 		try {
 			r = await api("app/devices");
 		} catch (e) {
-			if (box !== $("#aq-tels") || !abierta()) return; // se cerró, o ya es otra ventana
+			if (vieja()) return; // se cerró, o ya es otra ventana
 			if (!primera) {
 				toast(e.message); // la lista que había sigue ahí
 				return;
@@ -277,7 +296,8 @@
 			fallo(e.message); // sin saber de quién es la caja no se hace ningún código
 			return;
 		}
-		if (box !== $("#aq-tels") || !abierta()) return;
+		if (vieja()) return;
+		AVISO.pin = !!r.pin;
 		if (primera) {
 			sabe = true;
 			mal = false;
@@ -336,8 +356,12 @@
 	// "Quién usa la app": sin nadie elegido, el código es el de quien administra.
 	function pintarTitular(r) {
 		const gente = r.choices || [];
-		if (!gente.length || $("#aq-titular")) return;
-		const actual = (r.holder && r.holder.id) || 0;
+		if (!gente.length) return;
+		const actual = (r.holder && gente.some((p) => p.id === r.holder.id) && r.holder.id) || 0;
+		if ($("#aq-titular")) {
+			$("#aq-titular").value = actual || ""; // siempre el mismo del código
+			return;
+		}
 		const opts = gente.map((p) => '<option value="' + p.id + '"' + (p.id === actual ? " selected" : "") + ">" + esc(p.name) + "</option>").join("");
 		$("#aq-sel").innerHTML = campoTitular(actual, opts);
 		if (r.team) $("#aq-plan").innerHTML = tarjetaPro([(r.holder && r.holder.name) || ""].concat(gente.filter((p) => p.id !== actual).map((p) => p.name)));
@@ -347,13 +371,10 @@
 			soltar(); // el código que se veía es de la otra persona
 			sabe = false;
 			quien("");
-			try {
-				const q = await post("app/holder", { user: parseInt(sel.value, 10) });
-				toast(sprintf(__("Done. %s now uses the app.", "dox-pos"), q.holder.name));
-			} catch (e) {
-				toast(e.message);
-			}
-			if (!abierta()) return;
+			const user = parseInt(sel.value, 10);
+			cambio = cambio.then(() => post("app/holder", { user })).then((q) => toast(sprintf(__("Done. %s now uses the app.", "dox-pos"), q.holder.name)), (e) => toast(e.message));
+			await cambio;
+			if (sel !== $("#aq-titular") || !abierta()) return; // la ventana de ahora ya esperó a este cambio
 			sel.dataset.viejo = "1"; // se pinta otra vez con lo que quedó guardado, sin quitarlo antes para que nada salte
 			pintarTelefonos(true);
 		};
@@ -483,14 +504,18 @@
 				const b = $("#aq-copia small");
 				const listo = () => { b.textContent = __("Copied", "dox-pos"); };
 				// Sin permiso para copiar: queda seleccionada para copiarla a mano.
-				const aMano = () => window.getSelection().selectAllChildren($("#aq-copia b"));
+				const aMano = () => {
+					b.textContent = __("Copy", "dox-pos");
+					window.getSelection().selectAllChildren($("#aq-copia b"));
+				};
 				if (navigator.clipboard) navigator.clipboard.writeText(AVISO.site).then(listo, aMano);
 				else aMano();
 			};
 			const deOtro = (si) => {
 				verOtro(si);
 				enfocarPaso();
-				if (si) pintarCodigo();
+				if (si && mal) reintentar();
+				else if (si) pintarCodigo();
 				else soltar();
 			};
 			$("#aq-otro-tel").onclick = () => deOtro(true);
