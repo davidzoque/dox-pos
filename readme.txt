@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 0.77.3
+Stable tag: 0.78.0
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -138,6 +138,13 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 == Changelog ==
 
+= 0.78.0 =
+* New: the first time you open the register, a window tells you there is a free Dox POS app for iPhone and Android. It shows once per person, only to those who can connect it, and never on a register with a PIN.
+* New: the "Use it on your phone" window now has two steps, Download and Connect. The first one shows a code you read with your phone's camera to get the app, from the App Store or from Google Play.
+* New: if you open the register on the phone itself, the window gives you the link to its store and your store's address, ready to copy into the app.
+* Improved: the phone button at the top now says "App".
+* Fixed: the code to connect a phone is never shown after it expires, goes away as soon as you choose another person and is not made while it is out of view.
+
 = 0.77.3 =
 * Improved: the "Use it on your phone" window has a new design. The code is on one side, and who uses the app and the connected phones on the other, so it fits without scrolling. On a small screen they become two tabs.
 * New: on stores without Dox POS Pro, that window shows the administrator what the whole team gets with it, with a button to see the plans.
@@ -166,9 +173,5 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 * Fixed: a unit written off on the web register is not taken out twice if the connection drops and you try again.
 * Fixed: the note of a return to store credit shows the phone number the credit went to.
 * Fixed: if a sale, a refund or cash taken out comes in while the drawer is being counted, closing asks to count again instead of saving a difference that does not exist.
-
-= 0.76.1 =
-* New: if your store has two or more languages in Polylang, Sell asks which language to write to the customer in. The emails sent from the register, the shipping notice and the WhatsApp message for that order go out in it.
-* Fix: the shipping notice and the WhatsApp message now use the language of the order when the store keeps it.
 
 Full changelog: https://help.doxstudio.com/dox-pos-changelog/

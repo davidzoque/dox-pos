@@ -1,9 +1,13 @@
 /**
  * "Úsala en tu teléfono": todo lo de la app de Dox POS vive en esta ventana, no en los ajustes.
  *
+ * - Dos pasos a la izquierda: bajar la app (un QR que se lee con la cámara y las insignias) y conectarla. Se abre
+ *   en el primero si no hay teléfonos conectados. En el navegador de un teléfono no hay QR que valga, porque está
+ *   en la misma pantalla: sale el botón de su tienda y la dirección para escribirla en la app.
+ * - La invitación: una ventana al abrir la caja, una vez por persona (AVISO.invite; se apunta en POST /notices/app).
  * - El QR que conecta un teléfono. El código lo crea el servidor (POST /app/code), vale una vez y
  *   caduca a los 2 minutos: la ventana lo renueva sola dos veces y luego pide un toque, y al cerrarla
- *   se anula (DELETE /app/code). Se dibuja aquí mismo con qrcode-generator; no se manda a ningún sitio.
+ *   se anula (DELETE /app/code). Con el código fuera de la vista (otro paso, otra pestaña) no se hace ninguno. Se dibuja aquí mismo con qrcode-generator; no se manda a ningún sitio.
  * - Si la caja pide PIN no hay códigos: el QR lleva solo la dirección de la tienda.
  * - "Quién usa la app": una persona por tienda. Lo ve y lo cambia solo un administrador, y el código que se
  *   enseña es el de esa persona.
@@ -30,22 +34,36 @@
 	// El último campo controla si cada tienda ya está publicada (antes de aprobarla, el enlace da página no encontrada).
 	const TIENDAS = [
 		["App Store", "https://apps.apple.com/app/id6851744344", "app-store", "svg", 120, 40, true],
-		["Google Play", "https://play.google.com/store/apps/details?id=com.doxstudio.doxpos", "google-play", "png", 646, 250, false],
+		["Google Play", "https://play.google.com/store/apps/details?id=com.doxstudio.doxpos", "google-play", "png", 646, 250, true],
 	];
 	const TELEFONO = '<svg class="aq-tel" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>';
+	// El teléfono en el que está abierta la caja, si lo es. Una tableta cuenta como caja: la app va en otro aparato.
+	const ESTE = /iPhone|iPod/.test(navigator.userAgent) ? "app-store" : /Android.+Mobile/.test(navigator.userAgent) ? "google-play" : "";
+	const FLECHA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
+	const BOLSA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8h12l1 12H5L6 8Z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>';
+	let paso = 1; // 1: bajar la app; 2: conectarla
+	let otro = false; // en un teléfono, el código solo se hace si van a conectar otro
+	let sabe = false; // ya contestó app/devices: se sabe qué QR toca
+	let mal = false; // app/devices falló: al volver al paso 2 se pregunta otra vez
+	let direccion = ""; // caja con PIN: el QR de la dirección
 	let timer = 0;
-	const pedirSuyo = () => post("app/code", {});
+	let espero = 0; // para quién es el código: si otra caja cambió de titular, el servidor dice que no en vez de dar el de otra persona
+	const pedirSuyo = () => post("app/code", { user: espero });
 	let pedir = pedirSuyo; // de dónde sale el código; un añadido puede pedirlo a otra ruta
 	let pedido = 0; // número de la última petición de código: las respuestas anteriores se descartan
 	let renovadas = 0;
+	let hasta = 0; // cuándo caduca el que se ve; 0 si no hay ninguno
+	let falta = false; // caducó fuera de la vista: al volver se hace otro
+	let pidio = false; // esta ventana pidió algún código: hay que anularlo
+	let tienda = ""; // la del paso 1
 	let cola = Promise.resolve(); // de una en una: un código nuevo anula el anterior, el orden importa
 	let vigia = null; // avisa de que la ventana se cerró
 
-	function svg(text) {
+	function svg(text, alt) {
 		const qr = window.qrcode(0, "M");
 		qr.addData(text);
 		qr.make();
-		return qr.createSvgTag({ cellSize: 6, margin: 24, scalable: true, alt: __("QR code to connect the app", "dox-pos") });
+		return qr.createSvgTag({ cellSize: 6, margin: 24, scalable: true, alt: alt || __("QR code to connect the app", "dox-pos") });
 	}
 
 	/* Mientras llega el código: la silueta de un QR. Las tres esquinas van donde irán las de verdad y las
@@ -97,42 +115,126 @@
 
 	function cerrada() {
 		if (abierta()) return;
-		clearTimeout(timer);
-		pedido++;
+		soltar();
 		if (vigia) vigia.disconnect();
 		vigia = null;
-		cola = cola.then(anular);
+	}
+
+	// Quita el código de la pantalla y lo anula: ni se renueva ni vale lo que esté en camino.
+	function soltar() {
+		clearTimeout(timer);
+		pedido++;
+		hasta = 0;
+		falta = false;
+		if (abierta()) $("#aq-code").innerHTML = silueta();
+		if (pidio) cola = cola.then(anular);
+		pidio = false;
+	}
+
+	// Solo se hacen códigos con el segundo paso a la vista.
+	const conCodigo = () => abierta() && paso === 2 && (!ESTE || otro);
+
+	// Y además a la vista: en una pantalla angosta puede estar puesta la pestaña de los teléfonos.
+	const aLaVista = () => conCodigo() && !document.hidden && $("#aq-code").getClientRects().length > 0;
+
+	// Al volver a la vista: si el código caducó mientras tanto (o el equipo durmió), otro.
+	function repasar() {
+		if (!aLaVista()) return;
+		if (falta) pintarCodigo();
+		else if (hasta && Date.now() >= hasta) vencido();
+	}
+
+	function pintarCodigo() {
+		if (!sabe || !conCodigo()) return;
+		if (direccion) pintarDireccion(direccion);
+		else pintarQR();
 	}
 
 	function pintarQR(sola, fn) {
 		clearTimeout(timer);
 		if (fn) pedir = fn;
-		if (!abierta()) return;
+		if (AVISO.pin || direccion) return; // caja con PIN: solo la dirección
 		if (!sola) renovadas = 0;
+		hasta = 0;
 		const n = ++pedido;
+		falta = !aLaVista();
+		if (fn) quien("");
+		if (!conCodigo()) return;
 		$("#aq-code").innerHTML = silueta();
+		if (falta) return;
 		cola = cola.then(() => pedirQR(n));
 	}
 
 	async function pedirQR(n) {
 		if (n !== pedido || !abierta()) return;
+		const desde = Date.now(); // la vida del código se cuenta desde que se pide, no desde que llega
+		pidio = true;
 		try {
 			const r = await pedir();
 			if (n !== pedido || !abierta()) return;
 			$("#aq-code").innerHTML = '<div class="aq-qr">' + svg(r.qr) + "</div>";
 			quien(fraseQR(r.user));
 			// Se renueva un poco antes de caducar, para que nunca se escanee uno vencido.
-			timer = setTimeout(vencido, Math.max(30, r.expires_in - 10) * 1000);
+			hasta = desde + (r.expires_in - 10) * 1000;
+			timer = setTimeout(vencido, Math.max(0, hasta - Date.now()));
 		} catch (e) {
 			if (n !== pedido || !abierta()) return;
-			$("#aq-code").innerHTML = '<p class="login-err" role="alert">' + esc(e.message) + "</p>";
-			quien("");
+			fallo(e.message);
 		}
+	}
+
+	// Un añadido eligió de quién es el código: se enseña, aunque se estuviera en el paso de bajar la app.
+	function deQuien(fn) {
+		if (AVISO.pin || direccion || !abierta()) return;
+		if (ESTE && !otro) verOtro(true);
+		if (paso === 2) {
+			pintarQR(false, fn);
+			return;
+		}
+		pedir = fn;
+		quien("");
+		irA(2);
+	}
+
+	// En un teléfono: la dirección para este, o el código para conectar otro.
+	function verOtro(si) {
+		otro = si;
+		$("#modal-card .aq-este").hidden = si;
+		$("#modal-card .aq-otro").hidden = !si;
+	}
+
+	function fallo(texto) {
+		$("#aq-code").innerHTML = '<div class="aq-fallo"><p class="login-err" role="alert">' + esc(texto) + '</p><button type="button" class="mini" id="aq-otra-vez">' + esc(__("Retry", "dox-pos")) + "</button></div>";
+		quien("");
+		$("#aq-otra-vez").onclick = () => {
+			enfocarPaso();
+			reintentar();
+		};
+	}
+
+	function reintentar() {
+		$("#aq-code").innerHTML = silueta();
+		const t = $("#aq-titular");
+		if (t) t.dataset.viejo = "1"; // puede haber cambiado en otra caja
+		pintarTelefonos(true);
+	}
+
+	// El botón que se tocó puede haberse escondido: el foco se queda en el paso que se ve.
+	function enfocarPaso() {
+		const b = $("#modal-card").querySelector(".aq-pasos [aria-current]");
+		if (b) b.focus();
 	}
 
 	// Una ventana olvidada no debe estar enseñando códigos toda la tarde.
 	function vencido() {
-		if (!abierta()) return;
+		if (!conCodigo()) return;
+		clearTimeout(timer);
+		hasta = 0;
+		if (!aLaVista()) {
+			falta = true;
+			$("#aq-code").innerHTML = silueta();
+			return;
+		}
 		if (renovadas < RENOVACIONES) {
 			renovadas++;
 			pintarQR(true);
@@ -140,13 +242,17 @@
 		}
 		$("#aq-code").innerHTML = '<button type="button" class="go" id="aq-otro">' + esc(__("Show a new code", "dox-pos")) + "</button>";
 		quien("");
-		$("#aq-otro").onclick = () => pintarQR();
+		$("#aq-otro").onclick = () => {
+			enfocarPaso();
+			pintarQR();
+		};
 	}
 
 	// Caja con PIN: es compartida, así que aquí no se crea ningún código ni se pide ninguna contraseña.
 	function pintarDireccion(texto) {
 		clearTimeout(timer);
 		pedido++;
+		falta = false;
 		$("#aq-code").innerHTML = '<div class="aq-qr">' + svg(texto) + "</div>";
 		quien(frasePIN());
 	}
@@ -159,19 +265,28 @@
 		try {
 			r = await api("app/devices");
 		} catch (e) {
+			if (box !== $("#aq-tels") || !abierta()) return; // se cerró, o ya es otra ventana
+			if (!primera) {
+				toast(e.message); // la lista que había sigue ahí
+				return;
+			}
 			box.innerHTML = "";
 			$("#aq-sel").className = "";
 			if ($("#aq-sel .aq-espera, #aq-titular[data-viejo]")) $("#aq-sel").innerHTML = "";
-			if (primera) pintarQR(); // Si la caja pide PIN, el servidor dirá que no.
+			mal = true;
+			fallo(e.message); // sin saber de quién es la caja no se hace ningún código
 			return;
 		}
-		if (!$("#aq-tels")) return;
+		if (box !== $("#aq-tels") || !abierta()) return;
 		if (primera) {
-			if (r.pin) pintarDireccion(r.address);
-			else pintarQR();
+			sabe = true;
+			mal = false;
+			direccion = r.pin ? r.address : "";
+			espero = ((r.choices || []).length && r.holder && r.holder.id) || r.me;
+			pintarCodigo();
 		}
 		const mas = D.appWindow || {};
-		const ctx = { r, sel: $("#aq-sel"), fila, desconectar, pintarQR: (fn) => pintarQR(false, fn), repintar: () => pintarTelefonos() };
+		const ctx = { r, sel: $("#aq-sel"), fila, desconectar, pintarQR: deQuien, repintar: () => pintarTelefonos() };
 		if ($("#aq-sel .aq-espera, #aq-titular[data-viejo]")) $("#aq-sel").innerHTML = ""; // el hueco cumplió: aquí va lo de verdad, o nada
 		if (mas.before) mas.before(box, ctx);
 		pintarTitular(r);
@@ -229,6 +344,9 @@
 		$("#aq-titular").onchange = async (ev) => {
 			const sel = ev.target;
 			sel.disabled = true;
+			soltar(); // el código que se veía es de la otra persona
+			sabe = false;
+			quien("");
 			try {
 				const q = await post("app/holder", { user: parseInt(sel.value, 10) });
 				toast(sprintf(__("Done. %s now uses the app.", "dox-pos"), q.holder.name));
@@ -264,23 +382,84 @@
 		});
 	}
 
+	const insignia = (t) => '<a href="' + t[1] + '" target="_blank" rel="noopener"><img class="' + t[2] + "-" + AVISO.lang + '" src="' + esc(AVISO.badges + t[2] + "-" + AVISO.lang + "." + t[3]) + '" width="' + t[4] + '" height="' + t[5] + '" alt="' + t[0] + '"></a>';
+
+	// Paso 1: bajar la app. En el computador, un QR para la cámara; en un teléfono, el botón de su tienda.
+	function pasoBajar(activas) {
+		const guia = '<p class="aq-guia">' + esc(__("Download the free app on your phone", "dox-pos")) + "</p>";
+		const seguir = '<button type="button" class="aq-sigue" data-paso="2">' + esc(__("I already have the app", "dox-pos")) + FLECHA + "</button>";
+		if (ESTE) return guia + '<div class="aq-tiendas">' + activas.filter((t) => t[2] === ESTE).map(insignia).join("") + "</div>" + seguir;
+		return guia +
+			'<div class="aq-marca" role="group" aria-label="' + esc(__("Your phone", "dox-pos")) + '">' + activas.map((t, i) => '<button type="button" data-tienda="' + t[2] + '" aria-pressed="' + !i + '">' + (t[2] === "app-store" ? "iPhone" : "Android") + "</button>").join("") + "</div>" +
+			'<div id="aq-baja" class="aq-code"></div>' +
+			'<p class="aq-nota">' + esc(__("Open the camera on your phone and point it at this code.", "dox-pos")) + "</p>" + seguir;
+	}
+
+	// Paso 2: conectarla. En un teléfono, la dirección para escribirla; el código queda para conectar otro.
+	function pasoConectar() {
+		const codigo = '<p class="aq-guia">' + esc(__("Open Dox POS on your phone, tap the scan button and point it at this code", "dox-pos")) + "</p>" +
+			'<div id="aq-code" class="aq-code">' + silueta() + "</div>" +
+			'<p class="aq-nota" id="aq-quien">' + esc(AVISO.pin ? frasePIN() : fraseQR(AVISO.name || "")) + "</p>";
+		if (!ESTE) return codigo;
+		return '<div class="aq-este"><p class="aq-guia">' + esc(__("Copy your store address, open Dox POS, tap “Enter my store address” and paste it", "dox-pos")) + "</p>" +
+			'<button type="button" class="aq-copia" id="aq-copia"><b>' + esc(AVISO.site) + "</b><small>" + esc(__("Copy", "dox-pos")) + "</small></button>" +
+			'<button type="button" class="aq-sigue" id="aq-otro-tel">' + esc(__("Connect a different phone", "dox-pos")) + "</button></div>" +
+			'<div class="aq-otro" hidden>' + codigo + '<button type="button" class="aq-sigue" id="aq-este-tel">' + esc(__("Connect this phone", "dox-pos")) + "</button></div>";
+	}
+
+	function pintarBaja(id) {
+		const t = TIENDAS.find((x) => x[2] === id);
+		tienda = id;
+		// translators: %s: App Store or Google Play.
+		const alt = sprintf(__("QR code to download the app from %s", "dox-pos"), t[0]);
+		$("#aq-baja").innerHTML = '<div class="aq-qr">' + svg(t[1], alt) + "</div>";
+		$("#modal-card").querySelectorAll("[data-tienda]").forEach((o) => o.setAttribute("aria-pressed", String(o.dataset.tienda === id)));
+	}
+
+	function irA(n) {
+		if (n === paso && n === 2 && hasta) return; // ya está a la vista: tocarlo otra vez no cambia el código que alguien escanea
+		paso = n;
+		const card = $("#modal-card");
+		card.querySelectorAll(".aq-pasos button").forEach((o) => {
+			if (+o.dataset.paso === n) o.setAttribute("aria-current", "step");
+			else o.removeAttribute("aria-current");
+		});
+		card.querySelectorAll(".aq-paso").forEach((o) => { o.hidden = +o.dataset.n !== n; });
+		if (n === 2) {
+			if (mal) reintentar();
+			else pintarCodigo();
+			return;
+		}
+		soltar(); // al volver se hace otro
+	}
+
 	function abrir() {
+		if (AVISO.invite) vista(); // ya la encontró: no hace falta invitar
 		pedir = pedirSuyo;
+		paso = 1;
+		hasta = 0;
+		falta = false;
+		pidio = false;
+		espero = 0;
+		otro = false;
+		sabe = false;
+		mal = false;
+		direccion = "";
 		const activas = TIENDAS.filter((t) => t[6]);
 		// Dos zonas: el código a un lado y la gente al otro. En pantallas angostas la segunda pasa a otra pestaña.
 		modal(
 			'<div class="aq-top"><h3>' + esc(__("Use it on your phone", "dox-pos")) + '</h3><button type="button" class="aq-x" id="m-no" aria-label="' + esc(__("Close", "dox-pos")) + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>' +
-			'<div class="seg aq-seg"><button type="button" data-aq="code" aria-pressed="true">' + esc(__("Connect", "dox-pos")) + '</button><button type="button" data-aq="team" aria-pressed="false">' + esc(AVISO.pro ? __("Team", "dox-pos") : __("Phones", "dox-pos")) + "</button></div>" +
+			'<div class="seg aq-seg"><button type="button" data-aq="code" aria-pressed="true">' + esc(__("The app", "dox-pos")) + '</button><button type="button" data-aq="team" aria-pressed="false">' + esc(AVISO.pro ? __("Team", "dox-pos") : __("Phones", "dox-pos")) + "</button></div>" +
 			'<div class="aq-lado">' +
-			'<p class="aq-guia">' + esc(__("Install the app, open it and tap Scan the code.", "dox-pos")) + "</p>" +
-			'<div id="aq-code" class="aq-code">' + silueta() + "</div>" +
-			'<p class="aq-nota" id="aq-quien">' + esc(AVISO.pin ? frasePIN() : fraseQR(AVISO.name || "")) + "</p>" +
-			(activas.length ? '<div class="aq-tiendas">' + activas.map((t) => '<a href="' + t[1] + '" target="_blank" rel="noopener"><img class="' + t[2] + "-" + AVISO.lang + '" src="' + esc(AVISO.badges + t[2] + "-" + AVISO.lang + "." + t[3]) + '" width="' + t[4] + '" height="' + t[5] + '" alt="' + t[0] + '"></a>').join("") + "</div>" : "") +
+			'<div class="aq-pasos"><button type="button" data-paso="1"><i aria-hidden="true">1</i>' + esc(__("Download", "dox-pos")) + '</button><button type="button" data-paso="2"><i aria-hidden="true">2</i>' + esc(__("Connect", "dox-pos")) + "</button></div>" +
+			'<div class="aq-paso" data-n="1">' + pasoBajar(activas) + "</div>" +
+			'<div class="aq-paso" data-n="2" hidden>' + pasoConectar() + "</div>" +
+			(ESTE ? "" : '<div class="aq-tiendas">' + activas.map(insignia).join("") + "</div>") + // en los dos pasos: con un teléfono ya conectado se abre en el segundo
 			"</div>" +
 			'<div id="aq-sel"' + (!AVISO.choose && !AVISO.pin && (D.appWindow || {}).after ? ' class="aq-reserva"' : "") + ">" + (AVISO.choose ? campoTitular(AVISO.holder, AVISO.holder ? "<option>" + esc(AVISO.holder) + "</option>" : "", true) : "") + "</div>" +
 			'<div class="aq-gente"><div id="aq-plan">' + tarjetaPro([AVISO.holder || ""]) + "</div>" +
 			'<div id="aq-tels" class="aq-tels">' + huecoTelefonos() + "</div>" +
-			'<p class="mp aq-dir">' + esc(sprintf(__("Already on the phone? Open the app and type the address of your shop: %s", "dox-pos"), location.host)) + "</p></div>",
+			(ESTE ? "" : '<p class="mp aq-dir">' + esc(sprintf(__("Already on the phone? Open the app and type the address of your shop: %s", "dox-pos"), AVISO.site)) + "</p>") + "</div>",
 			"aq"
 		);
 		const card = $("#modal-card");
@@ -289,9 +468,40 @@
 			b.onclick = () => {
 				card.dataset.aq = b.dataset.aq;
 				card.querySelectorAll(".aq-seg button").forEach((o) => o.setAttribute("aria-pressed", String(o === b)));
+				repasar();
 			};
 		});
+		card.querySelectorAll("button[data-paso]").forEach((b) => {
+			b.onclick = () => {
+				irA(+b.dataset.paso);
+				enfocarPaso();
+			};
+		});
+		card.querySelectorAll("[data-tienda]").forEach((b) => { b.onclick = () => pintarBaja(b.dataset.tienda); });
+		if (ESTE) {
+			$("#aq-copia").onclick = () => {
+				const b = $("#aq-copia small");
+				const listo = () => { b.textContent = __("Copied", "dox-pos"); };
+				// Sin permiso para copiar: queda seleccionada para copiarla a mano.
+				const aMano = () => window.getSelection().selectAllChildren($("#aq-copia b"));
+				if (navigator.clipboard) navigator.clipboard.writeText(AVISO.site).then(listo, aMano);
+				else aMano();
+			};
+			const deOtro = (si) => {
+				verOtro(si);
+				enfocarPaso();
+				if (si) pintarCodigo();
+				else soltar();
+			};
+			$("#aq-otro-tel").onclick = () => deOtro(true);
+			$("#aq-este-tel").onclick = () => deOtro(false);
+		} else pintarBaja((activas.find((t) => t[2] === tienda) || activas[0])[2]);
 		$("#m-no").onclick = () => cerrarModal();
+		if (AVISO.no) { // no puede conectar: sin pasos, el servidor dice por qué donde iría el código
+			card.querySelectorAll(".aq-pasos, .aq-lado > .aq-tiendas, .aq-lado .aq-guia, .aq-dir, #aq-este-tel").forEach((o) => o.remove());
+			if (ESTE) verOtro(true);
+		}
+		irA(AVISO.phones || AVISO.no ? 2 : 1);
 		$("#modal-card").scrollTop = 0; // siempre se abre desde arriba
 		if (vigia) vigia.disconnect();
 		vigia = new MutationObserver(cerrada);
@@ -300,6 +510,38 @@
 		pintarTelefonos(true);
 	}
 
+	// La invitación: una vez por persona, al abrir la caja. Con verla basta: no vuelve a salir sola.
+	let tocada = false; // ya empezaron a trabajar: no se les pone una ventana delante
+	function vista() {
+		AVISO.invite = false;
+		post("notices/app", {}).catch(() => {}); // sin conexión sale otra vez, no pasa nada
+	}
+	const TOQUES = ["pointerdown", "keydown"];
+	const tocar = () => { tocada = true; };
+	function invitar() {
+		TOQUES.forEach((t) => document.removeEventListener(t, tocar, true));
+		const m = $("#modal");
+		if (tocada || !m || !m.hidden || document.hidden) return; // o hay otra ventana (una venta por recuperar): la próxima vez que se abra la caja
+		modal(
+			'<div class="ai-arte" aria-hidden="true"><div class="ai-tel"><span class="ai-isla"></span><div class="ai-aviso">' + BOLSA + "<span><b>" + esc(__("New sale", "dox-pos")) + "</b><small>" + esc(__("Just now", "dox-pos")) + "</small></span></div><i></i><i></i><i></i></div></div>" +
+			'<h3 id="ai-t" tabindex="-1">' + esc(__("Dox POS is now on your phone too", "dox-pos")) + "</h3>" +
+			'<p class="mp">' + esc(__("Download the free app for iPhone or Android to sell, check your orders and get an alert with every sale.", "dox-pos")) + "</p>" +
+			'<div class="mbtn"><button type="button" class="go" id="ai-si">' + esc(__("Get the app", "dox-pos")) + '</button><button type="button" class="go alt" id="m-no">' + esc(__("Not now", "dox-pos")) + "</button></div>" +
+			'<p class="mp ai-pie">' + esc(__("You can open this later with the App button, at the top right.", "dox-pos")) + "</p>",
+			"ai"
+		);
+		$("#ai-t").focus(); // en el título y no en un botón: el Enter de un lector de códigos no la cierra sin que la vean
+		vista();
+		$("#ai-si").onclick = abrir;
+		$("#m-no").onclick = () => cerrarModal();
+	}
+
 	const b = $("#app-qr");
 	if (b) b.addEventListener("click", abrir);
+	// La caja arranca en un script posterior (dox-pos-start): se espera a que termine para saber si abrió otra ventana.
+	if (b && AVISO.invite) {
+		TOQUES.forEach((t) => document.addEventListener(t, tocar, true));
+		setTimeout(invitar, 600);
+	}
+	document.addEventListener("visibilitychange", repasar);
 })();

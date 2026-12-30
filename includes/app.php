@@ -1730,7 +1730,7 @@ function dox_pos_rest_app_holder( WP_REST_Request $request ) {
  * Lo que la ventana del QR necesita saber al abrirse para guardar su sitio a cada cosa y no crecer cuando
  * llega la respuesta. Solo decide huecos: lo que se enseña y lo que se puede lo dice app/devices.
  *
- * @return array{choose:bool,holder:string,pin:bool,name:string,phones:int,pro:string,badges:string,lang:string}
+ * @return array{choose:bool,holder:string,pin:bool,name:string,phones:int,pro:string,badges:string,lang:string,site:string,invite:bool}
  */
 function dox_pos_app_window_hints() {
 	$me     = get_userdata( dox_pos_actor_id() );
@@ -1754,7 +1754,55 @@ function dox_pos_app_window_hints() {
 		'pro'    => $choose && ! dox_pos_pro_active() ? $plans : '', // A dónde lleva "Ver Dox POS Pro": solo a quien puede elegir y no lo tiene.
 		'badges' => DOX_POS_URL . 'assets/badges/',
 		'lang'   => $es ? 'es' : 'en', // Las insignias de las tiendas traen el texto dibujado.
+		'no'     => ! $pin && ( ! $me || ! dox_pos_app_can_connect_here( $me ) ), // No puede conectar: se le dice por qué antes de mandarlo a bajar la app.
+		'site'   => preg_replace( '#^https?://#i', '', untrailingslashit( home_url() ) ), // La dirección que se escribe en la app.
+		'invite' => ! $phones && ! $pin && $me && dox_pos_app_invite_due( $me ),
 	);
+}
+
+/**
+ * ¿Se le avisa a esta persona, al abrir la caja, de que hay app? Una sola vez, y solo a quien puede conectarla:
+ * a una cajera sin acceso el aviso la llevaría a un "no puedes". En una caja con PIN no sale (la mira otra gente).
+ *
+ * @param WP_User $user La persona.
+ * @return bool
+ */
+function dox_pos_app_invite_due( $user ) {
+	return ! get_user_meta( $user->ID, 'dox_pos_app_invite_closed', true ) && dox_pos_app_can_connect_here( $user );
+}
+
+// ¿Puede conectar un teléfono desde esta caja, el suyo o el de quien elija?
+function dox_pos_app_can_connect_here( $user ) {
+	if ( ! dox_pos_app_can_take( $user ) && ! dox_pos_app_can_choose() ) {
+		return false;
+	}
+	$status = dox_pos_app_status( $user );
+	return ! empty( $status['ok'] );
+}
+
+// Verla cuenta como cerrarla: una marca en el usuario, como el aviso de idiomas y monedas.
+add_action( 'dox_pos_rest_routes', 'dox_pos_app_invite_route', 5, 1 );
+function dox_pos_app_invite_route( $ns ) {
+	register_rest_route(
+		$ns,
+		'/notices/app',
+		array(
+			'methods'             => WP_REST_Server::CREATABLE,
+			'callback'            => 'dox_pos_rest_app_invite_close',
+			'permission_callback' => static function () {
+				return is_user_logged_in() && current_user_can( DOX_POS_CAP ); // También quien solo cobra en el Mostrador: solo marca su propio usuario.
+			},
+		)
+	);
+}
+
+function dox_pos_rest_app_invite_close() {
+	$me = dox_pos_actor_id();
+	if ( ! $me || dox_pos_app_shared_till() ) { // En una caja con PIN no sale: no hay nada que apuntar.
+		return new WP_Error( 'dox_pos_sin_permiso', __( 'Your user does not have access to the register.', 'dox-pos' ), array( 'status' => 403 ) );
+	}
+	update_user_meta( $me, 'dox_pos_app_invite_closed', 1 );
+	return rest_ensure_response( array( 'ok' => true ) );
 }
 
 function dox_pos_rest_app_devices() {

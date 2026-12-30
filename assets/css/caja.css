@@ -1162,6 +1162,7 @@ table.ped .lnk.items{white-space:normal}
 /* ---------- el engranaje: lo que se ajusta sin salir de la caja ---------- */
 .gear{appearance:none;border:0;background:none;color:var(--bar-ink);opacity:.85;width:36px;height:36px;margin-left:2px;border-radius:10px;
   display:grid;place-items:center;cursor:pointer;flex:none;transition:var(--press),opacity 150ms ease}
+.gear.phone{display:flex;align-items:center;justify-content:center;gap:6px;width:auto;min-width:36px;padding:0 9px;font:600 13px var(--ui);white-space:nowrap}
 .gear svg{width:19px;height:19px;transition:transform 320ms var(--out)}
 .gear[aria-expanded="true"]{opacity:1;background:color-mix(in srgb,currentColor 14%,transparent)}
 .gear[aria-expanded="true"] svg{transform:rotate(60deg)}
@@ -1181,6 +1182,7 @@ table.ped .lnk.items{white-space:normal}
   .user{flex:0 1 auto;min-width:0;max-width:52%}
   .user:has(~ .phone) .u-name,.user:has(~ .phone) .u-sep{display:none} /* Con el botón del teléfono el nombre no cabe: queda "a…". */
   .cajita,.gear{flex:none}
+  .gear.phone{margin-left:6px;padding:0 6px}
 }
 .gearmenu [role="menuitem"]{display:flex;align-items:center;gap:10px;width:100%;appearance:none;border:0;background:none;color:var(--ink);
   font:500 14px var(--ui);padding:0 10px;min-height:44px;border-radius:9px;cursor:pointer;text-decoration:none;text-align:left;transition:background-color 120ms ease}
@@ -1756,6 +1758,39 @@ textarea.corta{min-height:44px} /* La descripción corta: una línea bajo el pre
 .aq-tiendas .google-play-es{height:52px;margin:-6px 0}
 .aq-tiendas .google-play-en{height:59.5px;margin:-9.75px}
 @media (prefers-reduced-motion:reduce){.aq-qr svg,.aq-carga path[style]{animation:none}}
+/* Los dos pasos: bajar la app y conectarla. */
+.aq-pasos,.aq-marca{display:flex;gap:4px;padding:4px;border-radius:999px;background:color-mix(in srgb,#000 14%,transparent)}
+.aq-pasos button,.aq-marca button{appearance:none;border:0;background:none;color:inherit;display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:38px;padding:0 14px;border-radius:999px;font:600 14px var(--ui);cursor:pointer;transition:var(--press),background-color .2s ease}
+.aq-pasos i{display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:color-mix(in srgb,currentColor 16%,transparent);font:700 12px var(--ui)}
+.aq-pasos [aria-current],.aq-marca [aria-pressed="true"]{background:#fff;color:#26221F}
+.aq-marca{background:none;padding:0}
+.aq-marca button{min-height:38px;box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 35%,transparent)}
+.aq-marca button[aria-pressed="true"]{box-shadow:none}
+.aq-paso:not([hidden]),.aq-este:not([hidden]),.aq-otro:not([hidden]){display:flex;flex-direction:column;align-items:center;gap:14px;width:100%}
+.aq-sigue{appearance:none;border:0;background:none;color:inherit;display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:0 10px;font:600 14px var(--ui);text-decoration:underline;text-underline-offset:4px;cursor:pointer}
+.aq-sigue svg{width:16px;height:16px;flex:none}
+.aq-copia{appearance:none;border:0;display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:54px;padding:8px 16px;border-radius:14px;background:#fff;color:#26221F;font:600 16px var(--ui);text-align:left;cursor:pointer}
+.aq-copia b{min-width:0;overflow-wrap:anywhere;user-select:text}
+.aq-fallo{display:grid;justify-items:center;gap:4px;padding:12px}
+.aq-copia small{flex:none;font-size:13px;text-decoration:underline;text-underline-offset:3px}
+.aq-lado :is(button,a):focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.aq-lado :is([aria-current],[aria-pressed="true"],.aq-copia,.mini):focus-visible{outline-offset:-4px}
+/* La invitación a bajar la app, al abrir la caja. */
+.modal .card.ai{max-width:420px;padding:0 24px 22px;overflow:hidden auto;text-align:center}
+.ai-arte{flex:none;height:196px;margin:0 -24px 22px;display:flex;justify-content:center;overflow:hidden;background:radial-gradient(circle at 15% 0,color-mix(in srgb,#fff 24%,transparent),transparent 55%) var(--primary)}
+.ai-tel{width:210px;height:300px;margin-top:30px;padding:34px 12px 0;border:6px solid #1c1a19;border-bottom:0;border-radius:36px 36px 0 0;background:#f6f3f0;position:relative;box-shadow:0 24px 44px -16px rgba(0,0,0,.5)}
+.ai-isla{position:absolute;top:9px;left:50%;width:58px;height:15px;margin-left:-29px;border-radius:9px;background:#1c1a19}
+.ai-aviso{display:flex;align-items:center;gap:10px;margin:0 -34px 14px;padding:11px 14px;border-radius:16px;background:#fff;color:#26221F;text-align:left;box-shadow:0 10px 24px -8px rgba(0,0,0,.32);animation:ai-cae .5s var(--curve) .35s both}
+.ai-aviso svg{width:34px;height:34px;padding:7px;flex:none;border-radius:10px;background:#1c1a19;color:#fff}
+.ai-aviso span{display:flex;flex-direction:column}
+.ai-aviso b{font:600 15px/1.3 var(--ui)}
+.ai-aviso small{font-size:12.5px;color:#6b635d}
+.ai-tel>i{display:block;height:34px;margin-bottom:8px;border-radius:10px;background:#e8e2dc}
+@keyframes ai-cae{from{opacity:0;transform:translateY(-14px)}}
+.modal .card.ai h3{outline:0;text-wrap:balance}
+.modal .card.ai .mp{text-wrap:balance}
+.modal .card.ai .ai-pie{margin:14px 0 0;font-size:12.5px}
+@media (prefers-reduced-motion:reduce){.ai-aviso{animation:none}}
 .aq-tels h4{font-size:13px;margin:0 0 6px;color:var(--muted);font-weight:600}
 .aq-lista{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
 .aq-lista li{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}

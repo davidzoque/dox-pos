@@ -2,6 +2,13 @@
 
 Every version, newest first. The readme on WordPress.org shows only the recent ones.
 
+= 0.78.0 =
+* New: the first time you open the register, a window tells you there is a free Dox POS app for iPhone and Android. It shows once per person, only to those who can connect it, and never on a register with a PIN.
+* New: the "Use it on your phone" window now has two steps, Download and Connect. The first one shows a code you read with your phone's camera to get the app, from the App Store or from Google Play.
+* New: if you open the register on the phone itself, the window gives you the link to its store and your store's address, ready to copy into the app.
+* Improved: the phone button at the top now says "App".
+* Fixed: the code to connect a phone is never shown after it expires, goes away as soon as you choose another person and is not made while it is out of view.
+
 = 0.77.3 =
 * Improved: the "Use it on your phone" window has a new design. The code is on one side, and who uses the app and the connected phones on the other, so it fits without scrolling. On a small screen they become two tabs.
 * New: on stores without Dox POS Pro, that window shows the administrator what the whole team gets with it, with a button to see the plans.

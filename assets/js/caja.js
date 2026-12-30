@@ -3394,7 +3394,7 @@
 		_monModal = monActual(); // Abierto desde un pedido de otra moneda (enMoneda): sus importes siguen en ella.
 		card.innerHTML = html;
 		m.classList.remove("out");
-		focoAntes = document.activeElement;
+		if (m.hidden) focoAntes = document.activeElement; // si una ventana lleva a otra, el foco vuelve a donde estaba antes de la primera
 		m.hidden = false;
 		const f = card.querySelector("input") || card.querySelector("#m-no") || card.querySelector("button, a");
 		if (f) f.focus();
