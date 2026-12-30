@@ -3388,13 +3388,13 @@
 		modalReq++;
 		const m = $("#modal");
 		const card = $("#modal-card");
+		if (m.hidden || (m.classList.contains("out") && !m.contains(document.activeElement))) focoAntes = document.activeElement; // si una ventana lleva a otra, el foco vuelve a donde estaba antes de la primera
 		clearTimeout(modalTimer); // si uno se estaba cerrando, el nuevo no se lleva su escondida
 		responder(false); // si había una pregunta abierta, queda en "no"
 		card.className = "card" + (cls ? " " + cls : "");
 		_monModal = monActual(); // Abierto desde un pedido de otra moneda (enMoneda): sus importes siguen en ella.
 		card.innerHTML = html;
 		m.classList.remove("out");
-		if (m.hidden) focoAntes = document.activeElement; // si una ventana lleva a otra, el foco vuelve a donde estaba antes de la primera
 		m.hidden = false;
 		const f = card.querySelector("input") || card.querySelector("#m-no") || card.querySelector("button, a");
 		if (f) f.focus();

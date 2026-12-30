@@ -2019,6 +2019,7 @@ return array(
 		'Who served' => 'Quién atendió',
 		'Who signs in' => 'Quién entra',
 		'Who uses the app' => 'Quién usa la app',
+		'Who uses the app has changed. Tap Retry.' => 'Cambió la persona que usa la app. Toca Reintentar.',
 		'Why' => 'Por qué',
 		'Width' => 'Ancho',
 		'With 1, a 6-12 months size is offered only if there is a piece of 0-6, 6-12 or 12-18 months.' => 'Con 1, la talla 6-12 meses se ofrece solo si hay una prenda de 0-6, 6-12 o 12-18 meses.',

@@ -1761,7 +1761,7 @@ textarea.corta{min-height:44px} /* La descripción corta: una línea bajo el pre
 /* Los dos pasos: bajar la app y conectarla. */
 .aq-pasos,.aq-marca{display:flex;gap:4px;padding:4px;border-radius:999px;background:color-mix(in srgb,#000 14%,transparent)}
 .aq-pasos button,.aq-marca button{appearance:none;border:0;background:none;color:inherit;display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:38px;padding:0 14px;border-radius:999px;font:600 14px var(--ui);cursor:pointer;transition:var(--press),background-color .2s ease}
-.aq-pasos i{display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:color-mix(in srgb,currentColor 16%,transparent);font:700 12px var(--ui)}
+.aq-pasos i{display:grid;flex:none;place-items:center;width:20px;height:20px;border-radius:50%;background:color-mix(in srgb,currentColor 16%,transparent);font:700 12px var(--ui)}
 .aq-pasos [aria-current],.aq-marca [aria-pressed="true"]{background:#fff;color:#26221F}
 .aq-marca{background:none;padding:0}
 .aq-marca button{min-height:38px;box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 35%,transparent)}

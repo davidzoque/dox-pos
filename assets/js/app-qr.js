@@ -227,6 +227,7 @@
 	}
 
 	function reintentar() {
+		sabe = false; // hasta que conteste no se hace ningún código
 		$("#aq-code").innerHTML = silueta();
 		const t = $("#aq-titular");
 		if (t) t.dataset.viejo = "1"; // puede haber cambiado en otra caja
@@ -293,12 +294,20 @@
 			$("#aq-sel").className = "";
 			if ($("#aq-sel .aq-espera, #aq-titular[data-viejo]")) $("#aq-sel").innerHTML = "";
 			mal = true;
+			if (!conCodigo()) toast(e.message); // el sitio del código no se ve
 			fallo(e.message); // sin saber de quién es la caja no se hace ningún código
 			return;
 		}
 		if (vieja()) return;
 		AVISO.pin = !!r.pin;
+		if (AVISO.no && !r.no) { // le dieron acceso con la caja abierta: la ventana vuelve a tener sus pasos
+			AVISO.no = false;
+			abrir();
+			return;
+		}
 		if (primera) {
+			const suyo = AVISO.choose && r.holder && r.holder.name;
+			if (suyo) AVISO.holder = AVISO.name = suyo; // para la próxima vez que se abra
 			sabe = true;
 			mal = false;
 			direccion = r.pin ? r.address : "";
@@ -502,11 +511,12 @@
 		if (ESTE) {
 			$("#aq-copia").onclick = () => {
 				const b = $("#aq-copia small");
+				const dir = $("#aq-copia b");
 				const listo = () => { b.textContent = __("Copied", "dox-pos"); };
 				// Sin permiso para copiar: queda seleccionada para copiarla a mano.
 				const aMano = () => {
 					b.textContent = __("Copy", "dox-pos");
-					window.getSelection().selectAllChildren($("#aq-copia b"));
+					if (dir.isConnected) window.getSelection().selectAllChildren(dir);
 				};
 				if (navigator.clipboard) navigator.clipboard.writeText(AVISO.site).then(listo, aMano);
 				else aMano();
@@ -525,6 +535,7 @@
 		if (AVISO.no) { // no puede conectar: sin pasos, el servidor dice por qué donde iría el código
 			card.querySelectorAll(".aq-pasos, .aq-lado > .aq-tiendas, .aq-lado .aq-guia, .aq-dir, #aq-este-tel").forEach((o) => o.remove());
 			if (ESTE) verOtro(true);
+			quien("");
 		}
 		irA(AVISO.phones || AVISO.no ? 2 : 1);
 		$("#modal-card").scrollTop = 0; // siempre se abre desde arriba

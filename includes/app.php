@@ -1520,7 +1520,7 @@ function dox_pos_rest_app_code( WP_REST_Request $request ) {
 	}
 	// Quien nombra a alguien espera un código para esa persona: nunca se le da el de otra.
 	if ( $user && $uid && $uid !== $user->ID && ! isset( $GLOBALS['dox_pos_app_phone'] ) ) {
-		return dox_pos_app_access_error();
+		return new WP_Error( 'dox_pos_app_changed', __( 'Who uses the app has changed. Tap Retry.', 'dox-pos' ), array( 'status' => 409 ) );
 	}
 	$out = dox_pos_app_make_code( $user );
 	return is_wp_error( $out ) ? $out : rest_ensure_response( $out );
@@ -1730,7 +1730,7 @@ function dox_pos_rest_app_holder( WP_REST_Request $request ) {
  * Lo que la ventana del QR necesita saber al abrirse para guardar su sitio a cada cosa y no crecer cuando
  * llega la respuesta. Solo decide huecos: lo que se enseña y lo que se puede lo dice app/devices.
  *
- * @return array{choose:bool,holder:string,pin:bool,name:string,phones:int,pro:string,badges:string,lang:string,site:string,invite:bool}
+ * @return array{choose:bool,holder:string,pin:bool,name:string,phones:int,pro:string,badges:string,lang:string,site:string,no:bool,invite:bool}
  */
 function dox_pos_app_window_hints() {
 	$me     = get_userdata( dox_pos_actor_id() );
@@ -1864,6 +1864,7 @@ function dox_pos_rest_app_devices() {
 			'holder'  => $holder, // null: no le toca verlo.
 			'choices' => $people, // A quién se puede elegir; vacío si no puede.
 			'team'    => $people && ! dox_pos_pro_active(), // El aviso de que el equipo va con el Pro.
+			'no'      => ! $pin && ( ! $self || ! dox_pos_app_can_connect_here( $self ) ),
 			'pin'     => $pin, // La caja pide PIN: no se crean códigos y el QR lleva solo la dirección.
 			'address' => dox_pos_app_qr_text(),
 		)
