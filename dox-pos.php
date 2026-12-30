@@ -3,7 +3,7 @@
  * Plugin Name:       Dox POS for WooCommerce
  * Plugin URI:        https://doxstudio.com/dox-pos/
  * Description:       The register for a shop that sells on WhatsApp and Instagram: record sales, layaways and incoming stock from the frontend (/pos), without wp-admin, with orders, products, history, a stock ledger and Excel files. Every sale is a WooCommerce order, so stock goes down on its own. With Dox POS Pro, the business assistant.
- * Version:           0.78.0
+ * Version:           0.78.1
  * Requires at least: 6.5
  * Requires PHP:      8.0
  * Author:            Dox Studio
@@ -20,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'DOX_POS_VERSION', '0.78.0' );
+define( 'DOX_POS_VERSION', '0.78.1' );
 define( 'DOX_POS_FILE', __FILE__ );
 define( 'DOX_POS_PATH', plugin_dir_path( __FILE__ ) );
 define( 'DOX_POS_URL', plugin_dir_url( __FILE__ ) );
@@ -128,7 +128,22 @@ function dox_pos_declare_compat() {
  * @return string
  */
 function dox_pos_url() {
+	// Con los enlaces permanentes en "Simple" (o con index.php delante) la ruta /pos/ no existe: ahí la caja se abre por su variable.
+	// Con index.php escrito, como la API de WordPress: ni un plugin de idiomas ni una caché la confunden con la portada.
+	if ( ! dox_pos_has_path() ) {
+		return add_query_arg( 'dox_pos', 1, home_url( '/index.php' ) );
+	}
 	return home_url( '/' . dox_pos_slug() . '/' );
+}
+
+/**
+ * ¿Existe aquí la ruta /pos/? No con los enlaces permanentes en "Simple" ni con index.php delante.
+ *
+ * @return bool
+ */
+function dox_pos_has_path() {
+	$structure = (string) get_option( 'permalink_structure' );
+	return '' !== $structure && ! str_starts_with( ltrim( $structure, '/' ), 'index.php' );
 }
 
 register_activation_hook( DOX_POS_FILE, 'dox_pos_activate' );

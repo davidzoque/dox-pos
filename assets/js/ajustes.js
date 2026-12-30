@@ -291,7 +291,7 @@
 		$("#dp-preview-brand").textContent = $("#dp-name").value.trim() || cfg.siteName || "";
 		$("#dp-preview-screen").textContent = $("#dp-screen").value.trim() || defaults.screen || "";
 		const s = limpiarSlug($("#dp-slug").value).replace(/^-|-$/g, "") || defaults.slug || "";
-		$("#dp-preview-url").textContent = (cfg.homeHost || "") + "/" + s;
+		$("#dp-preview-url").textContent = cfg.posAt || (cfg.homeHost || "") + "/" + s;
 	}
 	$("#dp-logo-pick").addEventListener("click", () => {
 		if (!window.wp || !wp.media) return;
@@ -326,7 +326,7 @@
 		slugEstado.classList.add("wait");
 		st = setTimeout(async () => {
 			try {
-				const r = await fetch(cfg.rest + "settings/slug?slug=" + encodeURIComponent(v), { headers: { "X-WP-Nonce": cfg.nonce, "X-Dox-Admin": cfg.adminNonce || "" }, credentials: "same-origin" });
+				const r = await fetch(cfg.rest + "settings/slug" + (cfg.rest.includes("?") ? "&" : "?") + "slug=" + encodeURIComponent(v), { headers: { "X-WP-Nonce": cfg.nonce, "X-Dox-Admin": cfg.adminNonce || "" }, credentials: "same-origin" });
 				const j = await r.json();
 				if (limpiarSlug(slug.value).replace(/^-|-$/g, "") !== v) return; // ya escribió otra cosa
 				slugEstado.className = "dp-status " + (j.ok ? "ok" : "bad");

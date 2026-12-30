@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 0.78.0
+Stable tag: 0.78.1
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -138,6 +138,11 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 == Changelog ==
 
+= 0.78.1 =
+* Fixed: on stores whose permalinks are set to "Plain", or that have index.php in their addresses, the register opens and works: search, inventory, reports, the Excel downloads and signing in and out.
+* Fixed: on those same stores, the Dox POS phone app can connect.
+* Improved: the settings show the real address of the register on those stores.
+
 = 0.78.0 =
 * New: the first time you open the register, a window tells you there is a free Dox POS app for iPhone and Android. It shows once per person, only to those who can connect it, and never on a register with a PIN.
 * New: the "Use it on your phone" window now has two steps, Download and Connect. The first one shows a code you read with your phone's camera to get the app, from the App Store or from Google Play.
@@ -157,21 +162,5 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 * Improved: while the code to connect the phone app is being made, the window shows a light animation instead of a line of text, and the window keeps its size from the moment it opens. On a phone it opens at the first step.
 * Improved: the Pro tab in the settings opens with the Dox POS Pro logo and a few examples of what it adds.
 * Fixed: if the connection drops while changing who uses the app, the field no longer stays disabled.
-
-= 0.77.0 =
-* New: the register can connect to the Dox POS app for iPhone and Android. Open the register, tap the phone icon and scan the code, or type your store's address in the app. Each phone gets its own key, works with the permissions of its user and can be disconnected at any time. The app is for one person per store. To turn the connection off, add define( 'DOX_POS_APP_ENABLED', false ); to wp-config.php.
-* New: a phone connected with the app can work as a shared till: each cashier enters their own PIN, and what they do goes under their name. If the PIN is turned off, the phone stays locked.
-* New: sale alerts for the Dox POS phone app. When an order comes in, the phone gets a notification with the order total, never with customer details. Off until each person turns them on in the app.
-* Fix: if the connection drops while a store credit adjustment, a return or a cash count is being saved from the phone app, trying again no longer records it twice.
-* Fixed: saving a product without touching its units no longer turns on stock at 0 for sizes that did not track it, nor gives each color the whole shared total.
-* Fixed: saving a product keeps the main photo, the photos two colors share and the HTML of a description that ended in a blank line.
-* Fixed: the same new product sent twice at the same moment is created only once.
-* Security: someone with the Counter-only role can no longer record deposits, and someone who can only record sales no longer gets drafts in the inventory Excel.
-* Security: signing in to the register answers the same way for a wrong password and for an account without access to it.
-* Fixed: a sale that comes in while the till is being closed is always counted, either in that shift or in the next one.
-* Fixed: a sale without choosing the size of a product that has sizes, or with an impossible amount, is rejected with a clear message.
-* Fixed: a unit written off on the web register is not taken out twice if the connection drops and you try again.
-* Fixed: the note of a return to store credit shows the phone number the credit went to.
-* Fixed: if a sale, a refund or cash taken out comes in while the drawer is being counted, closing asks to count again instead of saving a difference that does not exist.
 
 Full changelog: https://help.doxstudio.com/dox-pos-changelog/

@@ -620,6 +620,7 @@ function dox_pos_no_cache() {
 	if ( ! defined( 'DONOTCACHEPAGE' ) ) {
 		define( 'DONOTCACHEPAGE', true );
 	}
+	do_action( 'litespeed_control_set_nocache', 'dox-pos' );
 	nocache_headers();
 	header( 'X-LiteSpeed-Cache-Control: no-cache' );
 	header( 'X-Robots-Tag: noindex, nofollow, noarchive' );
@@ -1025,6 +1026,7 @@ function dox_pos_js_config() {
 		'shipping_setup'  => dox_pos_can_manage_shipping(),               // ¿Pone los costos de envío desde la caja? (el engranaje: administradores y gerentes)
 		'settings_url'    => dox_pos_can_manage_shipping() ? admin_url( 'admin.php?page=dox-pos' ) : '', // "Todos los ajustes", en el mismo engranaje.
 		'url'             => dox_pos_url(),
+		'memory'          => home_url( '/' . dox_pos_slug() . '/' ),       // Con qué se guardan en el navegador la venta a medias y las pendientes: no cambia con el tipo de enlaces permanentes.
 		'today'           => wp_date( 'Y-m-d' ),                          // El día de la tienda, para los periodos.
 		'max_upload'      => (int) wp_max_upload_size(),
 		'max_px'          => (int) dox_pos_products_settings()['max_px'], // El lado mayor con el que se guardan las fotos: el teléfono ya las manda a esa medida.

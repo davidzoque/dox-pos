@@ -2163,6 +2163,7 @@ function dox_pos_admin_assets( $hook ) {
 			'home'       => $home,
 			'homeHost' => preg_replace( '#^https?://#', '', untrailingslashit( $home ) ),
 			'slug'     => dox_pos_slug(),
+			'posAt'    => dox_pos_has_path() ? '' : preg_replace( '#^https?://#', '', dox_pos_url() ), // Con enlaces simples la dirección no sale de la ruta escrita.
 			'carrierPresets' => dox_pos_carrier_presets(),
 			'defaults' => array(
 				'colors'  => dox_pos_default_colors(),
@@ -2240,6 +2241,7 @@ function dox_pos_settings_page() {
 	$cname    = function_exists( 'WC' ) && isset( WC()->countries->countries[ $country ] ) ? WC()->countries->countries[ $country ] : $country;
 	$zones    = class_exists( 'WC_Shipping_Zones' ) ? count( WC_Shipping_Zones::get_zones() ) : 0;
 	$host     = preg_replace( '#^https?://#', '', untrailingslashit( home_url( '/' ) ) );
+	$pos_at   = preg_replace( '#^https?://#', '', dox_pos_url() ); // La dirección de verdad, también con los enlaces permanentes en "Simple".
 	$products = dox_pos_products_settings();
 	$praw     = (array) get_option( 'dox_pos_products', array() ); // Lo guardado tal cual: vacío = automático.
 	$attrs    = dox_pos_attribute_taxonomies();
@@ -2286,7 +2288,7 @@ function dox_pos_settings_page() {
 					<a class="dp-help" href="<?php echo esc_url( dox_pos_help_url() ); ?>" target="_blank" rel="noopener"><?php echo wp_kses( dox_pos_icon( 'info' ), dox_pos_svg_tags() ); ?><span><?php esc_html_e( 'Help', 'dox-pos' ); ?></span></a>
 				</div>
 				<div class="dp-head-actions">
-					<a class="dp-btn dp-btn-ghost dp-urlchip" href="<?php echo esc_url( dox_pos_url() ); ?>" target="_blank" rel="noopener"><?php echo wp_kses( dox_pos_icon( 'external' ), dox_pos_svg_tags() ); ?><span><?php echo esc_html( $host . '/' . $slug ); ?></span></a>
+					<a class="dp-btn dp-btn-ghost dp-urlchip" href="<?php echo esc_url( dox_pos_url() ); ?>" target="_blank" rel="noopener"><?php echo wp_kses( dox_pos_icon( 'external' ), dox_pos_svg_tags() ); ?><span><?php echo esc_html( untrailingslashit( $pos_at ) ); ?></span></a>
 					<button type="button" class="dp-btn dp-btn-ghost dp-discard" id="dp-discard"><?php echo wp_kses( dox_pos_icon( 'undo' ), dox_pos_svg_tags() ); ?><?php esc_html_e( 'Discard', 'dox-pos' ); ?></button>
 					<button type="submit" form="dp-form" class="dp-btn dp-btn-primary" id="dp-save"><span class="dp-dot" aria-hidden="true"></span><span class="dp-save-text"><?php esc_html_e( 'Save changes', 'dox-pos' ); ?></span></button>
 				</div>
@@ -2436,7 +2438,7 @@ function dox_pos_settings_page() {
 						<div class="dp-callout">
 							<?php echo wp_kses( dox_pos_icon( 'link' ), dox_pos_svg_tags() ); ?>
 							<div>
-								<b><?php esc_html_e( 'Right now the register is at', 'dox-pos' ); ?> <a href="<?php echo esc_url( dox_pos_url() ); ?>" target="_blank" rel="noopener"><?php echo esc_html( $host . '/' . $slug . '/' ); ?></a></b>
+								<b><?php esc_html_e( 'Right now the register is at', 'dox-pos' ); ?> <a href="<?php echo esc_url( dox_pos_url() ); ?>" target="_blank" rel="noopener"><?php echo esc_html( $pos_at ); ?></a></b>
 								<span><?php esc_html_e( 'On a phone: open it in the browser and choose "Add to Home Screen". It looks like an app.', 'dox-pos' ); ?></span>
 							</div>
 						</div>
@@ -3136,7 +3138,7 @@ function dox_pos_settings_page() {
 					<span class="dp-live"><i aria-hidden="true"></i><?php esc_html_e( 'Live', 'dox-pos' ); ?></span>
 				</div>
 				<div class="dp-device" id="dp-preview" style="--ui:<?php echo esc_attr( ( dox_pos_fonts_on() ? '"' . $fonts['ui'] . '",' : '' ) . dox_pos_system_stack() ); ?>;--serif:<?php echo esc_attr( ( dox_pos_fonts_on() ? '"' . $fonts['serif'] . '",' : '' ) . dox_pos_local_font_stack() ); ?>">
-					<div class="dp-chrome"><span class="dp-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="dp-url" id="dp-preview-url"><?php echo esc_html( $host . '/' . $slug ); ?></span></div>
+					<div class="dp-chrome"><span class="dp-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="dp-url" id="dp-preview-url"><?php echo esc_html( untrailingslashit( $pos_at ) ); ?></span></div>
 
 					<div class="dp-mock" data-view="caja">
 						<div class="dp-bar">

@@ -169,7 +169,7 @@
 		const t = setTimeout(() => ctrl.abort(), 5000);
 		const extra = window.DoxPOS && typeof window.DoxPOS.cabeceras === "function" ? window.DoxPOS.cabeceras() : {};
 		try {
-			await fetch(cfg.rest + "ping", { credentials: "same-origin", cache: "no-store", signal: ctrl.signal, headers: Object.assign({ "X-WP-Nonce": cfg.nonce, Accept: "application/json" }, extra) });
+			await fetch(restUrl("ping"), { credentials: "same-origin", cache: "no-store", signal: ctrl.signal, headers: Object.assign({ "X-WP-Nonce": cfg.nonce, Accept: "application/json" }, extra) });
 			marcarRed(true);
 			return true;
 		} catch (e) {
@@ -186,6 +186,17 @@
 	}
 
 	// ---------- API ----------
+	// Con los enlaces permanentes en "Simple" la base ya trae su "?" (index.php?rest_route=..., index.php?dox_pos=1): lo que se le suma va con "&".
+	const addQuery = (base, tail) => base + (base.includes("?") ? tail.replace("?", "&") : tail);
+	// La dirección de una ruta de la API. Si la base trae parámetros (también el idioma, que lo ponen algunos plugins), la ruta va en su sitio y no detrás de ellos.
+	function restUrl(path) {
+		if (!cfg.rest.includes("?")) return cfg.rest + path;
+		const u = new URL(cfg.rest, location.href), cut = path.indexOf("?");
+		const route = cut < 0 ? path : path.slice(0, cut);
+		if (u.searchParams.has("rest_route")) u.searchParams.set("rest_route", u.searchParams.get("rest_route") + route);
+		else u.pathname += route;
+		return u.href + (cut < 0 ? "" : "&" + path.slice(cut + 1));
+	}
 	// Sin tope, una petición colgada dejaría la caja ocupada para siempre: las que no traen su propia señal de
 	// aborto (la búsqueda sí la trae) se cortan a los 40 segundos y cuentan como fallo de red (err.red).
 	async function api(path, opts) {
@@ -208,7 +219,7 @@
 		o.headers = Object.assign(baseH, extra, o.headers || {});
 		let r;
 		try {
-			r = await fetch(cfg.rest + path, o);
+			r = await fetch(restUrl(path), o);
 		} catch (e) {
 			if (e.name === "AbortError" && !(vencio && vencio())) throw e; // el aborto de quien lo pidió (la búsqueda) pasa tal cual
 			marcarRed(false);
@@ -2852,7 +2863,7 @@
 				if (!c || !c.token || !(c.exp * 1000 > Date.now())) return "";
 			} catch (e) { return ""; }
 		}
-		return (cfg.url || "") + ":" + (cfg.user_id || cfg.user || "");
+		return (cfg.memory || cfg.url || "") + ":" + (cfg.user_id || cfg.user || "");
 	};
 	const borrVentaKey = () => { const sc = memScope(); return sc ? "dox_pos_borrador_venta:" + sc : ""; };
 	const colaKey = () => { const sc = memScope(); return sc ? "dox_pos_cola:" + sc : ""; };
@@ -5540,7 +5551,7 @@
 	let trTimer = null;
 	const rutaPapelera = (q, after) => {
 		const args = [q ? "q=" + encodeURIComponent(q) : "", after ? "after=" + encodeURIComponent(after) : ""].filter(Boolean).join("&");
-		return "products/trash" + (args ? (cfg.rest.includes("?") ? "&" : "?") + args : "");
+		return "products/trash" + (args ? "?" + args : "");
 	};
 	async function abrirPapelera() {
 		pr.papelera = true;
@@ -6654,7 +6665,7 @@
 	}
 	function excelHistorial(que) {
 		const [a, b] = rangoHistorial();
-		let u = (cfg.url || "/caja/") + "?descargar=" + que + "&desde=" + a + "&hasta=" + b + (que === "movimientos" ? "" : consultaHistorial());
+		let u = addQuery(cfg.url || "/caja/", "?descargar=" + que) + "&desde=" + a + "&hasta=" + b + (que === "movimientos" ? "" : consultaHistorial());
 		if (que === "movimientos") {
 			if (hi.q) u += "&q=" + encodeURIComponent(hi.q);
 			if (hi.producto) u += "&producto=" + encodeURIComponent(String(hi.producto));
