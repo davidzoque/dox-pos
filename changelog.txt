@@ -2,6 +2,11 @@
 
 Every version, newest first. The readme on WordPress.org shows only the recent ones.
 
+= 0.79.0 =
+* New: select up to 50 products or variations in Products. Set regular prices, sale prices or stock, or apply a percentage change. Preview each item before saving.
+* New: create, edit, pause and share WooCommerce coupons. Set the discount, minimum spend, expiry date and total usage limit.
+* These tools are included in the free plugin for users with the right permissions. On mobile they require Dox POS 1.1.0 or later.
+
 = 0.78.1 =
 * Fixed: on stores whose permalinks are set to "Plain", or that have index.php in their addresses, the register opens and works: search, inventory, reports, the Excel downloads and signing in and out.
 * Fixed: on those same stores, the Dox POS phone app can connect.

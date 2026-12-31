@@ -881,6 +881,12 @@ function dox_pos_enqueue_caja( $cfg = null ) {
 	wp_enqueue_script( 'dox-pos-caja', DOX_POS_URL . 'assets/js/caja.js', array( 'wp-i18n', 'dox-pos-ticket' ), $ver, true );
 	wp_set_script_translations( 'dox-pos-caja', 'dox-pos', is_dir( DOX_POS_PATH . 'languages' ) ? DOX_POS_PATH . 'languages' : '' ); // Los textos del JS: del paquete de idioma de WordPress.org (o de Loco Translate); languages/ solo existe en el repo.
 	wp_add_inline_script( 'dox-pos-caja', 'window.DOX_POS = ' . wp_json_encode( $cfg ) . ';', 'before' );
+	if ( ! empty( $cfg['bulk_edit'] ) || ! empty( $cfg['coupon_editor'] ) ) {
+		$tools_ver = $ver . '.' . (int) filemtime( DOX_POS_PATH . 'assets/js/catalog-tools.js' ) . (int) filemtime( DOX_POS_PATH . 'assets/css/catalog-tools.css' );
+		wp_enqueue_style( 'dox-pos-catalog-tools', DOX_POS_URL . 'assets/css/catalog-tools.css', array( 'dox-pos-caja' ), $tools_ver );
+		wp_enqueue_script( 'dox-pos-catalog-tools', DOX_POS_URL . 'assets/js/catalog-tools.js', array( 'dox-pos-caja' ), $tools_ver, true );
+		wp_localize_script( 'dox-pos-catalog-tools', 'DoxCatalogLabels', require DOX_POS_PATH . 'includes/catalog-tools-labels.php' );
+	}
 	// El QR para conectar la app del teléfono (includes/app.php); la librería lo dibuja aquí, sin servicios de fuera.
 	if ( ! dox_pos_app_enabled() ) {
 		return;

@@ -37,6 +37,18 @@ Primera instalación: septiembre de 2026, en una tienda de ropa infantil. Pensad
 | `templates/` | `login.php` y `caja.php`, páginas completas fuera del tema. |
 | `assets/` | `caja.css` y `caja.js` (la caja, sin dependencias) y `ajustes.css` y `ajustes.js` (la página de ajustes: pestañas, vista previa en vivo, comprobación de la dirección, canales ordenables, etiquetas de transportadoras y la prueba de conexión con OpenAI; sin jQuery salvo la biblioteca de medios). |
 
+## Herramientas de Productos
+
+En la edición gratuita, `includes/catalog-tools.php` sirve el editor masivo y los cupones al navegador y a las dos aplicaciones. Los permisos se anuncian por separado en `dox_pos_cfg`. Las existencias de cada referencia son cantidades absolutas. Antes de escribir se valida la selección y se reutiliza el bloqueo del editor individual. Si falla un grupo, se enumeran las referencias que requieren comprobación. Los cupones se crean en WooCommerce y se pausan sin borrarlos.
+
+Prueba de integración en una instalación desechable con `WP_ENVIRONMENT_TYPE=local`, control de inventario y cupones activos y un gerente con acceso al POS.
+
+```sh
+wp eval-file tools/test-catalog-tools.php --user=gerente
+```
+
+Los productos y cupones de la prueba se eliminan al terminar. En el historial local quedan los movimientos de existencias.
+
 ## El idioma
 
 Desde la 0.22.0 el código va **en inglés**, que es lo que espera WordPress.org. El español vive en

@@ -8456,3 +8456,318 @@ msgstr "Copiada"
 #: includes/app.php
 msgid "Who uses the app has changed. Tap Retry."
 msgstr "Cambió la persona que usa la app. Toca Reintentar."
+
+msgid "Bulk edit"
+msgstr "Edición masiva"
+
+msgid "Coupons"
+msgstr "Cupones"
+
+msgid "Manage catalog"
+msgstr "Gestionar catálogo"
+
+msgid "Find by coupon code"
+msgstr "Buscar por código de cupón"
+
+msgid "Select this page"
+msgstr "Seleccionar esta página"
+
+msgid "Deselect this page"
+msgstr "Desmarcar esta página"
+
+msgid "Clear selection"
+msgstr "Quitar selección"
+
+msgid "Selected"
+msgstr "Selección"
+
+msgid "Select up to 50 products or variations."
+msgstr "Selecciona hasta 50 productos o variaciones."
+
+msgid "No results"
+msgstr "Sin resultados"
+
+msgid "Preview changes"
+msgstr "Revisar cambios"
+
+msgid "Apply changes"
+msgstr "Aplicar cambios"
+
+msgid "Changes saved"
+msgstr "Cambios guardados"
+
+msgid "Review these items in the store before trying again."
+msgstr "Revisa estas referencias en la tienda antes de volver a intentarlo."
+
+msgid "Check the store before retrying. Some changes may already be saved."
+msgstr "Comprueba la tienda antes de reintentar. Puede que ya se hayan guardado cambios."
+
+msgid "Updated items"
+msgstr "Referencias actualizadas"
+
+msgid "Reload list"
+msgstr "Recargar lista"
+
+msgid "What do you want to change?"
+msgstr "¿Qué quieres cambiar?"
+
+msgid "Set regular price"
+msgstr "Fijar precio normal"
+
+msgid "Raise regular price by %"
+msgstr "Subir precio normal en %"
+
+msgid "Lower regular price by %"
+msgstr "Bajar precio normal en %"
+
+msgid "Set sale price"
+msgstr "Fijar precio de oferta"
+
+msgid "Discount from regular price (%)"
+msgstr "Descuento sobre el precio normal (%)"
+
+msgid "Remove sale price"
+msgstr "Quitar precio de oferta"
+
+msgid "Set stock per item"
+msgstr "Fijar existencias por referencia"
+
+msgid "Regular price"
+msgstr "Precio normal"
+
+msgid "Use the store currency. No thousands separators."
+msgstr "Usa la moneda de la tienda, sin separadores de miles."
+
+msgid "Replaces the quantity for each selected item. Shared or split stock must be changed separately."
+msgstr "Reemplaza las unidades de cada referencia. Las existencias compartidas o repartidas se editan por separado."
+
+msgid "Only items with changes are shown. Check the new values before saving."
+msgstr "Solo aparecen las referencias que cambian. Verifica los nuevos valores antes de guardar."
+
+msgid "Scheduled offer"
+msgstr "Oferta programada"
+
+msgid "Create coupon"
+msgstr "Crear cupón"
+
+msgid "Edit coupon"
+msgstr "Editar cupón"
+
+msgid "Coupon code"
+msgstr "Código del cupón"
+
+msgid "Discount type"
+msgstr "Tipo de descuento"
+
+msgid "Percentage"
+msgstr "Porcentaje"
+
+msgid "Fixed amount per cart"
+msgstr "Valor fijo por carrito"
+
+msgid "Fixed amount per product"
+msgstr "Valor fijo por producto"
+
+msgid "Discount amount"
+msgstr "Valor del descuento"
+
+msgid "Minimum spend"
+msgstr "Compra mínima"
+
+msgid "Total usage limit"
+msgstr "Límite total de usos"
+
+msgid "Uses"
+msgstr "Usos"
+
+msgid "Expiry date"
+msgstr "Vencimiento"
+
+msgid "YYYY-MM-DD. Expires at the start of that day in the store time zone."
+msgstr "AAAA-MM-DD. Vence al comenzar ese día en la zona horaria de la tienda."
+
+msgid "Cannot be combined with other coupons"
+msgstr "No acumular con otros cupones"
+
+msgid "Make coupon active"
+msgstr "Activar cupón"
+
+msgid "Active"
+msgstr "Activo"
+
+msgid "Paused"
+msgstr "Pausado"
+
+msgid "Limit reached"
+msgstr "Límite alcanzado"
+
+msgid "More restrictions apply. Review them in WooCommerce before sharing."
+msgstr "Hay más restricciones. Revísalas en WooCommerce antes de compartir."
+
+msgid "Manage this type of coupon in WooCommerce."
+msgstr "Gestiona este tipo de cupón en WooCommerce."
+
+msgid "Coupons are disabled. Enable them in WooCommerce settings."
+msgstr "Los cupones están desactivados. Actívalos en los ajustes de WooCommerce."
+
+msgid "Share code"
+msgstr "Compartir código"
+
+msgid "Copy code"
+msgstr "Copiar código"
+
+msgid "Code copied"
+msgstr "Código copiado"
+
+msgid "Save coupon"
+msgstr "Guardar cupón"
+
+msgid "Coupon saved"
+msgstr "Cupón guardado"
+
+msgid "This changes the selected items in WooCommerce."
+msgstr "Esto cambia las referencias seleccionadas en WooCommerce."
+
+msgid "Leave the usage limit blank for unlimited uses."
+msgstr "Deja en blanco el límite para permitir usos ilimitados."
+
+msgid "Continue"
+msgstr "Continuar"
+
+msgid "Discard changes?"
+msgstr "¿Descartar los cambios?"
+
+msgid "Edit stock separately"
+msgstr "Editar existencias por separado"
+
+msgid "Something changed in the store. Reload the list and review your changes."
+msgstr "Algo cambió en la tienda. Recarga la lista y revisa los cambios."
+
+msgid "You cannot manage these items."
+msgstr "No tienes permiso para gestionar estos elementos."
+
+msgid "Check the values and try again."
+msgstr "Verifica los datos e inténtalo de nuevo."
+
+msgid "Use the individual editor for shared, split or unmanaged stock."
+msgstr "Usa el editor individual para existencias compartidas, repartidas o sin control de inventario."
+
+msgid "Edit scheduled offers individually."
+msgstr "Edita las ofertas programadas por separado."
+
+msgid "Check the amount or percentage. Do not use thousands separators."
+msgstr "Verifica el importe o el porcentaje. No uses separadores de miles."
+
+msgid "Select between 1 and 50 items."
+msgstr "Selecciona entre 1 y 50 referencias."
+
+msgid "The selected items already have these values."
+msgstr "Las referencias seleccionadas ya tienen esos valores."
+
+msgid "Check this product in WooCommerce before retrying."
+msgstr "Revisa este producto en WooCommerce antes de volver a intentarlo."
+
+msgid "WooCommerce could not save this coupon. Refresh the list before trying again."
+msgstr "WooCommerce no pudo guardar el cupón. Actualiza la lista antes de volver a intentarlo."
+
+msgid "Enable coupons in WooCommerce settings first."
+msgstr "Primero activa los cupones en los ajustes de WooCommerce."
+
+msgid "Use 1 to 64 letters, digits, hyphens or underscores for the coupon code."
+msgstr "Usa entre 1 y 64 letras sin tildes, números, guiones o guiones bajos en el código del cupón."
+
+msgid "This coupon code already exists."
+msgstr "Ya existe un cupón con ese código."
+
+msgid "Check the discount, minimum spend and usage limit."
+msgstr "Verifica el descuento, la compra mínima y el límite de usos."
+
+msgid "Choose a valid future expiry date."
+msgstr "Elige una fecha de vencimiento válida en el futuro."
+
+msgid "Live preview"
+msgstr "Vista previa"
+
+msgid "Usage conditions"
+msgstr "Condiciones de uso"
+
+msgid "Valid until"
+msgstr "Vigencia"
+
+msgid "Unlimited"
+msgstr "Sin límite"
+
+msgid "No expiry date"
+msgstr "Sin vencimiento"
+
+msgid "No minimum"
+msgstr "Sin mínimo"
+
+msgid "Enter a code"
+msgstr "Escribe un código"
+
+msgid "Per cart"
+msgstr "Por carrito"
+
+msgid "Per product"
+msgstr "Por producto"
+
+msgid "Off the purchase"
+msgstr "Sobre la compra"
+
+msgid "SUMMER15"
+msgstr "VERANO15"
+
+msgid "Expires at the start of that day in the store time zone."
+msgstr "Vence al comenzar ese día en la zona horaria de la tienda."
+
+msgid "Share the code after saving an active coupon."
+msgstr "Guarda el cupón activo para compartir el código."
+
+msgid "Cannot be combined"
+msgstr "No acumulable"
+
+msgid "Can be combined"
+msgstr "Acumulable"
+
+msgid "Expires"
+msgstr "Vence"
+
+msgid "Total uses"
+msgstr "Usos totales"
+
+msgid "Fixed discount"
+msgstr "Descuento fijo"
+
+msgid "Reload selection"
+msgstr "Recargar selección"
+
+msgid "Another coupon is being saved. Try again in a moment."
+msgstr "Se está guardando otro cupón. Vuelve a intentarlo en un momento."
+
+msgid "Not published"
+msgstr "Sin publicar"
+
+msgid "Enter the percentage only, without the % sign."
+msgstr "Escribe solo el número, sin el signo %."
+
+msgid "Complete the date or clear it."
+msgstr "Completa la fecha o déjala en blanco."
+
+msgid "No editable items on this page. Go to the next page."
+msgstr "No hay referencias editables en esta página. Pasa a la siguiente."
+
+msgid "Set a regular price before applying a percentage."
+msgstr "Fija un precio normal antes de aplicar un porcentaje."
+
+msgid "Check amount"
+msgstr "Revisa el valor"
+
+msgid "A saved code cannot be renamed."
+msgstr "El código no se puede cambiar después de guardarlo."
+
+msgid "Other discount"
+msgstr "Otro descuento"
+
+msgid "Enter amounts without thousands separators."
+msgstr "Escribe los valores sin separadores de miles."

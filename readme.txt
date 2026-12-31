@@ -4,7 +4,7 @@ Tags: woocommerce, pos, point of sale, barcode scanner, inventory
 Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 8.0
-Stable tag: 0.78.1
+Stable tag: 0.79.0
 Requires Plugins: woocommerce
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -25,6 +25,8 @@ It follows the country of the store (WooCommerce > Settings > General): the paym
 * **Inventory and barcode labels.** Record what arrives with supplier, invoice and cost. It adds to the stock, warns you if the same invoice was already recorded from another phone, and lets you print barcode labels straight from the stock entry.
 * **Orders.** The ones from the register and, if you want, the ones from the website, with live status filters and the customer message ready. Mark them shipped with a carrier and a tracking number, and the customer gets an email with the tracking link, using the store's own email design.
 * **Products.** Create, duplicate ("Create similar") and edit products from the phone: photos (iPhone HEIC included, stored as WebP), regular and sale price, sizes and colors or whatever each category varies by (capacity, model, material), units of each one, weight and size for shipping, printable barcode labels by product or by variation, and an automatic SKU that follows the one the store already uses.
+* **Bulk editing.** Pick up to 50 products or variations, even across pages. Preview price changes, set a sale or update stock per item before you confirm.
+* **Coupons.** Create a percentage or fixed discount for your online store, set its conditions and share the code. Pause it without losing the usage count.
 * **Stores in several languages.** With Polylang or WPML each product exists once per language; the register shows it once, in the main language, in Sell, Inventory, the search, the counts and the Excel files. A product created in the register is created in the main language, and what sells on the website in another language counts toward its main product.
 * **Shipping costs.** Set what shipping costs without opening wp-admin: a fixed price, by weight, free from an amount or store pickup, for the whole country or for some of its regions. They are saved as WooCommerce shipping zones, so the web checkout and the register charge the same.
 * **History.** Sales, the daily cash, the stock ledger and, with costs on, what each product leaves. Everything downloads as a real Excel file.
@@ -138,6 +140,11 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 
 == Changelog ==
 
+= 0.79.0 =
+* New: select up to 50 products or variations in Products. Set regular prices, sale prices or stock, or apply a percentage change. Preview each item before saving.
+* New: create, edit, pause and share WooCommerce coupons. Set the discount, minimum spend, expiry date and total usage limit.
+* These tools are included in the free plugin for users with the right permissions. On mobile they require Dox POS 1.1.0 or later.
+
 = 0.78.1 =
 * Fixed: on stores whose permalinks are set to "Plain", or that have index.php in their addresses, the register opens and works: search, inventory, reports, the Excel downloads and signing in and out.
 * Fixed: on those same stores, the Dox POS phone app can connect.
@@ -157,10 +164,3 @@ Yes. Orders are created through the WooCommerce API, and the plugin declares com
 = 0.77.2 =
 * New: the "Use it on your phone" window now links straight to the Dox POS app on the App Store.
 * Improved: on stores without Dox POS Pro, the same window explains that the phone app is for one person on the free plugin and for the whole team with Dox POS Pro.
-
-= 0.77.1 =
-* Improved: while the code to connect the phone app is being made, the window shows a light animation instead of a line of text, and the window keeps its size from the moment it opens. On a phone it opens at the first step.
-* Improved: the Pro tab in the settings opens with the Dox POS Pro logo and a few examples of what it adds.
-* Fixed: if the connection drops while changing who uses the app, the field no longer stays disabled.
-
-Full changelog: https://help.doxstudio.com/dox-pos-changelog/

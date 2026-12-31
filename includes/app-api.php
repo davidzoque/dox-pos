@@ -565,9 +565,10 @@ function dox_pos_app_ids( $v ) {
  * @param array $data {name?, published?, price_currency?, regular_price?, sale_price?, stock?, stock_was?,
  *                    variations?: [{id, regular_price?, sale_price?, stock?, stock_was?}], images?: int[],
  *                    images_was?: int[]}. null es como no mandarlo; sale_price "" quita la oferta e images [] las fotos.
+ * @param callable|null $before_save Validación opcional del lote bajo los candados del producto.
  * @return array|WP_Error La ficha, como GET products/{id}/card.
  */
-function dox_pos_app_edit_product( $id, $data ) {
+function dox_pos_app_edit_product( $id, $data, $before_save = null ) {
 	global $wpdb;
 	$p = wc_get_product( (int) $id );
 	if ( $p && $p->is_type( 'variation' ) ) {
@@ -603,6 +604,12 @@ function dox_pos_app_edit_product( $id, $data ) {
 		dox_pos_pool_forget();
 		foreach ( array_merge( array( $pid ), $ids ) as $cid ) {
 			clean_post_cache( $cid );
+		}
+		if ( $before_save ) {
+			$checked = $before_save();
+			if ( is_wp_error( $checked ) ) {
+				return $checked;
+			}
 		}
 		return dox_pos_app_edit_product_locked( $pid, $ids, $data );
 	} finally {

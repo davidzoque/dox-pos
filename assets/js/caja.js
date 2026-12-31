@@ -3397,11 +3397,11 @@
 	let modalReq = 0; // secuencia de carga para modales asíncronos (verPedido, verProducto, verClienta)
 	function modal(html, cls) {
 		modalReq++;
-		const m = $("#modal");
-		const card = $("#modal-card");
+		const m = $("#modal"), card = $("#modal-card");
 		if (m.hidden || (m.classList.contains("out") && !m.contains(document.activeElement))) focoAntes = document.activeElement; // si una ventana lleva a otra, el foco vuelve a donde estaba antes de la primera
 		clearTimeout(modalTimer); // si uno se estaba cerrando, el nuevo no se lleva su escondida
 		responder(false); // si había una pregunta abierta, queda en "no"
+		card.removeAttribute("aria-label");
 		card.className = "card" + (cls ? " " + cls : "");
 		_monModal = monActual(); // Abierto desde un pedido de otra moneda (enMoneda): sus importes siguen en ella.
 		card.innerHTML = html;
@@ -3413,14 +3413,14 @@
 	function responder(ok) {
 		if (!pendiente) return;
 		const r = pendiente;
-		pendiente = null;
-		r(!!ok);
+		pendiente = null; r(!!ok);
 	}
 	let modalTimer = 0;
 	function cerrarModal(ok) {
-		modalReq++;
+		if ($("#dp-catalog")?.dispatchEvent(new Event("doxpos:close", { cancelable: true })) === false) return;
 		const m = $("#modal");
 		if (m.hidden || m.classList.contains("out")) return;
+		modalReq++;
 		_monModal = "";
 		responder(ok);
 		m.classList.add("out");
@@ -7499,7 +7499,7 @@
 	window.DoxPOS = {
 		cfg, M, MSG, $, esc, num, uds, miles, redondear, dinero, iniciales, miniatura, kpi, ks, chip, chips, uuid, ocupar,
 		api, post, modal, cerrarModal, confirmar, preguntar, toast,
-		verPedido, verProducto, editarDesdeLista, cargarPedidos, accion, modalEnvio, refrescarStock, fijarHash, hayProducto,
+		verPedido, verProducto, editarDesdeLista, cargarPedidos, accion, modalEnvio, refrescarStock, buscarProductos, fijarHash, hayProducto,
 		producto: { // El formulario de producto, para los añadidos que le suman campos.
 			editado: () => pr.edit,                         // El producto abierto para editar (null al crear).
 			huella: huellaProducto,                         // Cómo está la ficha ahora...
